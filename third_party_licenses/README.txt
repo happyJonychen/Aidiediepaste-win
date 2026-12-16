@@ -37,3 +37,24 @@ Full License Texts Included in This Directory:
   - GPL-3.0-only.txt        GNU General Public License v3.0 (required by LGPLv3)
   - QT_BUNDLED_NOTICES.txt  Copyright & license notices for third-party code
                             compiled into the shipped Qt 6.12.1 DLLs/plugins
+
+2. Microsoft Visual C++ Redistributable Runtime (App-Local Deployment)
+----------------------------------------------------------------------
+For zero-install portability on clean Windows 10 (1903+) / Windows 11 x64
+systems without requiring a separate Visual C++ Redistributable installer,
+this distribution bundles the following unmodified Microsoft Visual C++
+Runtime Libraries copied from Microsoft Visual Studio's Redistributable
+package (Microsoft.VC*.CRT):
+
+  - msvcp140.dll
+  - msvcp140_1.dll
+  - msvcp140_2.dll
+  - vcruntime140.dll
+  - vcruntime140_1.dll
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+These runtime DLLs are Microsoft Distributable Code redistributed unmodified
+under the Microsoft Visual Studio License Terms (REDIST.TXT). They are NOT
+licensed under the Apache-2.0 or LGPLv3 licenses; do not modify, disassemble,
+or redistribute them except as permitted by the Microsoft Visual Studio
+License Terms.

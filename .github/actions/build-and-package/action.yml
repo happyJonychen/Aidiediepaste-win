@@ -1,0 +1,224 @@
+name: Build, Test, and Package Aidiediepaste (Windows x64)
+description: Configures MSVC x64 + Qt 6.12.1, builds Release with /WX, runs CTest, packages portable ZIP + SHA256SUMS.txt, and verifies PE DLL closure.
+
+inputs:
+  version:
+    description: Optional release version override (e.g. 1.0.0 or v1.0.0-rc.1). Defaults to CMakeLists.txt VERSION.
+    required: false
+    default: ''
+
+outputs:
+  normalized_version:
+    description: Normalized semantic version string used for build and packaging.
+    value: ${{ steps.resolve-version.outputs.version }}
+  zip_path:
+    description: Relative path to the generated portable ZIP archive.
+    value: ${{ steps.package.outputs.zip_path }}
+  sha256_path:
+    description: Relative path to the generated SHA256SUMS.txt file.
+    value: ${{ steps.package.outputs.sha256_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up MSVC x64 Developer Environment
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: Install Qt 6.12.1 (win64_msvc2022_64)
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: '6.12.1'
+        host: 'windows'
+        target: 'desktop'
+        arch: 'win64_msvc2022_64'
+        # Pin aqtinstall commit containing PR #1000 fix for Qt 6.11+/6.12.1 Windows Updates.xml layout.
+        aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7'
+        cache: true
+        cache-key-prefix: 'qt-6.12.1-win64-msvc2022-64-v1'
+
+    - name: Verify toolchain and Qt environment
+      shell: pwsh
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        if ([string]::IsNullOrWhiteSpace($env:QT_ROOT_DIR)) {
+          throw "QT_ROOT_DIR environment variable was not set by install-qt-action."
+        }
+        $windeployqt = Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe"
+        if (-not (Test-Path $windeployqt)) {
+          throw "windeployqt.exe not found under QT_ROOT_DIR='$env:QT_ROOT_DIR'."
+        }
+
+        Write-Host "QT_ROOT_DIR:      $env:QT_ROOT_DIR"
+        Write-Host "VCToolsRedistDir: $env:VCToolsRedistDir"
+        cmake --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ninja --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Resolve effective version
+      id: resolve-version
+      shell: pwsh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        $ver = $env:INPUT_VERSION
+        if ([string]::IsNullOrWhiteSpace($ver)) {
+          $cmakeContent = Get-Content -Raw "CMakeLists.txt"
+          if ($cmakeContent -match "project\s*\(\s*Aidiediepaste[\s\S]*?VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)") {
+            $ver = $Matches[1]
+          } else {
+            throw "Could not parse default project VERSION from CMakeLists.txt."
+          }
+        }
+        $ver = $ver.Trim() -replace '^[vV]', ''
+        if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([\-+.][0-9A-Za-z.\-]+)?$') {
+          throw "Invalid version string '$ver'."
+        }
+        Write-Host "Effective version: $ver"
+        "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+    - name: Configure and build Release (zero /W4 warnings enforced)
+      shell: pwsh
+      env:
+        APP_VERSION: ${{ steps.resolve-version.outputs.version }}
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        cmake --preset windows-x64-release `
+          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+          -DAIDIEDIEPASTE_WARNINGS_AS_ERRORS=ON `
+          "-DAIDIEDIEPASTE_VERSION=$env:APP_VERSION"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        cmake --build --preset windows-x64-release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Run unit tests (CTest Release)
+      shell: pwsh
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        ctest --preset windows-x64-release --output-on-failure
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Package portable Release ZIP and SHA256SUMS.txt
+      id: package
+      shell: pwsh
+      env:
+        APP_VERSION: ${{ steps.resolve-version.outputs.version }}
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        powershell -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 `
+          -BuildDir build\windows-x64-release `
+          -QtDir "$env:QT_ROOT_DIR" `
+          -Version "$env:APP_VERSION"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        $zipRel = "dist/Aidiediepaste-$env:APP_VERSION-win64-portable.zip"
+        $shaRel = "dist/SHA256SUMS.txt"
+        "zip_path=$zipRel" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "sha256_path=$shaRel" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+    - name: Verify SHA256SUMS, license notices, version metadata, and PE DLL closure
+      shell: pwsh
+      env:
+        APP_VERSION: ${{ steps.resolve-version.outputs.version }}
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = 'Stop'
+
+        $pkgName = "Aidiediepaste-$env:APP_VERSION-win64-portable"
+        $stageDir = (Resolve-Path (Join-Path "dist" $pkgName)).Path
+        $zipPath = (Resolve-Path (Join-Path "dist" "$pkgName.zip")).Path
+        $shaPath = (Resolve-Path "dist\SHA256SUMS.txt").Path
+
+        # 1. Verify SHA256SUMS.txt matches generated ZIP
+        $shaContent = (Get-Content -Raw $shaPath).Trim()
+        $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedLine = "$actualHash  $pkgName.zip"
+        if ($shaContent -ne $expectedLine) {
+          throw "SHA256SUMS.txt mismatch. Expected '$expectedLine', got '$shaContent'."
+        }
+        Write-Host "Verified SHA256SUMS.txt: $shaContent"
+
+        # 2. Verify required license & notice files exist in staged bundle
+        $requiredDocs = @(
+          "LICENSE",
+          "THIRD_PARTY_LICENSES\README.txt",
+          "THIRD_PARTY_LICENSES\LGPL-3.0-only.txt",
+          "THIRD_PARTY_LICENSES\GPL-3.0-only.txt",
+          "THIRD_PARTY_LICENSES\QT_BUNDLED_NOTICES.txt"
+        )
+        foreach ($doc in $requiredDocs) {
+          if (-not (Test-Path (Join-Path $stageDir $doc))) {
+            throw "Required compliance file missing from staged bundle: $doc"
+          }
+        }
+
+        # 3. Verify embedded Windows ProductVersion matches effective release version
+        $exeInfo = (Get-Item (Join-Path $stageDir "Aidiediepaste.exe")).VersionInfo
+        Write-Host "Embedded FileVersion: $($exeInfo.FileVersion), ProductVersion: $($exeInfo.ProductVersion)"
+        if ($exeInfo.ProductVersion -ne $env:APP_VERSION) {
+          throw "Embedded ProductVersion '$($exeInfo.ProductVersion)' does not match expected '$env:APP_VERSION'."
+        }
+
+        # 4. PE DLL dependency closure check across all staged executables & DLLs
+        $stagedFiles = Get-ChildItem -Path $stageDir -Recurse -File |
+          Where-Object { $_.Extension -in @('.exe', '.dll') }
+        $stagedNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($f in $stagedFiles) {
+          [void]$stagedNames.Add($f.Name)
+        }
+
+        $system32 = Join-Path $env:SystemRoot "System32"
+        $missingDeps = New-Object System.Collections.Generic.List[string]
+
+        foreach ($bin in $stagedFiles) {
+          $dumpOut = & dumpbin /nologo /dependents $bin.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "dumpbin failed on '$($bin.FullName)' with exit code $LASTEXITCODE."
+          }
+
+          foreach ($line in $dumpOut) {
+            if ($line -match '^\s{4}([^\s]+\.dll)\s*$') {
+              $dep = $Matches[1]
+
+              # Qt and MSVC CRT dependencies MUST be satisfied app-locally (never silently by runner System32).
+              if ($dep -match '^(qt6|msvcp|vcruntime|concrt|vccorlib).*\.dll$') {
+                if (-not $stagedNames.Contains($dep)) {
+                  $missingDeps.Add("$($bin.Name) -> $dep (must be bundled app-locally)")
+                }
+                continue
+              }
+
+              if ($stagedNames.Contains($dep)) {
+                continue
+              }
+              # Virtual Windows OS API Sets resolved by the Windows loader (not physical files in System32).
+              if ($dep -match '^(api|ext)-ms-win-.*\.dll$') {
+                continue
+              }
+              if (Test-Path (Join-Path $system32 $dep)) {
+                continue
+              }
+
+              $missingDeps.Add("$($bin.Name) -> $dep (missing from bundle and System32)")
+            }
+          }
+        }
+
+        if ($missingDeps.Count -gt 0) {
+          throw "PE DLL closure check failed:`n  - $($missingDeps -join "`n  - ")"
+        }
+        Write-Host "PE DLL closure check passed across $($stagedFiles.Count) staged binaries."

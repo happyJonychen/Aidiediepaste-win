@@ -1,0 +1,101 @@
+# Aidiediepaste
+
+An ultra-fast, lightweight, open-source, commercially usable screenshot and screen-pinning utility for **Windows 10 (1903+) / Windows 11 (x64)**, inspired by Snipaste.
+
+Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero installer, zero Windows Registry writes, and ~5 MB private memory at idle.
+
+---
+
+## V1 Features
+
+- **Fast Multi-Monitor Region Capture**: Per-monitor `PerMonitorV2` mixed-DPI capture overlays with frozen screen preview, 8-way resize handles, physical pixel dimensions (`W × H`), dual-format clipboard output (alpha-preserving `"PNG"` + `CF_DIBV5`), and off-GUI-thread PNG/JPEG saving.
+- **Non-Destructive Vector Annotations + Undo/Redo**:
+  - **Box** (rectangle), **Arrow** (anti-aliased proportional arrowhead), **Text** (multiline inline editor with CJK IME support), and **Mosaic** (lazy offscreen pixelation cache supporting both Brush and Rectangle modes).
+  - Command-pattern **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) and 100% WYSIWYG parity between preview, clipboard, saved files, and pinned windows.
+- **Pin to Screen**:
+  - Pin directly from a capture (`Ctrl+T`) or from the Windows clipboard (`F3`, preserving PNG alpha transparency).
+  - Always-on-top (`WS_EX_TOPMOST`) without cluttering the taskbar or `Alt+Tab` (`WS_EX_TOOLWINDOW`), smooth mixed-DPI dragging, mouse-wheel zoom (`< 100%` smooth anti-aliased, `100%` crisp 1:1 physical pixels, `> 100%` pixel-crisp nearest-neighbor), `Ctrl + Mouse Wheel` opacity control, and `Shift+F3` Show/Hide All Pins.
+- **Customizable Global Hotkeys**: Live rebinding in `Settings...` without restarting, automatic conflict detection & rollback, and support for `F1`–`F24`, `PrintScreen`, `Delete`, and modifier combinations.
+- **Zero-Install Portable**: Unzip anywhere and run — bundles audited Qt 6.12.1 DLLs and App-Local MSVC CRT DLLs so no Visual C++ Redistributable or admin privileges are needed. Settings are stored at `<exe_dir>/config/settings.ini` (with an automatic, user-notified fallback to `%LOCALAPPDATA%\Aidiediepaste\config\settings.ini` when run from a read-only folder).
+
+---
+
+## Download & Portable Usage
+
+1. Download the latest `Aidiediepaste-<version>-win64-portable.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/happyJonychen/Aidiediepaste-win/releases/latest).
+2. *(Optional)* Verify the archive checksum in PowerShell:
+   ```powershell
+   Get-FileHash .\Aidiediepaste-*-win64-portable.zip -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
+   ```
+3. Extract the ZIP to any folder (or USB drive) and run `Aidiediepaste.exe`.
+4. Aidiediepaste starts silently into the **Windows System Tray**. Right-click the tray icon for Capture, Pin from Clipboard, Show/Hide/Close All Pins, Settings, and About.
+
+> **Note on Windows Defender SmartScreen**: Open-source release builds are currently **unsigned** (no commercial EV code-signing certificate). On first launch, Windows SmartScreen may show *"Windows protected your PC"*. You can verify the download against `SHA256SUMS.txt` (or build from source below), then click **More info → Run anyway**.
+
+---
+
+## Default Hotkeys
+
+### Global Shortcuts (customizable in Tray → `Settings...`)
+
+| Action | Default Hotkey | Notes |
+| :--- | :--- | :--- |
+| **Capture Screen** | `F1` | Falls back non-destructively to `Ctrl+Shift+A` at runtime if `F1` is already claimed by another app |
+| **Pin from Clipboard** | `F3` | Pins image data from the clipboard (PNG alpha preserved) centered on the cursor's monitor |
+| **Show / Hide All Pins** | `Shift+F3` | Toggles visibility of all floating pins without closing them |
+
+### In-Capture & Pin Window Shortcuts
+
+| Context | Shortcut / Input | Action |
+| :--- | :--- | :--- |
+| Capture | `Enter` / `Ctrl+C` / Double-click | Copy selection to clipboard and end capture |
+| Capture | `Ctrl+S` | Save selection as PNG or JPEG |
+| Capture | `Ctrl+T` | Pin selection directly onto the screen |
+| Capture | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo annotation |
+| Capture (Text tool) | `Enter` / `Ctrl+Enter` / `Esc` | Newline / Commit text / Cancel text box only |
+| Capture | Right-click / `Esc` | Progressive back-out (tool → clear selection → cancel) / Immediate cancel |
+| Pin Window | Mouse Wheel / `Ctrl + Wheel` | Zoom (`10%–800%`) / Adjust opacity (`15%–100%`) |
+| Pin Window | `Ctrl+C` / `Ctrl+S` | Copy pinned image / Save As PNG or JPEG |
+| Pin Window | Double-click / `Esc` | Close pinned window |
+
+---
+
+## Build from Source (Windows x64)
+
+### Prerequisites
+- Windows 10 (1903+) or Windows 11 (x64)
+- Visual Studio 2022 or 2026 (Desktop development with C++ x64 toolset)
+- **Qt 6.12.1** dynamic MSVC kit (`win64_msvc2022_64`, `Qt6Core`, `Qt6Gui`, `Qt6Widgets`)
+- CMake 3.24+ and Ninja
+
+### Configure, Build, Test & Package
+
+Run from an **x64 Native Tools Command Prompt for VS** (or after calling `vcvarsall.bat x64`):
+
+```powershell
+# 1. Configure & build Release (with /W4 warnings enforced as errors)
+cmake --preset windows-x64-release `
+  -DCMAKE_PREFIX_PATH="C:\Qt\6.12.1\msvc2022_64" `
+  -DAIDIEDIEPASTE_WARNINGS_AS_ERRORS=ON
+cmake --build --preset windows-x64-release
+
+# 2. Run all unit tests
+ctest --preset windows-x64-release --output-on-failure
+
+# 3. Build portable ZIP + SHA256SUMS.txt (bundles audited Qt DLLs + App-Local MSVC CRT)
+powershell -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 `
+  -BuildDir build\windows-x64-release `
+  -QtDir "C:\Qt\6.12.1\msvc2022_64"
+```
+
+The staged folder, portable archive `Aidiediepaste-<version>-win64-portable.zip`, and `SHA256SUMS.txt` are created under `dist/`.
+
+---
+
+## Licensing
+
+- **Aidiediepaste** source code is licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE).
+- **Qt 6.12.1** (`Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `platforms/qwindows.dll`, `styles/qmodernwindowsstyle.dll`, `imageformats/qjpeg.dll`) is dynamically linked under **LGPL-3.0-only** with zero anti-relinking or DRM restrictions; users may replace the shipped Qt DLLs with interface-compatible modified builds. Corresponding unmodified Qt 6.12.1 source is publicly available from [download.qt.io/official_releases/qt/6.12/6.12.1/](https://download.qt.io/official_releases/qt/6.12/6.12.1/).
+- **Microsoft Visual C++ Redistributable Runtime** (`msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) is redistributed unmodified app-locally under the Microsoft Visual Studio License Terms (`REDIST.TXT`).
+- Full third-party notices and license texts are included in [third_party_licenses/](third_party_licenses/) and audited in [docs/licensing-audit-qt-6.12.1.md](docs/licensing-audit-qt-6.12.1.md).

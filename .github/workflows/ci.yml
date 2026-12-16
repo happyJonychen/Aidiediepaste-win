@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Windows x64 Release (MSVC + Qt 6.12.1)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, test, and package portable bundle
+        id: build
+        uses: ./.github/actions/build-and-package
+
+      - name: Upload portable Release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aidiediepaste-${{ steps.build.outputs.normalized_version }}-win64-portable
+          path: |
+            ${{ steps.build.outputs.zip_path }}
+            ${{ steps.build.outputs.sha256_path }}
+          retention-days: 14
+          if-no-files-found: error

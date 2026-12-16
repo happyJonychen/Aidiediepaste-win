@@ -21,6 +21,7 @@ add_library(aidiediepaste_core STATIC
 target_include_directories(aidiediepaste_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "${CMAKE_BINARY_DIR}/generated"
 )
 
 target_link_libraries(aidiediepaste_core

@@ -45,3 +45,9 @@ target_link_libraries(aidiediepaste_ui
     PRIVATE
         aidiediepaste_compiler_options
 )
+
+set_source_files_properties(
+    AboutDialog.cpp
+    PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/generated/AppVersionGenerated.h"
+)

@@ -1,6 +1,6 @@
-# Qt 6.12.1 Licensing Audit (Milestone 1–2 — Windows x64)
+# Qt 6.12.1 & Runtime Licensing Audit (V1 Complete — Windows x64)
 
-- **Audit Date**: 2026-12-16
+- **Audit Date**: 2026-12-17
 - **Pinned Qt Kit**: Qt 6.12.1 (`msvc2022_64`, shared libraries `BUILD_SHARED_LIBS=yes`)
 - **Primary SBOM Source**: `qtbase-6.12.1.cdx.json` (CycloneDX 1.6, `qtbase@5af1a37e31a869cd6eb8a73d82e2c71a450e6634`) & `config_qtbase.summary`
 - **Distribution Channel**: Portable Windows x64 ZIP (GitHub Releases / direct download)
@@ -18,11 +18,26 @@
 | `QModernWindowsStylePlugin` | `styles/qmodernwindowsstyle.dll` | `QT_PLUGIN` | `LGPL-3.0-only` (multi-licensed with GPL-2.0/3.0 & Commercial) | Dynamically loaded runtime plugin |
 | `QJpegPlugin` | `imageformats/qjpeg.dll` | `QT_PLUGIN` | `LGPL-3.0-only` (multi-licensed with GPL-2.0/3.0 & Commercial) | Dynamically loaded runtime plugin (JPEG save) |
 
-> **Not linked or deployed in Milestone 1–2**: `Qt6::Svg`, `Qt6::Network`, `Qt6::Concurrent`, `Qt6::OpenGL`, all other `imageformats/*.dll` (`qgif`, `qico`, `qsvg`, `qtiff`, `qwebp`, etc.), `iconengines/*.dll`, `generic/*.dll`, `tls/*.dll`, and all GPLv3-only Qt add-ons.
+> **Not linked or deployed in V1**: `Qt6::Svg`, `Qt6::Network`, `Qt6::Concurrent`, `Qt6::OpenGL`, all other `imageformats/*.dll` (`qgif`, `qico`, `qsvg`, `qtiff`, `qwebp`, etc.), `iconengines/*.dll`, `generic/*.dll`, `tls/*.dll`, and all GPLv3-only Qt add-ons. All toolbar icons are self-drawn via `QPainter`.
 
-## 2. Transitive Bundled Third-Party Components in Shipped Qt DLLs
+## 2. App-Local Microsoft Visual C++ Runtime DLLs (PE Import Verified)
 
-Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui`, `Widgets`, `QWindowsIntegrationPlugin`, and `QModernWindowsStylePlugin`:
+Verified directly via `dumpbin /dependents` across `Aidiediepaste.exe` and all 6 shipped Qt binaries:
+
+| Shipped File | Imported By | Source & Redistribution Terms |
+| :--- | :--- | :--- |
+| `msvcp140.dll` | `Aidiediepaste.exe`, `Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `qwindows`, `qmodernwindowsstyle` | Visual Studio `Redist\MSVC\<ver>\x64\Microsoft.VC*.CRT` (unmodified Microsoft Distributable Code per Visual Studio License Terms / `REDIST.TXT`) |
+| `msvcp140_1.dll` | `Qt6Core`, `Qt6Gui`, `Qt6Widgets` | Same as above |
+| `msvcp140_2.dll` | `Qt6Gui` | Same as above |
+| `vcruntime140.dll` | All 7 app & Qt binaries | Same as above |
+| `vcruntime140_1.dll` | `Aidiediepaste.exe`, `Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `qwindows` | Same as above |
+
+- **Transitive OS Runtime Dependencies**: `dumpbin /dependents` confirms those 5 CRT DLLs depend solely on each other, `KERNEL32.dll`, and Windows 10/11 OS-provided Universal CRT API Sets (`api-ms-win-crt-*.dll` -> `ucrtbase.dll`). `Qt6Core.dll` also imports `icuuc.dll`, which is built into Windows 10 1903+ and Windows 11 (`%SystemRoot%\System32\icuuc.dll`).
+- **License Compatibility**: Aidiediepaste is Apache-2.0 (permissive, not an Excluded License under Microsoft's Visual Studio License Terms), and Qt is dynamically linked under LGPLv3 as separate unmodified DLLs.
+
+## 3. Transitive Bundled Third-Party Components in Shipped Qt DLLs
+
+Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui`, `Widgets`, `QWindowsIntegrationPlugin`, `QModernWindowsStylePlugin`, and `QJpegPlugin`:
 
 ### Bundled in `Qt6Core.dll`
 - `PCRE2` `10.49` — `BSD-3-Clause` (with PCRE2 binary-like package exception) + `sljit` (`BSD-2-Clause`)
@@ -63,9 +78,10 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 ### Bundled in `imageformats/qjpeg.dll`
 - `libjpeg-turbo 3.2.1` (`BundledLibjpeg`) — `IJG AND BSD-3-Clause` (permissive, commercial-safe)
 
-## 3. Compliance Verification Checklist
+## 4. Compliance Verification Checklist
 - [x] CMake enforces `TYPE == SHARED_LIBRARY` on `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`.
-- [x] `scripts/package-portable.ps1` enforces a strict allowlist of deployed DLLs/plugins.
+- [x] `scripts/package-portable.ps1` enforces a strict fail-closed allowlist of deployed Qt & MSVC CRT DLLs/plugins.
+- [x] CI and Release workflows verify PE DLL closure (`dumpbin /dependents`) and `SHA256SUMS.txt` integrity automatically.
 - [x] `LICENSE` (Apache-2.0) and `THIRD_PARTY_LICENSES/` (`README.txt`, `LGPL-3.0-only.txt`, `GPL-3.0-only.txt`, `QT_BUNDLED_NOTICES.txt`) are bundled in every portable release.
 - [x] About dialog explicitly states Qt LGPLv3 usage, relinking freedom, and links to Qt 6.12.1 corresponding source.
-- [x] Zero GPL-only, AGPL, SSPL, Business Source License, or proprietary dependencies.
+- [x] Zero GPL-only, AGPL, SSPL, Business Source License, or non-commercial dependencies.

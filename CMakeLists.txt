@@ -15,6 +15,29 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(AIDIEDIEPASTE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (/WX / -Werror)" OFF)
+set(AIDIEDIEPASTE_VERSION "" CACHE STRING "Optional release version override (e.g. 1.0.0 or v1.0.0-rc.1)")
+
+set(AIDIEDIEPASTE_EFFECTIVE_VERSION "${PROJECT_VERSION}")
+if(NOT "${AIDIEDIEPASTE_VERSION}" STREQUAL "")
+    string(REGEX REPLACE "^[vV]" "" AIDIEDIEPASTE_EFFECTIVE_VERSION "${AIDIEDIEPASTE_VERSION}")
+endif()
+
+if(AIDIEDIEPASTE_EFFECTIVE_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)([+.-][0-9A-Za-z.-]+)?$")
+    set(AIDIEDIEPASTE_VER_MAJOR "${CMAKE_MATCH_1}")
+    set(AIDIEDIEPASTE_VER_MINOR "${CMAKE_MATCH_2}")
+    set(AIDIEDIEPASTE_VER_PATCH "${CMAKE_MATCH_3}")
+else()
+    message(FATAL_ERROR
+        "Invalid AIDIEDIEPASTE_VERSION '${AIDIEDIEPASTE_VERSION}'. Expected semver format X.Y.Z or vX.Y.Z[-prerelease].")
+endif()
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/version/AppVersionGenerated.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/AppVersionGenerated.h"
+    @ONLY
+)
+
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
 qt_standard_project_setup()
 
@@ -29,6 +52,9 @@ foreach(_qt_target IN ITEMS Qt6::Core Qt6::Gui Qt6::Widgets)
 endforeach()
 
 add_library(aidiediepaste_compiler_options INTERFACE)
+target_include_directories(aidiediepaste_compiler_options INTERFACE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
 if(MSVC)
     target_compile_options(aidiediepaste_compiler_options INTERFACE
         /W4
@@ -38,6 +64,9 @@ if(MSVC)
         /external:anglebrackets
         /external:W0
     )
+    if(AIDIEDIEPASTE_WARNINGS_AS_ERRORS)
+        target_compile_options(aidiediepaste_compiler_options INTERFACE /WX)
+    endif()
     target_compile_definitions(aidiediepaste_compiler_options INTERFACE
         UNICODE
         _UNICODE
@@ -50,6 +79,9 @@ else()
         -Wextra
         -Wpedantic
     )
+    if(AIDIEDIEPASTE_WARNINGS_AS_ERRORS)
+        target_compile_options(aidiediepaste_compiler_options INTERFACE -Werror)
+    endif()
 endif()
 
 add_subdirectory(src/core)
@@ -60,6 +92,13 @@ qt_add_executable(Aidiediepaste WIN32
     src/main.cpp
     resources/Aidiediepaste.manifest
     resources/Aidiediepaste.rc
+)
+
+set_source_files_properties(
+    src/main.cpp
+    resources/Aidiediepaste.rc
+    PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/AppVersionGenerated.h"
 )
 
 target_link_libraries(Aidiediepaste PRIVATE
