@@ -1,0 +1,239 @@
+#include "ui/AnnotationRenderer.h"
+
+#include "ui/MosaicCache.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QColor>
+#include <QFont>
+#include <QPainterPath>
+#include <QPainterPathStroker>
+#include <QPalette>
+#include <QPen>
+#include <QPolygonF>
+#include <QTextDocument>
+#include <QTextOption>
+
+#include <algorithm>
+#include <cmath>
+
+namespace aidiediepaste::ui {
+namespace {
+
+QColor toQColor(core::RgbaColor c) {
+    return QColor(c.r, c.g, c.b, c.a);
+}
+
+void renderBox(QPainter& painter,
+               const core::BoxAnnotation& box,
+               core::PhysicalPoint origin) {
+    if (box.bounds.isEmpty() || box.strokeWidthPx <= 0) {
+        return;
+    }
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(toQColor(box.color),
+             static_cast<qreal>(box.strokeWidthPx),
+             Qt::SolidLine,
+             Qt::SquareCap,
+             Qt::MiterJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+
+    const QRectF localRect(static_cast<qreal>(box.bounds.x - origin.x),
+                           static_cast<qreal>(box.bounds.y - origin.y),
+                           static_cast<qreal>(box.bounds.width),
+                           static_cast<qreal>(box.bounds.height));
+    painter.drawRect(localRect);
+    painter.restore();
+}
+
+void renderArrow(QPainter& painter,
+                 const core::ArrowAnnotation& arrow,
+                 core::PhysicalPoint origin) {
+    if (arrow.start == arrow.end || arrow.strokeWidthPx <= 0) {
+        return;
+    }
+
+    const QPointF p1(static_cast<qreal>(arrow.start.x - origin.x),
+                     static_cast<qreal>(arrow.start.y - origin.y));
+    const QPointF p2(static_cast<qreal>(arrow.end.x - origin.x),
+                     static_cast<qreal>(arrow.end.y - origin.y));
+    const qreal dx = p2.x() - p1.x();
+    const qreal dy = p2.y() - p1.y();
+    const qreal len = std::hypot(dx, dy);
+    if (len < 1.0) {
+        return;
+    }
+
+    const qreal ux = dx / len;
+    const qreal uy = dy / len;
+    const qreal nx = -uy;
+    const qreal ny = ux;
+
+    const qreal stroke = static_cast<qreal>(arrow.strokeWidthPx);
+    const qreal headLen = std::clamp(stroke * 4.2, 12.0, len * 0.65);
+    const qreal headHalfW = headLen * 0.44;
+    const qreal neckOffset = headLen * 0.78;
+
+    const QPointF shaftEnd(p2.x() - ux * neckOffset, p2.y() - uy * neckOffset);
+    const QPointF baseCenter(p2.x() - ux * headLen, p2.y() - uy * headLen);
+    const QPointF leftWing(baseCenter.x() + nx * headHalfW, baseCenter.y() + ny * headHalfW);
+    const QPointF rightWing(baseCenter.x() - nx * headHalfW, baseCenter.y() - ny * headHalfW);
+
+    const QColor color = toQColor(arrow.color);
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (len > neckOffset) {
+        QPen shaftPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(shaftPen);
+        painter.drawLine(p1, shaftEnd);
+    }
+
+    QPolygonF head;
+    head << p2 << leftWing << shaftEnd << rightWing;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawPolygon(head);
+    painter.restore();
+}
+
+void renderText(QPainter& painter,
+                const core::TextAnnotation& text,
+                core::PhysicalPoint origin) {
+    if (text.utf8Text.empty() || text.fontPixelSize <= 0) {
+        return;
+    }
+
+    QFont font(QString::fromStdString(text.fontFamily));
+    font.setPixelSize(std::max(1, text.fontPixelSize));
+
+    // Using QTextDocument matches QPlainTextEdit's exact CJK/Latin baseline & multiline spacing.
+    QTextDocument doc;
+    doc.setDocumentMargin(0.0);
+    doc.setDefaultFont(font);
+    QTextOption opt = doc.defaultTextOption();
+    opt.setWrapMode(QTextOption::NoWrap);
+    doc.setDefaultTextOption(opt);
+    doc.setPlainText(QString::fromUtf8(text.utf8Text.data(),
+                                       static_cast<qsizetype>(text.utf8Text.size())));
+
+    painter.save();
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.translate(static_cast<qreal>(text.anchor.x - origin.x),
+                      static_cast<qreal>(text.anchor.y - origin.y));
+    QAbstractTextDocumentLayout::PaintContext ctx;
+    ctx.palette.setColor(QPalette::Text, toQColor(text.color));
+    doc.documentLayout()->draw(&painter, ctx);
+    painter.restore();
+}
+
+void renderMosaic(QPainter& painter,
+                  const core::MosaicAnnotation& mosaic,
+                  core::PhysicalPoint origin,
+                  const QImage* pixelatedSource) {
+    if (pixelatedSource == nullptr || pixelatedSource->isNull()) {
+        return;
+    }
+
+    const QRect imgRect = pixelatedSource->rect();
+
+    if (mosaic.shape == core::MosaicShape::Rect) {
+        if (mosaic.rect.isEmpty()) {
+            return;
+        }
+        const QRect localRect(mosaic.rect.x - origin.x,
+                              mosaic.rect.y - origin.y,
+                              mosaic.rect.width,
+                              mosaic.rect.height);
+        const QRect clipped = localRect.intersected(imgRect);
+        if (clipped.isEmpty()) {
+            return;
+        }
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.drawImage(clipped, *pixelatedSource, clipped);
+        painter.restore();
+        return;
+    }
+
+    if (mosaic.points.empty() || mosaic.brushWidthPx <= 0) {
+        return;
+    }
+
+    QPainterPath clipPath;
+    const qreal width = static_cast<qreal>(mosaic.brushWidthPx);
+
+    if (mosaic.points.size() == 1) {
+        const QPointF center(static_cast<qreal>(mosaic.points.front().x - origin.x),
+                             static_cast<qreal>(mosaic.points.front().y - origin.y));
+        const qreal radius = width * 0.5;
+        clipPath.addEllipse(center, radius, radius);
+    } else {
+        QPainterPath strokePath;
+        strokePath.moveTo(static_cast<qreal>(mosaic.points.front().x - origin.x),
+                          static_cast<qreal>(mosaic.points.front().y - origin.y));
+        for (std::size_t i = 1; i < mosaic.points.size(); ++i) {
+            strokePath.lineTo(static_cast<qreal>(mosaic.points[i].x - origin.x),
+                              static_cast<qreal>(mosaic.points[i].y - origin.y));
+        }
+        QPainterPathStroker stroker;
+        stroker.setWidth(width);
+        stroker.setCapStyle(Qt::RoundCap);
+        stroker.setJoinStyle(Qt::RoundJoin);
+        clipPath = stroker.createStroke(strokePath);
+    }
+
+    const QRect blitBounds = clipPath.boundingRect().toAlignedRect().intersected(imgRect);
+    if (blitBounds.isEmpty()) {
+        return;
+    }
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.setClipPath(clipPath, Qt::IntersectClip);
+    painter.drawImage(blitBounds, *pixelatedSource, blitBounds);
+    painter.restore();
+}
+
+} // namespace
+
+void AnnotationRenderer::renderItem(QPainter& painter,
+                                    const core::AnnotationItem& item,
+                                    core::PhysicalPoint surfaceOriginPhys,
+                                    const QImage* pixelatedSource) {
+    std::visit(
+        [&](const auto& shape) {
+            using T = std::decay_t<decltype(shape)>;
+            if constexpr (std::is_same_v<T, core::BoxAnnotation>) {
+                renderBox(painter, shape, surfaceOriginPhys);
+            } else if constexpr (std::is_same_v<T, core::ArrowAnnotation>) {
+                renderArrow(painter, shape, surfaceOriginPhys);
+            } else if constexpr (std::is_same_v<T, core::TextAnnotation>) {
+                renderText(painter, shape, surfaceOriginPhys);
+            } else if constexpr (std::is_same_v<T, core::MosaicAnnotation>) {
+                renderMosaic(painter, shape, surfaceOriginPhys, pixelatedSource);
+            }
+        },
+        item);
+}
+
+void AnnotationRenderer::renderDocument(QPainter& painter,
+                                        const core::AnnotationDocument& document,
+                                        core::PhysicalPoint surfaceOriginPhys,
+                                        MosaicCache& mosaicCache,
+                                        const QImage& untouchedBaseImage) {
+    for (const auto& item : document.items()) {
+        const QImage* pixelated = nullptr;
+        if (const auto* mosaic = std::get_if<core::MosaicAnnotation>(&item)) {
+            pixelated = mosaicCache.getOrBuild(
+                untouchedBaseImage, mosaic->blockSizePx, surfaceOriginPhys);
+        }
+        renderItem(painter, item, surfaceOriginPhys, pixelated);
+    }
+}
+
+} // namespace aidiediepaste::ui

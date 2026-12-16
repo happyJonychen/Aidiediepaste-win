@@ -1,0 +1,160 @@
+Third-Party Notices for Components Bundled Inside Shipped Qt 6.12.1 Binaries
+============================================================================
+
+The following notices are audited from Qt 6.12.1's official CycloneDX SBOM
+(qtbase-6.12.1.cdx.json) for the exact Qt binaries distributed with
+Aidiediepaste (Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll,
+platforms/qwindows.dll, styles/qmodernwindowsstyle.dll,
+imageformats/qjpeg.dll, and QtEntryPoint).
+
+----------------------------------------------------------------------------
+Qt EntryPointPrivate (Qt 6.12.1) — BSD-3-Clause
+Copyright (C) The Qt Company Ltd. and other contributors.
+
+----------------------------------------------------------------------------
+PCRE2 10.49 (bundled in Qt6Core.dll)
+License: BSD-3-Clause with PCRE2 Binary-Like Packages Exception
+Copyright (c) 1997-2007 University of Cambridge
+Copyright (c) 2007-2024 Philip Hazel
+Copyright (c) 2010-2024 Zoltan Herczeg
+
+PCRE2 SLJIT (bundled in PCRE2) — BSD-2-Clause
+Copyright Zoltan Herczeg
+
+----------------------------------------------------------------------------
+zlib 1.4 (bundled in Qt6Core.dll and Qt6Gui.dll) — Zlib License
+Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+
+----------------------------------------------------------------------------
+double-conversion 3.4.0 (bundled in Qt6Core.dll) — BSD-3-Clause
+Copyright 2006-2012, the V8 project authors
+
+----------------------------------------------------------------------------
+BLAKE2 (bundled in Qt6Core.dll) — CC0-1.0 OR Apache-2.0
+Copyright 2012, Samuel Neves <sneves@dei.uc.pt>
+
+----------------------------------------------------------------------------
+Easing Equations (bundled in Qt6Core.dll) — BSD-3-Clause
+Copyright (c) 2001 Robert Penner
+
+----------------------------------------------------------------------------
+RFC 6234 SHA Implementation (bundled in Qt6Core.dll) — BSD-3-Clause
+Copyright (c) 2011 IETF Trust and the persons identified as authors of the code.
+
+----------------------------------------------------------------------------
+SHA-3 Endian Helper 1.0.0 (bundled in Qt6Core.dll) — BSD-2-Clause
+Copyright (c) 1998-2013, Brian Gladman, Worcester, UK. All rights reserved.
+
+----------------------------------------------------------------------------
+MD4 / MD5 / SHA-1 / SHA-3 Keccak 3.2 / SipHash / tl::expected (Qt6Core.dll)
+License: CC0-1.0 / Public Domain
+- MD4: Alexander Peslyak (2001), Public Domain / CC0-1.0
+- MD5: Colin Plumb (1993), Ian Jackson, CC0-1.0
+- SHA-1: Dominik Reichl, Public Domain
+- SHA-3 Keccak 3.2: Guido Bertoni, Joan Daemen, Michael Peeters, Gilles Van Assche, CC0-1.0
+- SipHash: Jean-Philippe Aumasson, Daniel J. Bernstein, Intel Corporation, CC0-1.0
+- tl::expected: Sy Brand, CC0-1.0
+
+----------------------------------------------------------------------------
+Apache Tika MIME Types (bundled in Qt6Core.dll) — Apache-2.0
+Copyright 2026 The Apache Software Foundation
+
+----------------------------------------------------------------------------
+TinyCBOR 7.1 (bundled in Qt6Core.dll) — MIT
+Copyright (C) 2015-2026 Intel Corporation
+
+----------------------------------------------------------------------------
+Unicode Character Database 36 & CLDR v48.2 (bundled in Qt6Core.dll) — Unicode-3.0
+Copyright (C) 1991-2025 Unicode, Inc.
+Copyright (C) 2004-2025 Unicode, Inc.
+
+----------------------------------------------------------------------------
+FreeType 2.15.0 & Gray Rasterizer (bundled in Qt6Gui.dll)
+License: FreeType License (FTL) (chosen over GPL-2.0-only)
+Portions of this software are copyright (C) 1996-2026 The FreeType Project
+(www.freetype.org). All rights reserved.
+Sub-components:
+- freetype-bdf (MIT): Computing Research Labs NMSU; Francesco Zappa Nardelli
+- freetype-pcf (MIT AND MIT-open-group): David Turner, Robert Wilhelm,
+  Werner Lemberg, Francesco Zappa Nardelli, The Open Group
+- freetype-zlib (Zlib): Jean-loup Gailly and Mark Adler
+
+----------------------------------------------------------------------------
+HarfBuzz 15.1.0 (bundled in Qt6Gui.dll) — MIT
+Copyright (C) 2004-2023 The HarfBuzz Project Authors (Behdad Esfahbod,
+Google Inc., Red Hat Inc., Adobe Inc., Mozilla Foundation, and contributors).
+
+----------------------------------------------------------------------------
+libpng 1.6.59 (bundled in Qt6Gui.dll) — Libpng AND libpng-2.0
+Copyright (c) 1995-2026 The PNG Reference Library Authors, Cosmin Truta,
+Glenn Randers-Pehrson, Andreas Dilger, Guy Eric Schalnat, and contributors.
+
+----------------------------------------------------------------------------
+Adobe Glyph List for New Fonts (AGLFN) 1.7 (bundled in Qt6Gui.dll) — BSD-3-Clause
+Copyright 2002, 2003, 2005, 2006, 2008, 2010, 2015 Adobe Systems
+
+----------------------------------------------------------------------------
+D3D12 Memory Allocator v3.1.0 (bundled in Qt6Gui.dll) — MIT
+Copyright (c) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
+
+----------------------------------------------------------------------------
+Vulkan Memory Allocator 3.3.0 (bundled in Qt6Gui.dll) — MIT
+Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.
+
+----------------------------------------------------------------------------
+Emoji Segmenter 0.4.0 (bundled in Qt6Gui.dll) — Apache-2.0
+Copyright 2019 Google LLC
+
+----------------------------------------------------------------------------
+ICC sRGB Color Profile (sRGB2014.icc, bundled in Qt6Gui.dll) — ICC License
+Copyright International Color Consortium, 2015
+May be copied, distributed, embedded, made, used, and sold without restriction.
+Altered versions shall have original identification removed and shall not be
+misrepresented as the original profile.
+
+----------------------------------------------------------------------------
+MD4C 0.6.0 (bundled in Qt6Gui.dll) — MIT
+Copyright (C) 2016-2026 Martin Mitas
+
+----------------------------------------------------------------------------
+Khronos OpenGL / OpenGL ES2 Headers & Vulkan XML Spec 1.4.308 (Qt6Gui.dll)
+License: MIT / Apache-2.0 OR MIT
+Copyright (c) 2013-2025 The Khronos Group Inc.
+
+----------------------------------------------------------------------------
+DirectX Graphics Samples MiniEngine D3D12 Mipmap (Qt6Gui.dll) — MIT
+Copyright (c) 2015 Microsoft
+
+----------------------------------------------------------------------------
+Smooth Scaling Algorithm (bundled in Qt6Gui.dll) — BSD-2-Clause AND Imlib2
+Copyright (C) 2004, 2005 Daniel M. Duley
+Copyright (C) Carsten Haitzler and various contributors
+Copyright (C) Willem Monsuwe <willem@stack.nl>
+
+----------------------------------------------------------------------------
+WebGradients (bundled in Qt6Gui.dll) — MIT
+Copyright (c) 2017 itmeo
+
+----------------------------------------------------------------------------
+X11 Server Helper (bundled in Qt6Gui.dll) — X11 AND HPND
+Copyright (c) 1987, 1988 X Consortium
+Copyright 1987, 1988 by Digital Equipment Corporation, Maynard, Massachusetts.
+
+----------------------------------------------------------------------------
+XSVG 0.2.1 (bundled in Qt6Gui.dll) — HPND-sell-variant
+Copyright 2002 USC/Information Sciences Institute
+
+----------------------------------------------------------------------------
+Wintab Headers (bundled in platforms/qwindows.dll) — LCS/Telegraphics License
+Copyright 1991-1998 by LCS/Telegraphics.
+The text and information contained in this file may be freely used, copied,
+or distributed without compensation or licensing restrictions.
+
+----------------------------------------------------------------------------
+libjpeg-turbo 3.2.1 (bundled in imageformats/qjpeg.dll) — IJG AND BSD-3-Clause
+This software is based in part on the work of the Independent JPEG Group.
+Copyright (C) 2009-2026 D. R. Commander
+Copyright (C) 1991-2020 Thomas G. Lane, Guido Vollbeding
+Copyright (C) 1999-2006 MIYASAKA Masaru
+Copyright (C) 2009 Pierre Ossman for Cendio AB
+Copyright (C) 2013-2022 Google, Inc., Arm Limited, Linaro Limited, and contributors.

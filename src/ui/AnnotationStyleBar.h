@@ -1,0 +1,81 @@
+#pragma once
+
+#include "core/annotation/AnnotationTypes.h"
+
+#include <QColor>
+#include <QRect>
+#include <QWidget>
+
+#include <vector>
+
+class QPushButton;
+class QScreen;
+
+namespace aidiediepaste::ui {
+
+// Floating style sub-bar shown alongside CaptureActionBar when an annotation tool is active.
+// Never steals keyboard focus so live color/font updates work while InlineTextEditor is open.
+class AnnotationStyleBar final : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit AnnotationStyleBar(QWidget* parent = nullptr);
+
+    void setActiveTool(core::AnnotationTool tool);
+    void setSelectedColor(const QColor& color);
+    void setSelectedStrokeWidth(int widthLogicalPx);
+    void setSelectedFontSize(int fontSizeLogicalPx);
+    void setSelectedMosaicShape(core::MosaicShape shape);
+    void setSelectedMosaicBlockSize(int blockSizePx);
+    void setSelectedMosaicBrushWidth(int brushWidthLogicalPx);
+
+    void positionRelativeToActionBar(const QRect& actionBarGeometry,
+                                     const QRect& monitorLogicalBounds,
+                                     QScreen* targetScreen);
+
+signals:
+    void colorSelected(const QColor& color);
+    void strokeWidthSelected(int widthLogicalPx);
+    void fontSizeSelected(int fontSizeLogicalPx);
+    void mosaicShapeSelected(core::MosaicShape shape);
+    void mosaicBlockSizeSelected(int blockSizePx);
+    void mosaicBrushWidthSelected(int brushWidthLogicalPx);
+
+private:
+    struct SwatchEntry {
+        QColor color;
+        QPushButton* button = nullptr;
+    };
+    struct IntButtonEntry {
+        int value = 0;
+        QPushButton* button = nullptr;
+    };
+
+    void updateSwatchStyles();
+    void updateOptionStyles();
+
+    core::AnnotationTool activeTool_ = core::AnnotationTool::None;
+    QColor selectedColor_{0xEF, 0x44, 0x44};
+    int selectedStrokeWidth_ = 4;
+    int selectedFontSize_ = 18;
+    core::MosaicShape selectedMosaicShape_ = core::MosaicShape::Brush;
+    int selectedMosaicBlockSize_ = 12;
+    int selectedMosaicBrushWidth_ = 28;
+
+    QWidget* colorGroup_ = nullptr;
+    QWidget* strokeGroup_ = nullptr;
+    QWidget* fontGroup_ = nullptr;
+    QWidget* mosaicShapeGroup_ = nullptr;
+    QWidget* mosaicBlockGroup_ = nullptr;
+    QWidget* mosaicBrushGroup_ = nullptr;
+
+    std::vector<SwatchEntry> colorSwatches_;
+    std::vector<IntButtonEntry> strokeButtons_;
+    std::vector<IntButtonEntry> fontButtons_;
+    std::vector<IntButtonEntry> blockButtons_;
+    std::vector<IntButtonEntry> brushButtons_;
+    QPushButton* brushModeBtn_ = nullptr;
+    QPushButton* rectModeBtn_ = nullptr;
+};
+
+} // namespace aidiediepaste::ui

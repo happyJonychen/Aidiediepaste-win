@@ -1,0 +1,410 @@
+#include "ui/PinWindow.h"
+
+#include "core/config/AppSettings.h"
+#include "platform/IClipboardService.h"
+#include "platform/IPinWindowHelper.h"
+#include "ui/ImageSaveHelper.h"
+
+#include <QAction>
+#include <QContextMenuEvent>
+#include <QCursor>
+#include <QFont>
+#include <QFontMetrics>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
+#include <QPen>
+#include <QScreen>
+#include <QShowEvent>
+#include <QWheelEvent>
+#include <QWindow>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace aidiediepaste::ui {
+namespace {
+
+constexpr int kBorderPx = 1;
+constexpr int kHudDurationMs = 900;
+
+// Scans alpha channel only if format supports alpha; returns true on first non-opaque pixel.
+bool hasTransparentPixels(const QImage& image) {
+    if (!image.hasAlphaChannel()) {
+        return false;
+    }
+    const QImage argb = (image.format() == QImage::Format_ARGB32 ||
+                         image.format() == QImage::Format_ARGB32_Premultiplied)
+                            ? image
+                            : image.convertToFormat(QImage::Format_ARGB32);
+    const int w = argb.width();
+    const int h = argb.height();
+    for (int y = 0; y < h; ++y) {
+        const auto* row = reinterpret_cast<const std::uint32_t*>(argb.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            if ((row[x] >> 24u) < 255u) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+PinWindow::PinWindow(QImage image,
+                     double initialScale,
+                     const QPoint& initialTopLeftLogical,
+                     QScreen* targetScreen,
+                     core::AppSettings& settings,
+                     platform::IClipboardService& clipboard,
+                     platform::IPinWindowHelper& pinHelper,
+                     QWidget* parent)
+    : QWidget(parent),
+      image_(std::move(image)),
+      settings_(settings),
+      clipboard_(clipboard),
+      pinHelper_(pinHelper),
+      scale_(core::clampPinScale(initialScale)) {
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+    setAttribute(Qt::WA_DeleteOnClose, true);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setCursor(Qt::SizeAllCursor);
+
+    translucent_ = hasTransparentPixels(image_);
+    if (translucent_) {
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAutoFillBackground(false);
+    } else {
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAutoFillBackground(false);
+    }
+
+    pixmap_ = QPixmap::fromImage(image_);
+    pixmap_.setDevicePixelRatio(1.0);
+
+    hudTimer_.setSingleShot(true);
+    connect(&hudTimer_, &QTimer::timeout, this, [this]() {
+        hudText_.clear();
+        update();
+    });
+
+    const double dpr = (targetScreen != nullptr && targetScreen->devicePixelRatio() > 0.1)
+                           ? targetScreen->devicePixelRatio()
+                           : currentScreenDpr();
+    const QSize winSize = computeWindowLogicalSize(scale_, dpr);
+
+    if (targetScreen != nullptr) {
+        winId();
+        if (QWindow* handle = windowHandle()) {
+            handle->setScreen(targetScreen);
+        }
+    }
+
+    setGeometry(QRect(initialTopLeftLogical, winSize));
+}
+
+void PinWindow::ensureTopmostStyle() {
+    pinHelper_.applyPinWindowStyles(static_cast<std::uintptr_t>(winId()));
+}
+
+double PinWindow::currentScreenDpr() const noexcept {
+    if (const QWindow* handle = windowHandle()) {
+        if (const QScreen* scr = handle->screen()) {
+            if (scr->devicePixelRatio() > 0.1) {
+                return scr->devicePixelRatio();
+            }
+        }
+    }
+    const double dpr = devicePixelRatioF();
+    return dpr > 0.1 ? dpr : 1.0;
+}
+
+QSize PinWindow::computeWindowLogicalSize(double scale, double dpr) const noexcept {
+    const double safeDpr = dpr > 0.1 ? dpr : 1.0;
+    const int contentW = std::max(
+        16, static_cast<int>(std::lround(static_cast<double>(image_.width()) * scale / safeDpr)));
+    const int contentH = std::max(
+        16, static_cast<int>(std::lround(static_cast<double>(image_.height()) * scale / safeDpr)));
+    return {contentW + kBorderPx * 2, contentH + kBorderPx * 2};
+}
+
+void PinWindow::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    ensureTopmostStyle();
+    if (!screenSignalConnected_) {
+        if (QWindow* handle = windowHandle()) {
+            connect(handle, &QWindow::screenChanged, this, &PinWindow::onScreenChanged);
+            screenSignalConnected_ = true;
+        }
+    }
+}
+
+void PinWindow::onScreenChanged(QScreen* newScreen) {
+    if (adjustingForDpr_ || newScreen == nullptr) {
+        return;
+    }
+    adjustingForDpr_ = true;
+
+    const double dpr =
+        newScreen->devicePixelRatio() > 0.1 ? newScreen->devicePixelRatio() : 1.0;
+    const QSize desiredSize = computeWindowLogicalSize(scale_, dpr);
+    if (size() != desiredSize) {
+        if (dragging_) {
+            const QPoint cursorGlobal = QCursor::pos();
+            const int newX =
+                cursorGlobal.x() - static_cast<int>(std::lround(dragRatioX_ * desiredSize.width()));
+            const int newY = cursorGlobal.y() -
+                             static_cast<int>(std::lround(dragRatioY_ * desiredSize.height()));
+            setGeometry(QRect(QPoint(newX, newY), desiredSize));
+        } else {
+            resize(desiredSize);
+        }
+    }
+
+    ensureTopmostStyle();
+    adjustingForDpr_ = false;
+}
+
+void PinWindow::paintEvent(QPaintEvent* /*event*/) {
+    QPainter painter(this);
+
+    if (translucent_) {
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    }
+
+    const QRect contentRect = rect().adjusted(kBorderPx, kBorderPx, -kBorderPx, -kBorderPx);
+    if (!pixmap_.isNull() && !contentRect.isEmpty()) {
+        const auto filter = core::selectPinScaleFilter(scale_);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                              filter == core::PinScaleFilter::SmoothDownscale);
+        painter.drawPixmap(contentRect, pixmap_, pixmap_.rect());
+    }
+
+    // Subtle crisp 1px outer border so light screenshots remain distinct on white backgrounds.
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    const QColor borderColor = hovered_ ? QColor(0x38, 0xBD, 0xF8) : QColor(0x64, 0x74, 0x8B);
+    QPen borderPen(borderColor, 1.0);
+    borderPen.setCosmetic(true);
+    painter.setPen(borderPen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(QRectF(0.5, 0.5, width() - 1.0, height() - 1.0));
+
+    // Brief auto-hiding HUD pill showing zoom % or opacity %.
+    if (!hudText_.isEmpty()) {
+        QFont hudFont = font();
+        hudFont.setPointSize(9);
+        hudFont.setBold(true);
+        const QFontMetrics fm(hudFont);
+        const int pillW = fm.horizontalAdvance(hudText_) + 18;
+        const int pillH = fm.height() + 10;
+        const QRect pillRect((width() - pillW) / 2,
+                             std::max(8, std::min(16, (height() - pillH) / 2)),
+                             pillW,
+                             pillH);
+
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(15, 23, 42, 215));
+        painter.drawRoundedRect(pillRect, 5.0, 5.0);
+
+        painter.setFont(hudFont);
+        painter.setPen(Qt::white);
+        painter.drawText(pillRect, Qt::AlignCenter, hudText_);
+    }
+}
+
+void PinWindow::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = true;
+        dragRatioX_ = width() > 0 ? std::clamp(event->position().x() / width(), 0.0, 1.0) : 0.5;
+        dragRatioY_ = height() > 0 ? std::clamp(event->position().y() / height(), 0.0, 1.0) : 0.5;
+        raise();
+        activateWindow();
+        setFocus(Qt::MouseFocusReason);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void PinWindow::mouseMoveEvent(QMouseEvent* event) {
+    if (dragging_ && (event->buttons() & Qt::LeftButton)) {
+        const QPoint globalPt = event->globalPosition().toPoint();
+        const int newX = globalPt.x() - static_cast<int>(std::lround(dragRatioX_ * width()));
+        const int newY = globalPt.y() - static_cast<int>(std::lround(dragRatioY_ * height()));
+        move(newX, newY);
+        event->accept();
+        return;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void PinWindow::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && dragging_) {
+        dragging_ = false;
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void PinWindow::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = false;
+        close();
+        event->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+void PinWindow::wheelEvent(QWheelEvent* event) {
+    const int delta = event->angleDelta().y();
+    if (delta == 0) {
+        event->ignore();
+        return;
+    }
+
+    const int steps = delta > 0 ? 1 : -1;
+    if (event->modifiers() & Qt::ControlModifier) {
+        applyOpacity(core::stepPinOpacity(opacity_, steps));
+    } else {
+        applyScale(core::stepPinScale(scale_, steps), event->position());
+    }
+    event->accept();
+}
+
+void PinWindow::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Escape) {
+        close();
+        event->accept();
+        return;
+    }
+    if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_C) {
+        copyToClipboard();
+        event->accept();
+        return;
+    }
+    if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_S) {
+        saveToFile();
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void PinWindow::contextMenuEvent(QContextMenuEvent* event) {
+    QMenu menu(this);
+
+    auto* copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"));
+    connect(copyAct, &QAction::triggered, this, &PinWindow::copyToClipboard);
+
+    auto* saveAct = menu.addAction(QStringLiteral("Save As... (Ctrl+S)"));
+    connect(saveAct, &QAction::triggered, this, &PinWindow::saveToFile);
+
+    menu.addSeparator();
+
+    auto* resetAct = menu.addAction(QStringLiteral("Reset Size (100%)"));
+    connect(resetAct, &QAction::triggered, this, [this]() { applyScale(1.0); });
+
+    auto* opacityMenu = menu.addMenu(QStringLiteral("Opacity"));
+    constexpr std::array<int, 5> kOpacities = {100, 85, 70, 50, 30};
+    for (const int pct : kOpacities) {
+        auto* opAct = opacityMenu->addAction(QStringLiteral("%1%").arg(pct));
+        opAct->setCheckable(true);
+        opAct->setChecked(std::abs(opacity_ * 100.0 - pct) < 3.0);
+        connect(opAct, &QAction::triggered, this, [this, pct]() {
+            applyOpacity(static_cast<double>(pct) / 100.0);
+        });
+    }
+
+    menu.addSeparator();
+
+    auto* closeAct = menu.addAction(QStringLiteral("Close (Esc)"));
+    connect(closeAct, &QAction::triggered, this, &QWidget::close);
+
+    menu.exec(event->globalPos());
+    event->accept();
+}
+
+void PinWindow::enterEvent(QEnterEvent* event) {
+    hovered_ = true;
+    update();
+    QWidget::enterEvent(event);
+}
+
+void PinWindow::leaveEvent(QEvent* event) {
+    hovered_ = false;
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void PinWindow::applyScale(double newScale, std::optional<QPointF> anchorLocalPos) {
+    const double clamped = core::clampPinScale(newScale);
+    const QSize oldSize = size();
+    const QSize newSize = computeWindowLogicalSize(clamped, currentScreenDpr());
+    scale_ = clamped;
+
+    if (anchorLocalPos.has_value() && oldSize.width() > 0 && oldSize.height() > 0) {
+        const double rx = std::clamp(anchorLocalPos->x() / oldSize.width(), 0.0, 1.0);
+        const double ry = std::clamp(anchorLocalPos->y() / oldSize.height(), 0.0, 1.0);
+        const QPoint anchorGlobal = mapToGlobal(anchorLocalPos->toPoint());
+        const int newX = anchorGlobal.x() - static_cast<int>(std::lround(rx * newSize.width()));
+        const int newY = anchorGlobal.y() - static_cast<int>(std::lround(ry * newSize.height()));
+        setGeometry(QRect(QPoint(newX, newY), newSize));
+    } else {
+        const QPoint center = geometry().center();
+        const QPoint topLeft(center.x() - newSize.width() / 2,
+                             center.y() - newSize.height() / 2);
+        setGeometry(QRect(topLeft, newSize));
+    }
+
+    showHudMessage(QStringLiteral("%1%").arg(static_cast<int>(std::lround(scale_ * 100.0))));
+}
+
+void PinWindow::applyOpacity(double newOpacity) {
+    opacity_ = core::clampPinOpacity(newOpacity);
+    setWindowOpacity(opacity_);
+    showHudMessage(
+        QStringLiteral("Opacity %1%").arg(static_cast<int>(std::lround(opacity_ * 100.0))));
+}
+
+void PinWindow::showHudMessage(const QString& text) {
+    hudText_ = text;
+    hudTimer_.start(kHudDurationMs);
+    update();
+}
+
+void PinWindow::copyToClipboard() {
+    const auto res = clipboard_.copyImage(image_);
+    if (res.ok) {
+        showHudMessage(QStringLiteral("Copied"));
+    } else {
+        emit statusNotification(
+            QStringLiteral("Aidiediepaste — Clipboard Error"),
+            QString::fromStdString(res.errorMessage),
+            true);
+    }
+}
+
+void PinWindow::saveToFile() {
+    ImageSaveHelper::promptAndSaveAsync(
+        image_,
+        settings_,
+        this,
+        [this](const QString& title, const QString& msg) {
+            emit statusNotification(title, msg, true);
+        });
+}
+
+} // namespace aidiediepaste::ui
