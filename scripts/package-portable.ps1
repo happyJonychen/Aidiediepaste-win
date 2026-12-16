@@ -185,6 +185,7 @@ $deployArgs = @(
     "--release",
     "--no-translations",
     "--no-system-d3d-compiler",
+    "--no-system-dxc-compiler",
     "--no-opengl-sw",
     "--no-quick-import",
     "--no-compiler-runtime",
@@ -209,7 +210,7 @@ foreach ($subdir in $unusedSubdirs) {
         Remove-Item -Recurse -Force $targetSubdir
     }
 }
-$unusedDlls = @("Qt6Svg.dll", "Qt6Network.dll", "d3dcompiler_47.dll", "opengl32sw.dll")
+$unusedDlls = @("Qt6Svg.dll", "Qt6Network.dll", "d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "opengl32sw.dll")
 foreach ($dll in $unusedDlls) {
     $targetDll = Join-Path $StageDir $dll
     if (Test-Path $targetDll) {
