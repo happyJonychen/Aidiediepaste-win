@@ -1,6 +1,8 @@
 # Aidiediepaste
 
-An ultra-fast, lightweight, open-source, commercially usable screenshot and screen-pinning utility for **Windows 10 (1903+) / Windows 11 (x64)**, inspired by Snipaste.
+**English** | [简体中文](README.zh-CN.md)
+
+An ultra-fast, lightweight, open-source, commercially usable screenshot and screen-pinning utility for **Windows 10 (1903+) / Windows 11 (x64)**.
 
 Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero installer, zero Windows Registry writes, and ~5 MB private memory at idle.
 
@@ -10,7 +12,7 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 
 - **Smart Multi-Monitor Capture & Window Auto-Detection**:
   - Per-monitor `PerMonitorV2` mixed-DPI capture overlays with frozen screen preview, 8-way resize handles, physical pixel dimensions (`W × H`), dual-format clipboard output (alpha-preserving `"PNG"` + `CF_DIBV5`), and off-GUI-thread PNG/JPEG saving.
-  - **Snipaste-Style Top-Level Window Auto-Detection**: Automatically snapshots visible top-level windows via DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) at capture entry for instant hover highlighting (with bare-desktop monitor fallback) — single-click to lock the hovered window, or press and drag to override with a freeform region.
+  - **Top-Level Window Auto-Detection**: Automatically snapshots visible top-level windows via DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) at capture entry for instant hover highlighting (with bare-desktop monitor fallback) — single-click to lock the hovered window, or press and drag to override with a freeform region.
   - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capture toolbar and style sub-bar with custom vector icons and delayed hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
 - **Non-Destructive Vector Annotations, Post-Draw Editing & Undo/Redo**:
   - **Box** (hollow rectangle), **Arrow** (anti-aliased proportional arrowhead), **Text** (multiline inline editor with CJK IME support), and **Mosaic** (lazy offscreen pixelation cache supporting both Brush and Rectangle modes).
