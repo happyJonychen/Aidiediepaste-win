@@ -1,242 +1,158 @@
 #include "ui/CaptureActionBar.h"
 
-#include <QFrame>
+#include "ui/ActionTooltip.h"
+#include "ui/CaptureToolbarTheme.h"
+#include "ui/ToolbarIconButton.h"
+
+#include <QEvent>
+#include <QHideEvent>
+#include <QHoverEvent>
+#include <QMoveEvent>
+#include <QPaintEvent>
 #include <QPainter>
-#include <QPainterPath>
-#include <QPen>
-#include <QPixmap>
-#include <QPushButton>
 #include <QScreen>
 #include <QWindow>
 
 #include <algorithm>
-#include <array>
 
 namespace aidiediepaste::ui {
 namespace {
 
-constexpr int kToolbarGap = 8;
-constexpr int kScreenMargin = 6;
+class ToolbarDivider final : public QWidget {
+public:
+    explicit ToolbarDivider(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setFixedSize(toolbar_theme::kDividerWidth, toolbar_theme::kDividerHeight);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setFocusPolicy(Qt::NoFocus);
+        setAutoFillBackground(false);
+    }
 
-QFrame* makeDivider(QWidget* parent) {
-    auto* line = new QFrame(parent);
-    line->setFixedSize(1, 18);
-    line->setStyleSheet(QStringLiteral("background-color: #475569; border: none;"));
-    return line;
-}
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), toolbar_theme::dividerColor());
+    }
+};
 
 } // namespace
 
-CaptureActionBar::CaptureActionBar(QWidget* parent)
-    : QWidget(parent) {
+CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
+    : QWidget(parent),
+      tooltip_(tooltip) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
                    Qt::WindowDoesNotAcceptFocus);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    setAttribute(Qt::WA_TranslucentBackground, false);
-
-    setStyleSheet(QStringLiteral(
-        "CaptureActionBar { background-color: #1E293B; border: 1px solid #475569; border-radius: 6px; }"
-        "QPushButton { background-color: transparent; color: #F8FAFC; border: none; "
-        "              border-radius: 4px; padding: 5px 8px; font-size: 12px; font-weight: 500; }"
-        "QPushButton:hover { background-color: #334155; }"
-        "QPushButton:pressed { background-color: #2563EB; }"
-        "QPushButton:checked { background-color: #2563EB; color: #FFFFFF; }"
-        "QPushButton:disabled { color: #64748B; }"
-        "QPushButton#copyButton { background-color: #2563EB; color: #FFFFFF; padding: 5px 10px; }"
-        "QPushButton#copyButton:hover { background-color: #1D4ED8; }"));
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_Hover, true);
+    setAutoFillBackground(false);
+    setFocusPolicy(Qt::NoFocus);
 
     auto* mainLayout = new QHBoxLayout(this);
-    mainLayout->setContentsMargins(6, 5, 6, 5);
-    mainLayout->setSpacing(3);
+    mainLayout->setContentsMargins(toolbar_theme::kBarMarginH,
+                                   toolbar_theme::kBarMarginV,
+                                   toolbar_theme::kBarMarginH,
+                                   toolbar_theme::kBarMarginV);
+    mainLayout->setSpacing(toolbar_theme::kBarSpacing);
 
-    const auto addToolButton = [this, mainLayout](IconKind kind,
-                                                  const QString& tooltip,
-                                                  core::AnnotationTool tool) -> QPushButton* {
-        auto* btn = new QPushButton(this);
-        btn->setIcon(makeToolIcon(kind));
-        btn->setIconSize(QSize(16, 16));
-        btn->setFixedSize(28, 28);
-        btn->setCheckable(true);
-        btn->setToolTip(tooltip);
-        btn->setFocusPolicy(Qt::NoFocus);
-        btn->setCursor(Qt::PointingHandCursor);
-        connect(btn, &QPushButton::clicked, this, [this, tool]() { onToolButtonClicked(tool); });
-        mainLayout->addWidget(btn);
+    const auto registerButton = [this](ToolbarIconButton* btn) -> ToolbarIconButton* {
+        btn->installEventFilter(this);
+        trackedButtons_.push_back(btn);
         return btn;
     };
 
-    boxButton_ = addToolButton(
-        IconKind::Box, QStringLiteral("Rectangle / Box"), core::AnnotationTool::Box);
-    arrowButton_ = addToolButton(
-        IconKind::Arrow, QStringLiteral("Arrow"), core::AnnotationTool::Arrow);
-    textButton_ = addToolButton(
-        IconKind::Text, QStringLiteral("Text"), core::AnnotationTool::Text);
-    mosaicButton_ = addToolButton(
-        IconKind::Mosaic, QStringLiteral("Mosaic"), core::AnnotationTool::Mosaic);
+    const auto addToolButton = [this, mainLayout, &registerButton](
+                                   ToolbarIconKind kind,
+                                   const QString& accessibleName,
+                                   const QString& hoverTooltip,
+                                   core::AnnotationTool tool) -> ToolbarIconButton* {
+        auto* btn = new ToolbarIconButton(
+            kind, accessibleName, hoverTooltip, ToolbarButtonRole::Normal, this);
+        btn->setCheckable(true);
+        connect(btn, &QAbstractButton::clicked, this, [this, tool]() { onToolButtonClicked(tool); });
+        mainLayout->addWidget(btn);
+        return registerButton(btn);
+    };
 
-    mainLayout->addWidget(makeDivider(this));
+    boxButton_ = addToolButton(ToolbarIconKind::Box,
+                               QStringLiteral("画框"),
+                               QStringLiteral("画框"),
+                               core::AnnotationTool::Box);
+    arrowButton_ = addToolButton(ToolbarIconKind::Arrow,
+                                 QStringLiteral("箭头"),
+                                 QStringLiteral("箭头"),
+                                 core::AnnotationTool::Arrow);
+    textButton_ = addToolButton(ToolbarIconKind::Text,
+                                QStringLiteral("文字"),
+                                QStringLiteral("文字"),
+                                core::AnnotationTool::Text);
+    mosaicButton_ = addToolButton(ToolbarIconKind::Mosaic,
+                                  QStringLiteral("马赛克"),
+                                  QStringLiteral("马赛克"),
+                                  core::AnnotationTool::Mosaic);
 
-    undoButton_ = new QPushButton(this);
-    undoButton_->setIcon(makeToolIcon(IconKind::Undo));
-    undoButton_->setIconSize(QSize(16, 16));
-    undoButton_->setFixedSize(28, 28);
-    undoButton_->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
-    undoButton_->setFocusPolicy(Qt::NoFocus);
-    undoButton_->setCursor(Qt::PointingHandCursor);
+    mainLayout->addWidget(new ToolbarDivider(this));
+
+    undoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Undo,
+                                                       QStringLiteral("撤销"),
+                                                       QStringLiteral("撤销 (Ctrl+Z)"),
+                                                       ToolbarButtonRole::Normal,
+                                                       this));
     undoButton_->setEnabled(false);
-    connect(undoButton_, &QPushButton::clicked, this, &CaptureActionBar::undoRequested);
+    connect(undoButton_, &QAbstractButton::clicked, this, &CaptureActionBar::undoRequested);
     mainLayout->addWidget(undoButton_);
 
-    redoButton_ = new QPushButton(this);
-    redoButton_->setIcon(makeToolIcon(IconKind::Redo));
-    redoButton_->setIconSize(QSize(16, 16));
-    redoButton_->setFixedSize(28, 28);
-    redoButton_->setToolTip(QStringLiteral("Redo (Ctrl+Y / Ctrl+Shift+Z)"));
-    redoButton_->setFocusPolicy(Qt::NoFocus);
-    redoButton_->setCursor(Qt::PointingHandCursor);
+    redoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Redo,
+                                                       QStringLiteral("重做"),
+                                                       QStringLiteral("重做 (Ctrl+Y)"),
+                                                       ToolbarButtonRole::Normal,
+                                                       this));
     redoButton_->setEnabled(false);
-    connect(redoButton_, &QPushButton::clicked, this, &CaptureActionBar::redoRequested);
+    connect(redoButton_, &QAbstractButton::clicked, this, &CaptureActionBar::redoRequested);
     mainLayout->addWidget(redoButton_);
 
-    // Extension slot: M4 Pin to Screen button
+    mainLayout->addWidget(new ToolbarDivider(this));
+
+    // Extension slot preserved for Pin and future output actions.
     extensionLayout_ = new QHBoxLayout();
     extensionLayout_->setContentsMargins(0, 0, 0, 0);
-    extensionLayout_->setSpacing(3);
+    extensionLayout_->setSpacing(toolbar_theme::kBarSpacing);
     mainLayout->addLayout(extensionLayout_);
 
-    auto* pinButton = new QPushButton(QStringLiteral("Pin"), this);
-    pinButton->setIcon(makeToolIcon(IconKind::Pin));
-    pinButton->setIconSize(QSize(14, 14));
-    pinButton->setToolTip(QStringLiteral("Pin to Screen (Ctrl+T)"));
-    pinButton->setFocusPolicy(Qt::NoFocus);
-    pinButton->setCursor(Qt::PointingHandCursor);
-    connect(pinButton, &QPushButton::clicked, this, &CaptureActionBar::pinRequested);
+    auto* pinButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Pin,
+                                                           QStringLiteral("贴图到屏幕"),
+                                                           QStringLiteral("贴图到屏幕 (Ctrl+T)"),
+                                                           ToolbarButtonRole::Normal,
+                                                           this));
+    connect(pinButton, &QAbstractButton::clicked, this, &CaptureActionBar::pinRequested);
     extensionLayout_->addWidget(pinButton);
 
-    mainLayout->addWidget(makeDivider(this));
-
-    auto* saveButton = new QPushButton(QStringLiteral("Save"), this);
-    saveButton->setToolTip(QStringLiteral("Save to File (Ctrl+S)"));
-    saveButton->setFocusPolicy(Qt::NoFocus);
-    saveButton->setCursor(Qt::PointingHandCursor);
-    connect(saveButton, &QPushButton::clicked, this, &CaptureActionBar::saveRequested);
+    auto* saveButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Save,
+                                                            QStringLiteral("保存到文件"),
+                                                            QStringLiteral("保存到文件 (Ctrl+S)"),
+                                                            ToolbarButtonRole::Normal,
+                                                            this));
+    connect(saveButton, &QAbstractButton::clicked, this, &CaptureActionBar::saveRequested);
     mainLayout->addWidget(saveButton);
 
-    auto* cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
-    cancelButton->setToolTip(QStringLiteral("Cancel Capture (Esc)"));
-    cancelButton->setFocusPolicy(Qt::NoFocus);
-    cancelButton->setCursor(Qt::PointingHandCursor);
-    connect(cancelButton, &QPushButton::clicked, this, &CaptureActionBar::cancelRequested);
+    auto* cancelButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Cancel,
+                                                              QStringLiteral("取消截图"),
+                                                              QStringLiteral("取消截图 (Esc)"),
+                                                              ToolbarButtonRole::Danger,
+                                                              this));
+    connect(cancelButton, &QAbstractButton::clicked, this, &CaptureActionBar::cancelRequested);
     mainLayout->addWidget(cancelButton);
 
-    auto* copyButton = new QPushButton(QStringLiteral("Copy"), this);
-    copyButton->setObjectName(QStringLiteral("copyButton"));
-    copyButton->setToolTip(QStringLiteral("Copy to Clipboard (Enter / Ctrl+C)"));
-    copyButton->setFocusPolicy(Qt::NoFocus);
-    copyButton->setCursor(Qt::PointingHandCursor);
-    connect(copyButton, &QPushButton::clicked, this, &CaptureActionBar::copyRequested);
+    auto* copyButton =
+        registerButton(new ToolbarIconButton(ToolbarIconKind::Copy,
+                                             QStringLiteral("复制到剪贴板"),
+                                             QStringLiteral("复制到剪贴板 (Ctrl+C / Enter)"),
+                                             ToolbarButtonRole::PrimaryConfirm,
+                                             this));
+    connect(copyButton, &QAbstractButton::clicked, this, &CaptureActionBar::copyRequested);
     mainLayout->addWidget(copyButton);
 
     adjustSize();
-}
-
-QIcon CaptureActionBar::makeToolIcon(IconKind kind) {
-    QIcon icon;
-    constexpr std::array<int, 2> kSizes = {16, 32};
-
-    for (const int size : kSizes) {
-        for (const bool disabled : {false, true}) {
-            QPixmap pm(size, size);
-            pm.fill(Qt::transparent);
-
-            QPainter p(&pm);
-            p.setRenderHint(QPainter::Antialiasing, true);
-
-            const qreal s = static_cast<qreal>(size);
-            const QColor fg = disabled ? QColor(0x64, 0x74, 0x8B) : QColor(0xF8, 0xFA, 0xFC);
-            const qreal sw = std::max(1.4, s * 0.11);
-            QPen pen(fg, sw, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-            p.setPen(pen);
-            p.setBrush(Qt::NoBrush);
-
-            switch (kind) {
-            case IconKind::Box:
-                p.drawRoundedRect(QRectF(s * 0.16, s * 0.2, s * 0.68, s * 0.6), s * 0.08, s * 0.08);
-                break;
-
-            case IconKind::Arrow: {
-                p.drawLine(QPointF(s * 0.2, s * 0.8), QPointF(s * 0.78, s * 0.22));
-                p.drawLine(QPointF(s * 0.45, s * 0.22), QPointF(s * 0.78, s * 0.22));
-                p.drawLine(QPointF(s * 0.78, s * 0.55), QPointF(s * 0.78, s * 0.22));
-                break;
-            }
-
-            case IconKind::Text: {
-                QFont f(QStringLiteral("Segoe UI"));
-                f.setPixelSize(static_cast<int>(s * 0.78));
-                f.setBold(true);
-                p.setFont(f);
-                p.setPen(fg);
-                p.drawText(QRectF(0, 0, s, s), Qt::AlignCenter, QStringLiteral("T"));
-                break;
-            }
-
-            case IconKind::Mosaic: {
-                p.setPen(Qt::NoPen);
-                const qreal cell = s * 0.24;
-                const qreal start = s * 0.14;
-                for (int r = 0; r < 3; ++r) {
-                    for (int c = 0; c < 3; ++c) {
-                        const bool bright = ((r + c) % 2 == 0);
-                        QColor cellColor = fg;
-                        cellColor.setAlpha(bright ? (disabled ? 110 : 235) : (disabled ? 50 : 95));
-                        p.setBrush(cellColor);
-                        p.drawRect(QRectF(start + c * cell, start + r * cell, cell - 0.5, cell - 0.5));
-                    }
-                }
-                break;
-            }
-
-            case IconKind::Undo: {
-                QPainterPath path;
-                path.moveTo(s * 0.22, s * 0.42);
-                path.lineTo(s * 0.62, s * 0.42);
-                path.cubicTo(s * 0.84, s * 0.42, s * 0.84, s * 0.76, s * 0.60, s * 0.76);
-                path.lineTo(s * 0.42, s * 0.76);
-                p.drawPath(path);
-                p.drawLine(QPointF(s * 0.38, s * 0.24), QPointF(s * 0.20, s * 0.42));
-                p.drawLine(QPointF(s * 0.38, s * 0.60), QPointF(s * 0.20, s * 0.42));
-                break;
-            }
-
-            case IconKind::Redo: {
-                QPainterPath path;
-                path.moveTo(s * 0.78, s * 0.42);
-                path.lineTo(s * 0.38, s * 0.42);
-                path.cubicTo(s * 0.16, s * 0.42, s * 0.16, s * 0.76, s * 0.40, s * 0.76);
-                path.lineTo(s * 0.58, s * 0.76);
-                p.drawPath(path);
-                p.drawLine(QPointF(s * 0.62, s * 0.24), QPointF(s * 0.80, s * 0.42));
-                p.drawLine(QPointF(s * 0.62, s * 0.60), QPointF(s * 0.80, s * 0.42));
-                break;
-            }
-
-            case IconKind::Pin: {
-                // Stylized pushpin tilted at 45 degrees
-                p.drawLine(QPointF(s * 0.52, s * 0.18), QPointF(s * 0.82, s * 0.48));
-                p.drawLine(QPointF(s * 0.60, s * 0.26), QPointF(s * 0.36, s * 0.50));
-                p.drawLine(QPointF(s * 0.74, s * 0.40), QPointF(s * 0.50, s * 0.64));
-                p.drawLine(QPointF(s * 0.30, s * 0.44), QPointF(s * 0.56, s * 0.70));
-                p.drawLine(QPointF(s * 0.43, s * 0.57), QPointF(s * 0.20, s * 0.80));
-                break;
-            }
-            }
-
-            icon.addPixmap(pm, disabled ? QIcon::Disabled : QIcon::Normal);
-        }
-    }
-
-    return icon;
 }
 
 void CaptureActionBar::setActiveTool(core::AnnotationTool tool) {
@@ -280,39 +196,128 @@ void CaptureActionBar::syncToolButtonStates() {
     }
 }
 
+ToolbarIconButton* CaptureActionBar::buttonAtLocalPos(const QPoint& pos) const {
+    if (QWidget* hit = childAt(pos)) {
+        if (auto* btn = qobject_cast<ToolbarIconButton*>(hit)) {
+            return btn;
+        }
+    }
+    // Fallback check guarantees disabled Undo/Redo buttons are hit-tested cleanly.
+    for (ToolbarIconButton* btn : trackedButtons_) {
+        if (btn != nullptr && btn->isVisible()) {
+            const QRect localRect(btn->mapTo(this, QPoint(0, 0)), btn->size());
+            if (localRect.contains(pos)) {
+                return btn;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void CaptureActionBar::paintEvent(QPaintEvent* /*event*/) {
+    QPainter painter(this);
+    toolbar_theme::paintRoundedSurface(painter, rect());
+}
+
+bool CaptureActionBar::event(QEvent* event) {
+    if (event != nullptr && tooltip_) {
+        switch (event->type()) {
+        case QEvent::HoverMove: {
+            const auto* hoverEvent = static_cast<const QHoverEvent*>(event);
+            const QPoint pos = hoverEvent->position().toPoint();
+            if (ToolbarIconButton* btn = buttonAtLocalPos(pos)) {
+                tooltip_->requestForWidget(btn, btn->hoverTooltip());
+            } else {
+                // Crossing the 3 px gap between adjacent buttons cancels unshown dwell timers
+                // without flickering/hiding an already-visible tooltip.
+                tooltip_->cancelPendingHover();
+            }
+            break;
+        }
+        case QEvent::HoverLeave:
+        case QEvent::Leave:
+            tooltip_->leaveHostBar();
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::event(event);
+}
+
+bool CaptureActionBar::eventFilter(QObject* watched, QEvent* event) {
+    if (event != nullptr && tooltip_) {
+        if (auto* btn = qobject_cast<ToolbarIconButton*>(watched)) {
+            switch (event->type()) {
+            case QEvent::Enter:
+            case QEvent::HoverEnter:
+            case QEvent::HoverMove:
+                tooltip_->requestForWidget(btn, btn->hoverTooltip());
+                break;
+            case QEvent::MouseButtonPress:
+                tooltip_->dismissImmediately();
+                break;
+            default:
+                break;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void CaptureActionBar::hideEvent(QHideEvent* event) {
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    QWidget::hideEvent(event);
+}
+
+void CaptureActionBar::moveEvent(QMoveEvent* event) {
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    QWidget::moveEvent(event);
+}
+
 void CaptureActionBar::positionForSelection(const QRect& selectionLogicalInDesktop,
                                             const QRect& monitorLogicalBounds,
                                             QScreen* targetScreen) {
-    adjustSize();
-    const QSize barSize = sizeHint();
-
-    int x = selectionLogicalInDesktop.right() - barSize.width() + 1;
-    int y = selectionLogicalInDesktop.bottom() + kToolbarGap + 1;
-
-    if (y + barSize.height() > monitorLogicalBounds.bottom() - kScreenMargin) {
-        y = selectionLogicalInDesktop.top() - barSize.height() - kToolbarGap;
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
     }
-
-    if (y < monitorLogicalBounds.top() + kScreenMargin) {
-        y = selectionLogicalInDesktop.bottom() - barSize.height() - kToolbarGap;
-    }
-
-    const int minX = monitorLogicalBounds.left() + kScreenMargin;
-    const int maxX =
-        std::max(minX, monitorLogicalBounds.right() - barSize.width() - kScreenMargin + 1);
-    const int minY = monitorLogicalBounds.top() + kScreenMargin;
-    const int maxY =
-        std::max(minY, monitorLogicalBounds.bottom() - barSize.height() - kScreenMargin + 1);
-
-    x = std::clamp(x, minX, maxX);
-    y = std::clamp(y, minY, maxY);
 
     if (targetScreen != nullptr) {
-        winId();
+        if (windowHandle() == nullptr) {
+            createWinId();
+        }
         if (QWindow* handle = windowHandle()) {
             handle->setScreen(targetScreen);
         }
     }
+
+    adjustSize();
+    const QSize barSize = sizeHint();
+
+    int x = selectionLogicalInDesktop.right() - barSize.width() + 1;
+    int y = selectionLogicalInDesktop.bottom() + toolbar_theme::kToolbarGap + 1;
+
+    if (y + barSize.height() > monitorLogicalBounds.bottom() - toolbar_theme::kScreenMargin) {
+        y = selectionLogicalInDesktop.top() - barSize.height() - toolbar_theme::kToolbarGap;
+    }
+
+    if (y < monitorLogicalBounds.top() + toolbar_theme::kScreenMargin) {
+        y = selectionLogicalInDesktop.bottom() - barSize.height() - toolbar_theme::kToolbarGap;
+    }
+
+    const int minX = monitorLogicalBounds.left() + toolbar_theme::kScreenMargin;
+    const int maxX = std::max(
+        minX, monitorLogicalBounds.right() - barSize.width() - toolbar_theme::kScreenMargin + 1);
+    const int minY = monitorLogicalBounds.top() + toolbar_theme::kScreenMargin;
+    const int maxY = std::max(
+        minY, monitorLogicalBounds.bottom() - barSize.height() - toolbar_theme::kScreenMargin + 1);
+
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
 
     move(x, y);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annotation/AnnotationDocument.h"
+#include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/annotation/CommandStack.h"
 #include "core/capture/CaptureSession.h"
@@ -12,6 +13,7 @@
 #include <QPointer>
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -23,10 +25,12 @@ class AppSettings;
 
 namespace aidiediepaste::platform {
 class IClipboardService;
+class IWindowDetector;
 }
 
 namespace aidiediepaste::ui {
 
+class ActionTooltip;
 class AnnotationStyleBar;
 class CaptureActionBar;
 class CaptureOverlayWidget;
@@ -41,6 +45,7 @@ public:
 
     CaptureController(core::AppSettings& settings,
                       platform::IScreenCapturer& capturer,
+                      platform::IWindowDetector& windowDetector,
                       platform::IClipboardService& clipboard,
                       QObject* parent = nullptr);
     ~CaptureController() override;
@@ -78,11 +83,20 @@ private:
 
     void beginCaptureNow(Clock::time_point triggerTime, TriggerSource source);
     void loadAnnotationPreferences();
+    void syncSelectionAndHoverToOverlays();
     void syncOverlays();
     void syncCommittedAnnotationsToOverlays();
     void syncPreviewAnnotationToOverlays();
+    void syncSelectionChromeToOverlays();
+    void syncStyleBarToState();
+    [[nodiscard]] core::AnnotationTool effectiveStyleTool() const noexcept;
     void updateActionBarPosition();
     void updateUndoRedoUi();
+    void refreshHoverCursors(core::PhysicalPoint globalPos);
+    [[nodiscard]] int annotationHitMarginPhysical(core::PhysicalPoint pt) const noexcept;
+    [[nodiscard]] int annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept;
+    [[nodiscard]] CaptureOverlayWidget* badgeOwnerForRect(
+        core::PhysicalRect activeRect) const noexcept;
     [[nodiscard]] QImage composeCroppedSelection() const;
 
     [[nodiscard]] core::PhysicalPoint clampToSelection(core::PhysicalPoint pt) const noexcept;
@@ -93,9 +107,17 @@ private:
     [[nodiscard]] bool isEventFromInlineText(const QObject* watched) const noexcept;
 
     void setActiveTool(core::AnnotationTool tool);
+    void beginReEditText(std::size_t index, CaptureOverlayWidget* fallbackOverlay);
     void commitActiveInlineText();
     void cancelActiveInlineText();
     void cancelActiveStroke();
+    void cancelActiveAnnotationEdit();
+    void clearSelectedAnnotation(bool updateUi = true);
+    void deleteSelectedAnnotation();
+    void applyStyleToSelectedAnnotation(const std::optional<QColor>& newColor,
+                                        std::optional<int> newStrokeLogical,
+                                        std::optional<int> newFontLogical);
+    void validateSelectionAfterHistoryChange();
     void performUndo();
     void performRedo();
 
@@ -110,10 +132,11 @@ private:
     void commitCopy();
     void commitSave();
     void commitPin();
-    void recordPerfSample(double captureMs, double firstPaintMs) const;
+    void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
 
     core::AppSettings& settings_;
     platform::IScreenCapturer& capturer_;
+    platform::IWindowDetector& windowDetector_;
     platform::IClipboardService& clipboard_;
 
     core::CaptureSession session_;
@@ -132,8 +155,19 @@ private:
     core::PhysicalPoint annotationDragStart_{};
     std::optional<core::AnnotationItem> activePreviewItem_;
 
+    std::optional<std::size_t> selectedAnnotationIndex_;
+    std::optional<std::size_t> hiddenAnnotationIndex_;
+    std::optional<std::size_t> reEditingTextIndex_;
+    std::optional<core::TextAnnotation> reEditingTextOriginal_;
+
+    bool isEditingAnnotation_ = false;
+    core::AnnotationHandle editingAnnotationHandle_ = core::AnnotationHandle::None;
+    core::PhysicalPoint editingDragStart_{};
+    std::optional<core::AnnotationItem> editingOriginalItem_;
+
     std::vector<platform::CapturedMonitor> capturedMonitors_;
     std::vector<QPointer<CaptureOverlayWidget>> overlays_;
+    QPointer<ActionTooltip> tooltip_;
     QPointer<CaptureActionBar> actionBar_;
     QPointer<AnnotationStyleBar> styleBar_;
 
@@ -143,6 +177,8 @@ private:
     TriggerSource triggerSource_ = TriggerSource::Hotkey;
     Clock::time_point triggerTime_{};
     double lastCaptureDurationMs_ = 0.0;
+    double lastWindowSnapshotDurationMs_ = 0.0;
+    std::size_t lastWindowCandidateCount_ = 0;
 };
 
 } // namespace aidiediepaste::ui

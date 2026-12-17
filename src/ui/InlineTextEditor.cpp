@@ -3,6 +3,8 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QKeyEvent>
+#include <QShowEvent>
+#include <QTextCursor>
 #include <QTextDocument>
 
 #include <algorithm>
@@ -20,8 +22,10 @@ InlineTextEditor::InlineTextEditor(const QPoint& topLeftLogical,
                                    const QRect& maxBoundsLogical,
                                    const QColor& textColor,
                                    int fontLogicalPixelSize,
-                                   QWidget* parent)
+                                   QWidget* parent,
+                                   const QString& initialText)
     : QPlainTextEdit(parent),
+      desiredTextOriginLogical_(topLeftLogical),
       maxBoundsLogical_(maxBoundsLogical),
       textColor_(textColor),
       fontLogicalPixelSize_(std::max(10, fontLogicalPixelSize)) {
@@ -35,19 +39,39 @@ InlineTextEditor::InlineTextEditor(const QPoint& topLeftLogical,
     setAttribute(Qt::WA_TranslucentBackground, true);
     viewport()->setAutoFillBackground(false);
 
-    // Position so the viewport top-left lands on the clicked point (accounting for 1px dashed border).
-    const int clampedX = std::clamp(topLeftLogical.x() - kFrameBorderPx,
+    applyStyle(textColor_, fontLogicalPixelSize_);
+    if (!initialText.isEmpty()) {
+        setPlainText(initialText);
+        moveCursor(QTextCursor::End);
+        updateAutoSize();
+    }
+    alignToTextOrigin();
+
+    connect(this, &QPlainTextEdit::textChanged, this, &InlineTextEditor::updateAutoSize);
+}
+
+void InlineTextEditor::alignToTextOrigin() {
+    // Safeguard 4: invert viewport offset so re-opened text stays pixel-locked with zero jump.
+    const QPoint vpOffset =
+        viewport()->pos().isNull() ? QPoint(kFrameBorderPx, kFrameBorderPx) : viewport()->pos();
+    const int clampedX = std::clamp(desiredTextOriginLogical_.x() - vpOffset.x(),
                                     maxBoundsLogical_.left(),
                                     std::max(maxBoundsLogical_.left(),
                                              maxBoundsLogical_.right() - kMinEditorWidth));
-    const int clampedY = std::clamp(topLeftLogical.y() - kFrameBorderPx,
+    const int clampedY = std::clamp(desiredTextOriginLogical_.y() - vpOffset.y(),
                                     maxBoundsLogical_.top(),
                                     std::max(maxBoundsLogical_.top(),
                                              maxBoundsLogical_.bottom() - 24));
     move(clampedX, clampedY);
+    updateAutoSize();
+}
 
-    applyStyle(textColor_, fontLogicalPixelSize_);
-    connect(this, &QPlainTextEdit::textChanged, this, &InlineTextEditor::updateAutoSize);
+void InlineTextEditor::showEvent(QShowEvent* event) {
+    QPlainTextEdit::showEvent(event);
+    if (!alignedOnShow_) {
+        alignedOnShow_ = true;
+        alignToTextOrigin();
+    }
 }
 
 void InlineTextEditor::applyStyle(const QColor& textColor, int fontLogicalPixelSize) {

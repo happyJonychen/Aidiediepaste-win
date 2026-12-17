@@ -6,12 +6,16 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 
 ---
 
-## V1 Features
+## Features
 
-- **Fast Multi-Monitor Region Capture**: Per-monitor `PerMonitorV2` mixed-DPI capture overlays with frozen screen preview, 8-way resize handles, physical pixel dimensions (`W × H`), dual-format clipboard output (alpha-preserving `"PNG"` + `CF_DIBV5`), and off-GUI-thread PNG/JPEG saving.
-- **Non-Destructive Vector Annotations + Undo/Redo**:
-  - **Box** (rectangle), **Arrow** (anti-aliased proportional arrowhead), **Text** (multiline inline editor with CJK IME support), and **Mosaic** (lazy offscreen pixelation cache supporting both Brush and Rectangle modes).
-  - Command-pattern **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) and 100% WYSIWYG parity between preview, clipboard, saved files, and pinned windows.
+- **Smart Multi-Monitor Capture & Window Auto-Detection**:
+  - Per-monitor `PerMonitorV2` mixed-DPI capture overlays with frozen screen preview, 8-way resize handles, physical pixel dimensions (`W × H`), dual-format clipboard output (alpha-preserving `"PNG"` + `CF_DIBV5`), and off-GUI-thread PNG/JPEG saving.
+  - **Snipaste-Style Top-Level Window Auto-Detection**: Automatically snapshots visible top-level windows via DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) at capture entry for instant hover highlighting (with bare-desktop monitor fallback) — single-click to lock the hovered window, or press and drag to override with a freeform region.
+  - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capture toolbar and style sub-bar with custom vector icons and delayed hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
+- **Non-Destructive Vector Annotations, Post-Draw Editing & Undo/Redo**:
+  - **Box** (hollow rectangle), **Arrow** (anti-aliased proportional arrowhead), **Text** (multiline inline editor with CJK IME support), and **Mosaic** (lazy offscreen pixelation cache supporting both Brush and Rectangle modes).
+  - **Interactive Post-Draw Editing** for committed **Box**, **Arrow**, and **Text** annotations: click to select, drag to move, resize via 8 Box handles or 2 Arrow endpoint handles, double-click Text to re-edit inline, restyle live from the style bar, and remove with `Delete` / `Backspace`.
+  - Command-pattern **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) across draw, move, resize, re-edit, restyle, and delete operations with 100% WYSIWYG parity between preview, clipboard, saved files, and pinned windows.
 - **Pin to Screen**:
   - Pin directly from a capture (`Ctrl+T`) or from the Windows clipboard (`F3`, preserving PNG alpha transparency).
   - Always-on-top (`WS_EX_TOPMOST`) without cluttering the taskbar or `Alt+Tab` (`WS_EX_TOOLWINDOW`), smooth mixed-DPI dragging, mouse-wheel zoom (`< 100%` smooth anti-aliased, `100%` crisp 1:1 physical pixels, `> 100%` pixel-crisp nearest-neighbor), `Ctrl + Mouse Wheel` opacity control, and `Shift+F3` Show/Hide All Pins.
@@ -49,12 +53,14 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 
 | Context | Shortcut / Input | Action |
 | :--- | :--- | :--- |
-| Capture | `Enter` / `Ctrl+C` / Double-click | Copy selection to clipboard and end capture |
+| Capture (Selecting) | Hover + Click / Press & Drag | Auto-detect and lock hovered window / Override with freeform region |
+| Capture | `Enter` / `Ctrl+C` / Double-click empty area | Copy selection to clipboard and end capture |
 | Capture | `Ctrl+S` | Save selection as PNG or JPEG |
 | Capture | `Ctrl+T` | Pin selection directly onto the screen |
 | Capture | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo annotation |
-| Capture (Text tool) | `Enter` / `Ctrl+Enter` / `Esc` | Newline / Commit text / Cancel text box only |
-| Capture | Right-click / `Esc` | Progressive back-out (tool → clear selection → cancel) / Immediate cancel |
+| Capture (Annotation) | Click / Drag handles / `Delete` or `Backspace` | Select & move / Resize Box or Arrow endpoints / Delete selected annotation |
+| Capture (Text) | Double-click Text / `Enter` / `Ctrl+Enter` / `Esc` | Re-edit inline / Newline / Commit text / Cancel text edit only |
+| Capture | Right-click / `Esc` | Progressive back-out (edit/text → deselect → tool → clear selection → cancel) |
 | Pin Window | Mouse Wheel / `Ctrl + Wheel` | Zoom (`10%–800%`) / Adjust opacity (`15%–100%`) |
 | Pin Window | `Ctrl+C` / `Ctrl+S` | Copy pinned image / Save As PNG or JPEG |
 | Pin Window | Double-click / `Esc` | Close pinned window |

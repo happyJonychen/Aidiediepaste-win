@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
 
 namespace aidiediepaste::core {
@@ -11,8 +12,11 @@ bool CaptureSession::beginCapture() noexcept {
         return false;
     }
     monitors_.clear();
+    windowCandidates_.clear();
     virtualBounds_ = {};
     selection_ = {};
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
     state_ = CaptureState::Capturing;
@@ -37,15 +41,60 @@ bool CaptureSession::onMonitorsCaptured(std::vector<MonitorDescriptor> monitors)
     }
 
     selection_ = {};
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
     state_ = CaptureState::Selecting;
     return true;
 }
 
+void CaptureSession::setWindowCandidates(std::vector<PhysicalRect> candidates) {
+    windowCandidates_.clear();
+    windowCandidates_.reserve(candidates.size());
+    for (const PhysicalRect& rect : candidates) {
+        if (!rect.isEmpty()) {
+            windowCandidates_.push_back(rect);
+        }
+    }
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
+}
+
+bool CaptureSession::updateHoverWindow(PhysicalPoint pt) noexcept {
+    if (state_ != CaptureState::Selecting || dragMode_ != DragMode::None) {
+        return false;
+    }
+
+    std::optional<PhysicalRect> next;
+    for (const PhysicalRect& rect : windowCandidates_) {
+        if (rect.contains(pt)) {
+            next = rect;
+            break;
+        }
+    }
+
+    // Bare desktop fallback: highlight the containing monitor's physical bounds.
+    if (!next.has_value()) {
+        if (const MonitorDescriptor* mon = monitorAt(pt);
+            mon != nullptr && !mon->physicalBounds.isEmpty()) {
+            next = mon->physicalBounds;
+        }
+    }
+
+    if (hoveredWindowRect_ == next) {
+        return false;
+    }
+
+    hoveredWindowRect_ = next;
+    return true;
+}
+
 void CaptureSession::clearSelection() noexcept {
     if (state_ == CaptureState::Adjusting || state_ == CaptureState::Selecting) {
         selection_ = {};
+        hoveredWindowRect_.reset();
+        pendingClickWindow_.reset();
         dragMode_ = DragMode::None;
         activeHandle_ = ResizeHandle::None;
         state_ = CaptureState::Selecting;
@@ -58,6 +107,8 @@ bool CaptureSession::beginCommit() noexcept {
     }
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
     state_ = CaptureState::Committing;
     return true;
 }
@@ -66,8 +117,12 @@ void CaptureSession::finishSession() noexcept {
     state_ = CaptureState::Idle;
     monitors_.clear();
     monitors_.shrink_to_fit();
+    windowCandidates_.clear();
+    windowCandidates_.shrink_to_fit();
     virtualBounds_ = {};
     selection_ = {};
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
 }
@@ -145,7 +200,9 @@ ResizeHandle CaptureSession::hitTest(PhysicalPoint pt, int handleRadiusPx) const
     return ResizeHandle::None;
 }
 
-void CaptureSession::beginDrag(PhysicalPoint pt, int handleRadiusPx) noexcept {
+void CaptureSession::beginDrag(PhysicalPoint pt,
+                               int handleRadiusPx,
+                               int clickDragThresholdPx) noexcept {
     if (state_ != CaptureState::Selecting && state_ != CaptureState::Adjusting) {
         return;
     }
@@ -159,6 +216,7 @@ void CaptureSession::beginDrag(PhysicalPoint pt, int handleRadiusPx) noexcept {
             activeHandle_ = hit;
             dragOrigin_ = clamped;
             dragInitialSelection_ = selection_;
+            pendingClickWindow_.reset();
             return;
         }
         if (hit != ResizeHandle::None) {
@@ -166,16 +224,32 @@ void CaptureSession::beginDrag(PhysicalPoint pt, int handleRadiusPx) noexcept {
             activeHandle_ = hit;
             dragOrigin_ = clamped;
             dragInitialSelection_ = selection_;
+            pendingClickWindow_.reset();
             return;
         }
     }
 
-    // Start a fresh selection drag.
+    // Snipaste-style click-vs-drag disambiguation when a hovered window is active in Selecting.
+    if (state_ == CaptureState::Selecting && hoveredWindowRect_.has_value() &&
+        !hoveredWindowRect_->isEmpty()) {
+        dragMode_ = DragMode::PendingWindowClick;
+        activeHandle_ = ResizeHandle::None;
+        dragOrigin_ = clamped;
+        dragInitialSelection_ = {};
+        selection_ = {};
+        pendingClickWindow_ = hoveredWindowRect_;
+        clickDragThresholdPx_ = std::max(1, clickDragThresholdPx);
+        return;
+    }
+
+    // Start a fresh freeform selection drag.
     dragMode_ = DragMode::CreateNew;
     activeHandle_ = ResizeHandle::None;
     dragOrigin_ = clamped;
     dragInitialSelection_ = {};
     selection_ = {};
+    hoveredWindowRect_.reset();
+    pendingClickWindow_.reset();
     state_ = CaptureState::Selecting;
 }
 
@@ -185,6 +259,25 @@ void CaptureSession::updateDrag(PhysicalPoint pt) noexcept {
     }
 
     const PhysicalPoint clamped = clampPoint(pt);
+
+    if (dragMode_ == DragMode::PendingWindowClick) {
+        // Safeguard 3: 64-bit threshold math prevents signed-int overflow across wide desktops.
+        const std::int64_t dx =
+            static_cast<std::int64_t>(clamped.x) - static_cast<std::int64_t>(dragOrigin_.x);
+        const std::int64_t dy =
+            static_cast<std::int64_t>(clamped.y) - static_cast<std::int64_t>(dragOrigin_.y);
+        const std::int64_t threshold = static_cast<std::int64_t>(clickDragThresholdPx_);
+        if (dx * dx + dy * dy < threshold * threshold) {
+            return;
+        }
+
+        // Drag threshold exceeded: smoothly override window suggestion with freeform drag-create.
+        dragMode_ = DragMode::CreateNew;
+        pendingClickWindow_.reset();
+        hoveredWindowRect_.reset();
+        selection_ = PhysicalRect::fromPoints(dragOrigin_, clamped);
+        return;
+    }
 
     if (dragMode_ == DragMode::CreateNew) {
         selection_ = PhysicalRect::fromPoints(dragOrigin_, clamped);
@@ -268,8 +361,25 @@ void CaptureSession::endDrag() noexcept {
         return;
     }
 
+    if (dragMode_ == DragMode::PendingWindowClick) {
+        dragMode_ = DragMode::None;
+        activeHandle_ = ResizeHandle::None;
+        if (pendingClickWindow_.has_value() && !pendingClickWindow_->isEmpty()) {
+            selection_ = *pendingClickWindow_;
+            pendingClickWindow_.reset();
+            hoveredWindowRect_.reset();
+            state_ = CaptureState::Adjusting;
+        } else {
+            selection_ = {};
+            pendingClickWindow_.reset();
+            state_ = CaptureState::Selecting;
+        }
+        return;
+    }
+
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
+    pendingClickWindow_.reset();
 
     if (selection_.isEmpty()) {
         selection_ = {};
@@ -277,6 +387,29 @@ void CaptureSession::endDrag() noexcept {
     } else {
         state_ = CaptureState::Adjusting;
     }
+}
+
+void CaptureSession::cancelDrag() noexcept {
+    if (dragMode_ == DragMode::None) {
+        return;
+    }
+
+    if (dragMode_ == DragMode::Move || dragMode_ == DragMode::Resize) {
+        selection_ = dragInitialSelection_;
+        dragMode_ = DragMode::None;
+        activeHandle_ = ResizeHandle::None;
+        pendingClickWindow_.reset();
+        state_ = selection_.isEmpty() ? CaptureState::Selecting : CaptureState::Adjusting;
+        return;
+    }
+
+    // Cancel PendingWindowClick or CreateNew cleanly back to Selecting while preserving candidates.
+    dragMode_ = DragMode::None;
+    activeHandle_ = ResizeHandle::None;
+    pendingClickWindow_.reset();
+    hoveredWindowRect_.reset();
+    selection_ = {};
+    state_ = CaptureState::Selecting;
 }
 
 const MonitorDescriptor* CaptureSession::monitorAt(PhysicalPoint pt) const noexcept {

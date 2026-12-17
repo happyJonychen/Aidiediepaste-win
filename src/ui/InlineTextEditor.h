@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QPlainTextEdit>
 #include <QRect>
+#include <QString>
 
 namespace aidiediepaste::ui {
 
@@ -18,7 +19,8 @@ public:
                      const QRect& maxBoundsLogical,
                      const QColor& textColor,
                      int fontLogicalPixelSize,
-                     QWidget* parent);
+                     QWidget* parent,
+                     const QString& initialText = QString());
 
     void applyStyle(const QColor& textColor, int fontLogicalPixelSize);
 
@@ -32,13 +34,17 @@ signals:
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
+    void alignToTextOrigin();
     void updateAutoSize();
 
+    QPoint desiredTextOriginLogical_;
     QRect maxBoundsLogical_;
     QColor textColor_;
     int fontLogicalPixelSize_ = 18;
+    bool alignedOnShow_ = false;
 };
 
 } // namespace aidiediepaste::ui

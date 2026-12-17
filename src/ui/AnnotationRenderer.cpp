@@ -201,6 +201,30 @@ void renderMosaic(QPainter& painter,
 
 } // namespace
 
+core::PhysicalSize AnnotationRenderer::measureTextPhysicalSize(const core::TextAnnotation& text) {
+    if (text.utf8Text.empty() || text.fontPixelSize <= 0) {
+        return {};
+    }
+
+    QFont font(QString::fromStdString(text.fontFamily));
+    font.setPixelSize(std::max(1, text.fontPixelSize));
+
+    QTextDocument doc;
+    doc.setDocumentMargin(0.0);
+    doc.setDefaultFont(font);
+    QTextOption opt = doc.defaultTextOption();
+    opt.setWrapMode(QTextOption::NoWrap);
+    doc.setDefaultTextOption(opt);
+    doc.setPlainText(QString::fromUtf8(text.utf8Text.data(),
+                                       static_cast<qsizetype>(text.utf8Text.size())));
+
+    const QSizeF sz = doc.size();
+    return {
+        std::max(1, static_cast<int>(std::ceil(sz.width()))),
+        std::max(1, static_cast<int>(std::ceil(sz.height()))),
+    };
+}
+
 void AnnotationRenderer::renderItem(QPainter& painter,
                                     const core::AnnotationItem& item,
                                     core::PhysicalPoint surfaceOriginPhys,
@@ -225,8 +249,14 @@ void AnnotationRenderer::renderDocument(QPainter& painter,
                                         const core::AnnotationDocument& document,
                                         core::PhysicalPoint surfaceOriginPhys,
                                         MosaicCache& mosaicCache,
-                                        const QImage& untouchedBaseImage) {
-    for (const auto& item : document.items()) {
+                                        const QImage& untouchedBaseImage,
+                                        std::optional<std::size_t> skipIndex) {
+    const auto& items = document.items();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (skipIndex.has_value() && i == *skipIndex) {
+            continue;
+        }
+        const auto& item = items[i];
         const QImage* pixelated = nullptr;
         if (const auto* mosaic = std::get_if<core::MosaicAnnotation>(&item)) {
             pixelated = mosaicCache.getOrBuild(

@@ -3,23 +3,30 @@
 #include "core/annotation/AnnotationTypes.h"
 
 #include <QColor>
+#include <QPointer>
 #include <QRect>
+#include <QString>
 #include <QWidget>
 
 #include <vector>
 
-class QPushButton;
+class QAbstractButton;
 class QScreen;
 
 namespace aidiediepaste::ui {
 
+class ActionTooltip;
+
 // Floating style sub-bar shown alongside CaptureActionBar when an annotation tool is active.
-// Never steals keyboard focus so live color/font updates work while InlineTextEditor is open.
+// Uses the same theme-independent fixed-light QPainter surface and never steals keyboard focus
+// so live color/font updates work seamlessly while InlineTextEditor / CJK IME is active.
 class AnnotationStyleBar final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit AnnotationStyleBar(QWidget* parent = nullptr);
+    explicit AnnotationStyleBar(ActionTooltip* tooltip = nullptr, QWidget* parent = nullptr);
+
+    void setActionTooltip(ActionTooltip* tooltip) noexcept { tooltip_ = tooltip; }
 
     void setActiveTool(core::AnnotationTool tool);
     void setSelectedColor(const QColor& color);
@@ -41,18 +48,34 @@ signals:
     void mosaicBlockSizeSelected(int blockSizePx);
     void mosaicBrushWidthSelected(int brushWidthLogicalPx);
 
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void moveEvent(QMoveEvent* event) override;
+
 private:
     struct SwatchEntry {
         QColor color;
-        QPushButton* button = nullptr;
+        QAbstractButton* button = nullptr;
     };
     struct IntButtonEntry {
         int value = 0;
-        QPushButton* button = nullptr;
+        QAbstractButton* button = nullptr;
+    };
+    struct TooltipBinding {
+        QWidget* widget = nullptr;
+        QString text;
     };
 
-    void updateSwatchStyles();
-    void updateOptionStyles();
+    void registerTooltipTarget(QWidget* widget, const QString& tooltipText);
+    [[nodiscard]] const TooltipBinding* tooltipTargetAtLocalPos(const QPoint& pos) const;
+    [[nodiscard]] const TooltipBinding* tooltipBindingFor(const QObject* obj) const;
+    void updateSwatchStates();
+    void updateOptionStates();
+
+    QPointer<ActionTooltip> tooltip_;
 
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
     QColor selectedColor_{0xEF, 0x44, 0x44};
@@ -74,8 +97,9 @@ private:
     std::vector<IntButtonEntry> fontButtons_;
     std::vector<IntButtonEntry> blockButtons_;
     std::vector<IntButtonEntry> brushButtons_;
-    QPushButton* brushModeBtn_ = nullptr;
-    QPushButton* rectModeBtn_ = nullptr;
+    QAbstractButton* brushModeBtn_ = nullptr;
+    QAbstractButton* rectModeBtn_ = nullptr;
+    std::vector<TooltipBinding> tooltipBindings_;
 };
 
 } // namespace aidiediepaste::ui

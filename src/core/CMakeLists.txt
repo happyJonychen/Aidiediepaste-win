@@ -5,11 +5,14 @@ add_library(aidiediepaste_core STATIC
     config/AppSettings.h
     config/AppSettings.cpp
     capture/GeometryTypes.h
+    capture/FloatingUiPlacement.h
     capture/CaptureSession.h
     capture/CaptureSession.cpp
     annotation/AnnotationTypes.h
     annotation/AnnotationDocument.h
     annotation/AnnotationDocument.cpp
+    annotation/AnnotationEditing.h
+    annotation/AnnotationEditing.cpp
     annotation/CommandStack.h
     annotation/CommandStack.cpp
     pin/PinTransform.h

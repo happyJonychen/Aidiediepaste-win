@@ -3,24 +3,28 @@
 #include "core/annotation/AnnotationTypes.h"
 
 #include <QHBoxLayout>
-#include <QIcon>
+#include <QPointer>
 #include <QRect>
 #include <QWidget>
 
-class QPushButton;
+#include <vector>
+
 class QScreen;
 
 namespace aidiediepaste::ui {
 
-// Floating compact action toolbar positioned near the active selection rectangle.
-// Hosts V1 annotation tools (Box/Arrow/Text/Mosaic + Undo/Redo) and output actions (Save/Cancel/Copy),
-// with a clean extension slot preserved for M4 Pin.
+class ActionTooltip;
+class ToolbarIconButton;
+
+// Floating compact pure icon-only action toolbar positioned near the active selection rectangle.
+// Uses a theme-independent fixed-light QPainter surface and routes hover hints to ActionTooltip.
 class CaptureActionBar final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit CaptureActionBar(QWidget* parent = nullptr);
+    explicit CaptureActionBar(ActionTooltip* tooltip = nullptr, QWidget* parent = nullptr);
 
+    void setActionTooltip(ActionTooltip* tooltip) noexcept { tooltip_ = tooltip; }
     [[nodiscard]] QHBoxLayout* extensionLayout() noexcept { return extensionLayout_; }
 
     void setActiveTool(core::AnnotationTool tool);
@@ -39,30 +43,29 @@ signals:
     void saveRequested();
     void cancelRequested();
 
-private:
-    enum class IconKind {
-        Box,
-        Arrow,
-        Text,
-        Mosaic,
-        Undo,
-        Redo,
-        Pin,
-    };
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void moveEvent(QMoveEvent* event) override;
 
-    [[nodiscard]] static QIcon makeToolIcon(IconKind kind);
+private:
+    [[nodiscard]] ToolbarIconButton* buttonAtLocalPos(const QPoint& pos) const;
     void onToolButtonClicked(core::AnnotationTool clickedTool);
     void syncToolButtonStates();
 
+    QPointer<ActionTooltip> tooltip_;
     QHBoxLayout* extensionLayout_ = nullptr;
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
 
-    QPushButton* boxButton_ = nullptr;
-    QPushButton* arrowButton_ = nullptr;
-    QPushButton* textButton_ = nullptr;
-    QPushButton* mosaicButton_ = nullptr;
-    QPushButton* undoButton_ = nullptr;
-    QPushButton* redoButton_ = nullptr;
+    ToolbarIconButton* boxButton_ = nullptr;
+    ToolbarIconButton* arrowButton_ = nullptr;
+    ToolbarIconButton* textButton_ = nullptr;
+    ToolbarIconButton* mosaicButton_ = nullptr;
+    ToolbarIconButton* undoButton_ = nullptr;
+    ToolbarIconButton* redoButton_ = nullptr;
+    std::vector<ToolbarIconButton*> trackedButtons_;
 };
 
 } // namespace aidiediepaste::ui

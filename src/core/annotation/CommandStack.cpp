@@ -14,6 +14,38 @@ void AddAnnotationCommand::undo() {
     (void)document_.popBack();
 }
 
+UpdateAnnotationCommand::UpdateAnnotationCommand(AnnotationDocument& document,
+                                                 std::size_t index,
+                                                 AnnotationItem beforeItem,
+                                                 AnnotationItem afterItem)
+    : document_(document),
+      index_(index),
+      beforeItem_(std::move(beforeItem)),
+      afterItem_(std::move(afterItem)) {}
+
+void UpdateAnnotationCommand::execute() {
+    (void)document_.replaceAt(index_, afterItem_);
+}
+
+void UpdateAnnotationCommand::undo() {
+    (void)document_.replaceAt(index_, beforeItem_);
+}
+
+DeleteAnnotationCommand::DeleteAnnotationCommand(AnnotationDocument& document,
+                                                 std::size_t index,
+                                                 AnnotationItem removedItem)
+    : document_(document),
+      index_(index),
+      removedItem_(std::move(removedItem)) {}
+
+void DeleteAnnotationCommand::execute() {
+    (void)document_.removeAt(index_);
+}
+
+void DeleteAnnotationCommand::undo() {
+    (void)document_.insertAt(index_, removedItem_);
+}
+
 void CommandStack::execute(std::unique_ptr<IAnnotationCommand> command) {
     if (!command) {
         return;

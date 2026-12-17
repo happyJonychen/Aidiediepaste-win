@@ -46,7 +46,19 @@ target_link_libraries(test_pin_and_hotkeys
 
 add_test(NAME pin_and_hotkeys_tests COMMAND test_pin_and_hotkeys)
 
+add_executable(test_floating_ui
+    test_floating_ui.cpp
+)
+
+target_link_libraries(test_floating_ui
+    PRIVATE
+        aidiediepaste_core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME floating_ui_tests COMMAND test_floating_ui)
+
 # Ensure Qt6Core runtime DLL is discoverable when running CTest from build dir.
-set_tests_properties(portable_config_tests capture_session_tests annotation_tests pin_and_hotkeys_tests PROPERTIES
+set_tests_properties(portable_config_tests capture_session_tests annotation_tests pin_and_hotkeys_tests floating_ui_tests PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )

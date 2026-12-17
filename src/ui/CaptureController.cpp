@@ -2,6 +2,8 @@
 
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
+#include "platform/IWindowDetector.h"
+#include "ui/ActionTooltip.h"
 #include "ui/AnnotationRenderer.h"
 #include "ui/AnnotationStyleBar.h"
 #include "ui/CaptureActionBar.h"
@@ -15,6 +17,7 @@
 #include <QKeyEvent>
 #include <QPainter>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QThreadPool>
 #include <QTimer>
 #include <QtLogging>
@@ -45,11 +48,13 @@ QScreen* findScreenForDescriptor(const core::MonitorDescriptor& desc) {
 
 CaptureController::CaptureController(core::AppSettings& settings,
                                      platform::IScreenCapturer& capturer,
+                                     platform::IWindowDetector& windowDetector,
                                      platform::IClipboardService& clipboard,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
       capturer_(capturer),
+      windowDetector_(windowDetector),
       clipboard_(clipboard) {
     loadAnnotationPreferences();
 }
@@ -103,6 +108,13 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     activeTool_ = core::AnnotationTool::None;
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
+    selectedAnnotationIndex_.reset();
+    hiddenAnnotationIndex_.reset();
+    reEditingTextIndex_.reset();
+    reEditingTextOriginal_.reset();
+    isEditingAnnotation_ = false;
+    editingAnnotationHandle_ = core::AnnotationHandle::None;
+    editingOriginalItem_.reset();
 
     triggerSource_ = source;
     triggerTime_ = triggerTime;
@@ -132,10 +144,21 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         descriptors.push_back(mon.descriptor);
     }
 
+    // Single top-level window snapshot at capture entry BEFORE overlays are created/shown.
+    const auto snapStart = Clock::now();
+    std::vector<core::PhysicalRect> windowCandidates =
+        windowDetector_.snapshotVisibleWindows(descriptors);
+    const auto snapDone = Clock::now();
+    lastWindowSnapshotDurationMs_ =
+        std::chrono::duration<double, std::milli>(snapDone - snapStart).count();
+    lastWindowCandidateCount_ = windowCandidates.size();
+
     if (!session_.onMonitorsCaptured(std::move(descriptors))) {
         endSession();
         return;
     }
+
+    session_.setWindowCandidates(std::move(windowCandidates));
 
     if (qApp != nullptr && !appFilterInstalled_) {
         qApp->installEventFilter(this);
@@ -143,6 +166,8 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     }
 
     const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
+    // Zero-wiggle initial hover: highlight window under cursor before first overlay paint.
+    session_.updateHoverWindow(cursorPos);
     const core::MonitorDescriptor* cursorMonitor = session_.monitorAt(cursorPos);
 
     CaptureOverlayWidget* focusTarget = nullptr;
@@ -191,7 +216,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         focusTarget = overlays_.front();
     }
 
-    actionBar_ = new CaptureActionBar();
+    tooltip_ = new ActionTooltip();
+    tooltip_->hide();
+
+    actionBar_ = new CaptureActionBar(tooltip_.data());
     connect(actionBar_,
             &CaptureActionBar::activeToolChanged,
             this,
@@ -204,7 +232,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(actionBar_, &CaptureActionBar::cancelRequested, this, &CaptureController::endSession);
     actionBar_->hide();
 
-    styleBar_ = new AnnotationStyleBar();
+    styleBar_ = new AnnotationStyleBar(tooltip_.data());
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
     styleBar_->setSelectedFontSize(fontSizeLogical_);
@@ -215,23 +243,44 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(styleBar_, &AnnotationStyleBar::colorSelected, this, [this](const QColor& c) {
         annotationColor_ = c;
         settings_.setAnnotationColor(c.name());
-        for (auto& overlay : overlays_) {
-            if (overlay && overlay->hasInlineTextEditor()) {
-                overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+        // Safeguard 1: prioritize active InlineTextEditor (including double-click re-edit)
+        // before mutating any selected committed item.
+        if (hasActiveInlineText()) {
+            for (auto& overlay : overlays_) {
+                if (overlay && overlay->hasInlineTextEditor()) {
+                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                }
             }
+            return;
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            applyStyleToSelectedAnnotation(c, std::nullopt, std::nullopt);
         }
     });
     connect(styleBar_, &AnnotationStyleBar::strokeWidthSelected, this, [this](int widthPx) {
         strokeWidthLogical_ = widthPx;
         settings_.setAnnotationStrokeWidth(widthPx);
+        if (hasActiveInlineText()) {
+            return;
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            applyStyleToSelectedAnnotation(std::nullopt, widthPx, std::nullopt);
+        }
     });
     connect(styleBar_, &AnnotationStyleBar::fontSizeSelected, this, [this](int sizePx) {
         fontSizeLogical_ = sizePx;
         settings_.setAnnotationFontSize(sizePx);
-        for (auto& overlay : overlays_) {
-            if (overlay && overlay->hasInlineTextEditor()) {
-                overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+        // Safeguard 1: prioritize active InlineTextEditor before mutating committed item.
+        if (hasActiveInlineText()) {
+            for (auto& overlay : overlays_) {
+                if (overlay && overlay->hasInlineTextEditor()) {
+                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                }
             }
+            return;
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, sizePx);
         }
     });
     connect(styleBar_,
@@ -254,6 +303,9 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     });
     styleBar_->hide();
 
+    // Apply initial hovered-window visual before showing so frame 1 highlights immediately.
+    syncSelectionAndHoverToOverlays();
+
     for (auto& overlay : overlays_) {
         if (overlay) {
             overlay->show();
@@ -275,7 +327,20 @@ void CaptureController::endSession() {
 
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
+    selectedAnnotationIndex_.reset();
+    hiddenAnnotationIndex_.reset();
+    reEditingTextIndex_.reset();
+    reEditingTextOriginal_.reset();
+    isEditingAnnotation_ = false;
+    editingAnnotationHandle_ = core::AnnotationHandle::None;
+    editingOriginalItem_.reset();
     activeTool_ = core::AnnotationTool::None;
+
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+        tooltip_->deleteLater();
+        tooltip_.clear();
+    }
 
     if (styleBar_) {
         styleBar_->hide();
@@ -335,6 +400,11 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         return false;
     }
 
+    // Safeguard 5: dismiss hover tooltip on key input without ever swallowing key or IME events.
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
     // IME-safe isolation: while InlineTextEditor has focus, let InlineTextEditor::keyPressEvent
     // handle Esc / Ctrl+Enter and standard text keys directly so CJK IME composition works.
     if (hasActiveInlineText() && isEventFromInlineText(watched)) {
@@ -350,8 +420,16 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             cancelActiveInlineText();
             return true;
         }
+        if (isEditingAnnotation_) {
+            cancelActiveAnnotationEdit();
+            return true;
+        }
         if (isDrawingAnnotation_) {
             cancelActiveStroke();
+            return true;
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            clearSelectedAnnotation(true);
             return true;
         }
         endSession();
@@ -359,6 +437,13 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     }
 
     if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection()) {
+        // Safeguard 4: Delete/Backspace removes selected annotation only when InlineTextEditor is closed.
+        if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && !hasActiveInlineText() &&
+            selectedAnnotationIndex_.has_value()) {
+            deleteSelectedAnnotation();
+            return true;
+        }
+
         const bool ctrl = (mods & Qt::ControlModifier) != 0;
         const bool shift = (mods & Qt::ShiftModifier) != 0;
 
@@ -435,57 +520,138 @@ CaptureOverlayWidget* CaptureController::overlayContaining(
     return nullptr;
 }
 
+int CaptureController::annotationHitMarginPhysical(core::PhysicalPoint pt) const noexcept {
+    const double dpr = activeDprAt(pt);
+    return std::max(5, static_cast<int>(std::lround(6.0 * dpr)));
+}
+
+int CaptureController::annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept {
+    if (const CaptureOverlayWidget* overlay = overlayContaining(pt)) {
+        return overlay->handleHitRadiusPhysical();
+    }
+    const double dpr = activeDprAt(pt);
+    return std::max(6, static_cast<int>(std::lround(7.0 * dpr)));
+}
+
 void CaptureController::setActiveTool(core::AnnotationTool tool) {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
+    selectedAnnotationIndex_.reset();
 
     activeTool_ = tool;
     if (actionBar_) {
         actionBar_->setActiveTool(activeTool_);
     }
-    if (styleBar_) {
-        styleBar_->setActiveTool(activeTool_);
-    }
 
     syncOverlays();
     updateActionBarPosition();
+    refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+}
 
-    const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
-    const bool insideSel = session_.selection().contains(cursorPos);
-    for (auto& overlay : overlays_) {
-        if (overlay) {
-            if (activeTool_ == core::AnnotationTool::None) {
-                const auto hit =
-                    session_.hitTest(cursorPos, overlay->handleHitRadiusPhysical());
-                overlay->setHoverHandle(hit);
-            } else {
-                overlay->setToolCursor(activeTool_, insideSel);
+void CaptureController::beginReEditText(std::size_t index, CaptureOverlayWidget* fallbackOverlay) {
+    const core::AnnotationItem* item = annotationDoc_.at(index);
+    if (item == nullptr) {
+        return;
+    }
+    const auto* textItem = std::get_if<core::TextAnnotation>(item);
+    if (textItem == nullptr) {
+        return;
+    }
+
+    // Safeguard 4: resolve host overlay from text.anchor, falling back to double-clicked overlay.
+    CaptureOverlayWidget* targetOverlay = overlayContaining(textItem->anchor);
+    if (targetOverlay == nullptr) {
+        targetOverlay = fallbackOverlay;
+    }
+    if (targetOverlay == nullptr) {
+        for (const auto& ov : overlays_) {
+            if (ov && !session_.selection().intersected(ov->monitor().physicalBounds).isEmpty()) {
+                targetOverlay = ov.data();
+                break;
             }
         }
     }
+    if (targetOverlay == nullptr) {
+        return;
+    }
+
+    selectedAnnotationIndex_ = index;
+    reEditingTextIndex_ = index;
+    reEditingTextOriginal_ = *textItem;
+    hiddenAnnotationIndex_ = index;
+
+    annotationColor_ =
+        QColor(textItem->color.r, textItem->color.g, textItem->color.b, textItem->color.a);
+    fontSizeLogical_ = targetOverlay->physicalFontSizeToLogical(textItem->fontPixelSize);
+
+    syncCommittedAnnotationsToOverlays();
+    syncSelectionChromeToOverlays();
+    updateActionBarPosition();
+
+    const QString initialText = QString::fromUtf8(
+        textItem->utf8Text.data(), static_cast<qsizetype>(textItem->utf8Text.size()));
+    targetOverlay->beginInlineText(
+        textItem->anchor, annotationColor_, fontSizeLogical_, initialText);
 }
 
 void CaptureController::commitActiveInlineText() {
-    bool committed = false;
+    bool foundEditor = false;
+    std::optional<core::TextAnnotation> takenText;
     for (auto& overlay : overlays_) {
         if (overlay && overlay->hasInlineTextEditor()) {
-            if (auto textItem = overlay->takeCommittedInlineText()) {
-                core::AnnotationItem item = std::move(*textItem);
-                if (core::isAnnotationValid(item)) {
-                    commandStack_.execute(
-                        std::make_unique<core::AddAnnotationCommand>(annotationDoc_,
-                                                                     std::move(item)));
-                    committed = true;
-                }
-            }
+            foundEditor = true;
+            takenText = overlay->takeCommittedInlineText();
         }
     }
 
-    if (committed) {
+    if (!foundEditor) {
+        return;
+    }
+
+    if (reEditingTextIndex_.has_value() && reEditingTextOriginal_.has_value()) {
+        const std::size_t idx = *reEditingTextIndex_;
+        const core::TextAnnotation original = *reEditingTextOriginal_;
+        reEditingTextIndex_.reset();
+        reEditingTextOriginal_.reset();
+        hiddenAnnotationIndex_.reset();
+
+        if (!takenText.has_value()) {
+            commandStack_.execute(std::make_unique<core::DeleteAnnotationCommand>(
+                annotationDoc_, idx, core::AnnotationItem{original}));
+            selectedAnnotationIndex_.reset();
+        } else {
+            takenText->measuredSize = AnnotationRenderer::measureTextPhysicalSize(*takenText);
+            const core::AnnotationItem beforeItem{original};
+            const core::AnnotationItem afterItem{*takenText};
+            if (core::isAnnotationValid(afterItem) && beforeItem != afterItem) {
+                commandStack_.execute(std::make_unique<core::UpdateAnnotationCommand>(
+                    annotationDoc_, idx, beforeItem, afterItem));
+            }
+            selectedAnnotationIndex_ = idx;
+        }
+
         syncCommittedAnnotationsToOverlays();
+        syncSelectionChromeToOverlays();
         updateUndoRedoUi();
+        updateActionBarPosition();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+        return;
+    }
+
+    if (takenText.has_value()) {
+        takenText->measuredSize = AnnotationRenderer::measureTextPhysicalSize(*takenText);
+        core::AnnotationItem item = std::move(*takenText);
+        if (core::isAnnotationValid(item)) {
+            commandStack_.execute(
+                std::make_unique<core::AddAnnotationCommand>(annotationDoc_, std::move(item)));
+            syncCommittedAnnotationsToOverlays();
+            updateUndoRedoUi();
+        }
     }
 }
 
@@ -495,6 +661,16 @@ void CaptureController::cancelActiveInlineText() {
             overlay->cancelInlineText();
         }
     }
+
+    if (reEditingTextIndex_.has_value()) {
+        reEditingTextIndex_.reset();
+        reEditingTextOriginal_.reset();
+        hiddenAnnotationIndex_.reset();
+        syncCommittedAnnotationsToOverlays();
+        syncSelectionChromeToOverlays();
+        updateActionBarPosition();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+    }
 }
 
 void CaptureController::cancelActiveStroke() {
@@ -503,25 +679,181 @@ void CaptureController::cancelActiveStroke() {
     syncPreviewAnnotationToOverlays();
 }
 
+void CaptureController::cancelActiveAnnotationEdit() {
+    if (!isEditingAnnotation_) {
+        return;
+    }
+    const bool hadHidden = hiddenAnnotationIndex_.has_value();
+    isEditingAnnotation_ = false;
+    editingAnnotationHandle_ = core::AnnotationHandle::None;
+    editingOriginalItem_.reset();
+    activePreviewItem_.reset();
+    hiddenAnnotationIndex_.reset();
+
+    if (hadHidden) {
+        syncCommittedAnnotationsToOverlays();
+    }
+    syncPreviewAnnotationToOverlays();
+    syncSelectionChromeToOverlays();
+    refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+}
+
+void CaptureController::clearSelectedAnnotation(bool updateUi) {
+    if (!selectedAnnotationIndex_.has_value()) {
+        return;
+    }
+    selectedAnnotationIndex_.reset();
+    if (updateUi) {
+        syncSelectionChromeToOverlays();
+        updateActionBarPosition();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+    }
+}
+
+void CaptureController::deleteSelectedAnnotation() {
+    if (!selectedAnnotationIndex_.has_value()) {
+        return;
+    }
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
+    const std::size_t idx = *selectedAnnotationIndex_;
+    const core::AnnotationItem* item = annotationDoc_.at(idx);
+    if (item == nullptr) {
+        selectedAnnotationIndex_.reset();
+        syncSelectionChromeToOverlays();
+        updateActionBarPosition();
+        return;
+    }
+
+    core::AnnotationItem removedCopy = *item;
+    commandStack_.execute(std::make_unique<core::DeleteAnnotationCommand>(
+        annotationDoc_, idx, std::move(removedCopy)));
+    selectedAnnotationIndex_.reset();
+    hiddenAnnotationIndex_.reset();
+
+    syncCommittedAnnotationsToOverlays();
+    syncSelectionChromeToOverlays();
+    updateUndoRedoUi();
+    updateActionBarPosition();
+    refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+}
+
+void CaptureController::applyStyleToSelectedAnnotation(const std::optional<QColor>& newColor,
+                                                       std::optional<int> newStrokeLogical,
+                                                       std::optional<int> newFontLogical) {
+    if (!selectedAnnotationIndex_.has_value()) {
+        return;
+    }
+    const std::size_t idx = *selectedAnnotationIndex_;
+    const core::AnnotationItem* current = annotationDoc_.at(idx);
+    if (current == nullptr) {
+        return;
+    }
+
+    const core::AnnotationItem beforeItem = *current;
+    core::AnnotationItem afterItem = beforeItem;
+
+    const auto toRgba = [](const QColor& c) -> core::RgbaColor {
+        return {
+            static_cast<std::uint8_t>(c.red()),
+            static_cast<std::uint8_t>(c.green()),
+            static_cast<std::uint8_t>(c.blue()),
+            static_cast<std::uint8_t>(c.alpha()),
+        };
+    };
+
+    if (auto* box = std::get_if<core::BoxAnnotation>(&afterItem)) {
+        if (newColor.has_value()) {
+            box->color = toRgba(*newColor);
+        }
+        if (newStrokeLogical.has_value()) {
+            const double dpr = activeDprAt(box->bounds.topLeft());
+            box->strokeWidthPx =
+                std::max(1, static_cast<int>(std::lround(*newStrokeLogical * dpr)));
+        }
+    } else if (auto* arrow = std::get_if<core::ArrowAnnotation>(&afterItem)) {
+        if (newColor.has_value()) {
+            arrow->color = toRgba(*newColor);
+        }
+        if (newStrokeLogical.has_value()) {
+            const double dpr = activeDprAt(arrow->start);
+            arrow->strokeWidthPx =
+                std::max(1, static_cast<int>(std::lround(*newStrokeLogical * dpr)));
+        }
+    } else if (auto* text = std::get_if<core::TextAnnotation>(&afterItem)) {
+        if (newColor.has_value()) {
+            text->color = toRgba(*newColor);
+        }
+        if (newFontLogical.has_value()) {
+            const CaptureOverlayWidget* host = overlayContaining(text->anchor);
+            const double scaleY = (host != nullptr && host->height() > 0)
+                ? static_cast<double>(host->monitor().physicalBounds.height) /
+                      static_cast<double>(host->height())
+                : activeDprAt(text->anchor);
+            text->fontPixelSize =
+                std::max(8, static_cast<int>(std::lround(*newFontLogical * scaleY)));
+            text->measuredSize = AnnotationRenderer::measureTextPhysicalSize(*text);
+        }
+    } else {
+        return;
+    }
+
+    if (beforeItem == afterItem || !core::isAnnotationValid(afterItem)) {
+        return;
+    }
+
+    commandStack_.execute(
+        std::make_unique<core::UpdateAnnotationCommand>(annotationDoc_, idx, beforeItem, afterItem));
+    syncCommittedAnnotationsToOverlays();
+    syncSelectionChromeToOverlays();
+    updateUndoRedoUi();
+    syncStyleBarToState();
+}
+
+void CaptureController::validateSelectionAfterHistoryChange() {
+    if (!selectedAnnotationIndex_.has_value()) {
+        return;
+    }
+    const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_);
+    if (item == nullptr || std::holds_alternative<core::MosaicAnnotation>(*item)) {
+        selectedAnnotationIndex_.reset();
+    }
+}
+
 void CaptureController::performUndo() {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
     if (commandStack_.undo()) {
+        validateSelectionAfterHistoryChange();
         syncCommittedAnnotationsToOverlays();
+        syncSelectionChromeToOverlays();
         updateUndoRedoUi();
+        updateActionBarPosition();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
     }
 }
 
 void CaptureController::performRedo() {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
     if (commandStack_.redo()) {
+        validateSelectionAfterHistoryChange();
         syncCommittedAnnotationsToOverlays();
+        syncSelectionChromeToOverlays();
         updateUndoRedoUi();
+        updateActionBarPosition();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
     }
 }
 
@@ -531,37 +863,222 @@ void CaptureController::updateUndoRedoUi() {
     }
 }
 
-void CaptureController::syncOverlays() {
+CaptureOverlayWidget* CaptureController::badgeOwnerForRect(
+    core::PhysicalRect activeRect) const noexcept {
+    if (activeRect.isEmpty()) {
+        return nullptr;
+    }
+
+    CaptureOverlayWidget* firstIntersecting = nullptr;
+    for (const auto& overlay : overlays_) {
+        if (!overlay) {
+            continue;
+        }
+        const core::PhysicalRect overlap =
+            activeRect.intersected(overlay->monitor().physicalBounds);
+        if (overlap.isEmpty()) {
+            continue;
+        }
+        if (firstIntersecting == nullptr) {
+            firstIntersecting = overlay.data();
+        }
+        if (overlap.left() == activeRect.left() && overlap.top() == activeRect.top()) {
+            return overlay.data();
+        }
+    }
+
+    // Safeguard 4: if topLeft lies in a non-rectangular multi-monitor dead corner,
+    // fall back cleanly to the first intersecting monitor.
+    return firstIntersecting;
+}
+
+void CaptureController::syncSelectionAndHoverToOverlays() {
     const core::PhysicalRect sel = session_.selection();
+    const std::optional<core::PhysicalRect> hover = session_.hoveredWindowRect();
+    const core::PhysicalRect activeRect =
+        !sel.isEmpty() ? sel : hover.value_or(core::PhysicalRect{});
+    const CaptureOverlayWidget* badgeOwner = badgeOwnerForRect(activeRect);
+
     const bool showHandles = session_.state() == core::CaptureState::Adjusting &&
                              !session_.isDragging() &&
                              activeTool_ == core::AnnotationTool::None;
 
     for (auto& overlay : overlays_) {
         if (overlay) {
-            overlay->setSelectionVisual(sel, showHandles);
+            overlay->setSelectionVisual(
+                sel, showHandles, hover, overlay.data() == badgeOwner);
         }
     }
+}
+
+void CaptureController::syncOverlays() {
+    syncSelectionAndHoverToOverlays();
     syncCommittedAnnotationsToOverlays();
+    syncSelectionChromeToOverlays();
 }
 
 void CaptureController::syncCommittedAnnotationsToOverlays() {
     for (auto& overlay : overlays_) {
         if (overlay) {
-            overlay->syncCommittedAnnotations(annotationDoc_);
+            overlay->syncCommittedAnnotations(annotationDoc_, hiddenAnnotationIndex_);
         }
     }
 }
 
 void CaptureController::syncPreviewAnnotationToOverlays() {
+    const bool showChrome = isEditingAnnotation_ && activePreviewItem_.has_value();
     for (auto& overlay : overlays_) {
         if (overlay) {
-            overlay->setPreviewAnnotation(activePreviewItem_);
+            overlay->setPreviewAnnotation(activePreviewItem_, showChrome);
+        }
+    }
+}
+
+void CaptureController::syncSelectionChromeToOverlays() {
+    std::optional<core::AnnotationItem> chromeItem;
+    if (selectedAnnotationIndex_.has_value() && !reEditingTextIndex_.has_value() &&
+        !hiddenAnnotationIndex_.has_value()) {
+        if (const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_)) {
+            if (!std::holds_alternative<core::MosaicAnnotation>(*item)) {
+                chromeItem = *item;
+            }
+        }
+    }
+
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->setSelectedAnnotationChrome(chromeItem);
+        }
+    }
+}
+
+core::AnnotationTool CaptureController::effectiveStyleTool() const noexcept {
+    if (reEditingTextIndex_.has_value()) {
+        return core::AnnotationTool::Text;
+    }
+    if (selectedAnnotationIndex_.has_value()) {
+        if (const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_)) {
+            if (std::holds_alternative<core::BoxAnnotation>(*item)) {
+                return core::AnnotationTool::Box;
+            }
+            if (std::holds_alternative<core::ArrowAnnotation>(*item)) {
+                return core::AnnotationTool::Arrow;
+            }
+            if (std::holds_alternative<core::TextAnnotation>(*item)) {
+                return core::AnnotationTool::Text;
+            }
+        }
+    }
+    return activeTool_;
+}
+
+void CaptureController::syncStyleBarToState() {
+    if (!styleBar_) {
+        return;
+    }
+
+    // Safeguard 1: block signals while syncing style bar to selected/re-edited annotation state.
+    const QSignalBlocker blocker(styleBar_);
+    const core::AnnotationTool tool = effectiveStyleTool();
+    styleBar_->setActiveTool(tool);
+
+    if (reEditingTextIndex_.has_value()) {
+        styleBar_->setSelectedColor(annotationColor_);
+        styleBar_->setSelectedFontSize(fontSizeLogical_);
+        return;
+    }
+
+    if (selectedAnnotationIndex_.has_value()) {
+        if (const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_)) {
+            if (const auto* box = std::get_if<core::BoxAnnotation>(item)) {
+                const double dpr = activeDprAt(box->bounds.topLeft());
+                const int logicalStroke =
+                    std::max(1, static_cast<int>(std::lround(box->strokeWidthPx / dpr)));
+                styleBar_->setSelectedColor(
+                    QColor(box->color.r, box->color.g, box->color.b, box->color.a));
+                styleBar_->setSelectedStrokeWidth(logicalStroke);
+                return;
+            }
+            if (const auto* arrow = std::get_if<core::ArrowAnnotation>(item)) {
+                const double dpr = activeDprAt(arrow->start);
+                const int logicalStroke =
+                    std::max(1, static_cast<int>(std::lround(arrow->strokeWidthPx / dpr)));
+                styleBar_->setSelectedColor(
+                    QColor(arrow->color.r, arrow->color.g, arrow->color.b, arrow->color.a));
+                styleBar_->setSelectedStrokeWidth(logicalStroke);
+                return;
+            }
+            if (const auto* text = std::get_if<core::TextAnnotation>(item)) {
+                const CaptureOverlayWidget* host = overlayContaining(text->anchor);
+                const int logicalFont = (host != nullptr)
+                    ? host->physicalFontSizeToLogical(text->fontPixelSize)
+                    : std::max(10, static_cast<int>(std::lround(
+                                       text->fontPixelSize / activeDprAt(text->anchor))));
+                styleBar_->setSelectedColor(
+                    QColor(text->color.r, text->color.g, text->color.b, text->color.a));
+                styleBar_->setSelectedFontSize(logicalFont);
+                return;
+            }
+        }
+    }
+
+    styleBar_->setSelectedColor(annotationColor_);
+    styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
+    styleBar_->setSelectedFontSize(fontSizeLogical_);
+    styleBar_->setSelectedMosaicShape(mosaicShape_);
+    styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
+    styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
+}
+
+void CaptureController::refreshHoverCursors(core::PhysicalPoint globalPos) {
+    if (session_.state() != core::CaptureState::Adjusting || session_.isDragging() ||
+        isDrawingAnnotation_ || isEditingAnnotation_ || hasActiveInlineText()) {
+        return;
+    }
+
+    const bool insideSel = session_.selection().contains(globalPos);
+    const int hitMargin = annotationHitMarginPhysical(globalPos);
+
+    for (auto& overlay : overlays_) {
+        if (!overlay) {
+            continue;
+        }
+        const int handleRadius = overlay->handleHitRadiusPhysical();
+
+        if (activeTool_ == core::AnnotationTool::Mosaic) {
+            overlay->setToolCursor(activeTool_, insideSel);
+            continue;
+        }
+
+        if (activeTool_ == core::AnnotationTool::None) {
+            const auto outerHit = session_.hitTest(globalPos, handleRadius);
+            if (outerHit != core::ResizeHandle::None && outerHit != core::ResizeHandle::MoveBody) {
+                overlay->setHoverHandle(outerHit);
+                continue;
+            }
+        }
+
+        const core::AnnotationHitResult annHit = core::hitTestDocument(
+            annotationDoc_, globalPos, selectedAnnotationIndex_, handleRadius, hitMargin);
+        if (annHit.hit()) {
+            overlay->setAnnotationEditCursor(annHit.handle);
+            continue;
+        }
+
+        if (activeTool_ == core::AnnotationTool::None) {
+            const auto selHit = session_.hitTest(globalPos, handleRadius);
+            overlay->setHoverHandle(selHit);
+        } else {
+            overlay->setToolCursor(activeTool_, insideSel);
         }
     }
 }
 
 void CaptureController::updateActionBarPosition() {
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
     if (!actionBar_) {
         return;
     }
@@ -613,10 +1130,11 @@ void CaptureController::updateActionBarPosition() {
     actionBar_->raise();
 
     if (styleBar_) {
-        if (activeTool_ == core::AnnotationTool::None) {
+        const core::AnnotationTool styleTool = effectiveStyleTool();
+        if (styleTool == core::AnnotationTool::None) {
             styleBar_->hide();
         } else {
-            styleBar_->setActiveTool(activeTool_);
+            syncStyleBarToState();
             styleBar_->positionRelativeToActionBar(
                 actionBar_->geometry(), monitorLogical, targetScreen);
             styleBar_->show();
@@ -687,12 +1205,23 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
         return;
     }
 
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
     if (button == Qt::RightButton) {
         // Progressive back-out:
-        // 1. Mid-drag stroke -> cancel active stroke
-        // 2. Open inline text -> cancel active text box
-        // 3. Active annotation tool -> exit back to AnnotationTool::None
-        // 4. M2 2-step right-click: Adjusting -> clear selection; Selecting -> cancel session.
+        // 1. Mid-drag annotation edit -> cancel edit & restore original item
+        // 2. Mid-drag new stroke -> cancel active stroke
+        // 3. Open inline text -> cancel active text box (restores original if re-editing)
+        // 4. Selected annotation -> clear annotation selection
+        // 5. Active annotation tool -> exit back to AnnotationTool::None
+        // 6. Mid-drag capture selection -> cancel capture drag
+        // 7. 2-step right-click: Adjusting -> clear selection; Selecting -> cancel session.
+        if (isEditingAnnotation_) {
+            cancelActiveAnnotationEdit();
+            return;
+        }
         if (isDrawingAnnotation_) {
             cancelActiveStroke();
             return;
@@ -701,12 +1230,39 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             cancelActiveInlineText();
             return;
         }
+        if (selectedAnnotationIndex_.has_value()) {
+            clearSelectedAnnotation(true);
+            return;
+        }
         if (activeTool_ != core::AnnotationTool::None) {
             setActiveTool(core::AnnotationTool::None);
             return;
         }
 
+        if (session_.isDragging()) {
+            // Safeguard 2: right-click mid-drag cancels drag cleanly back to Selecting/Adjusting
+            // without ending the whole session or allowing stale release completion.
+            session_.cancelDrag();
+            if (session_.state() == core::CaptureState::Selecting) {
+                session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
+                syncSelectionAndHoverToOverlays();
+            } else {
+                syncOverlays();
+                updateActionBarPosition();
+            }
+            return;
+        }
+
         if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection()) {
+            // Safeguard 5: clear all annotation selection/edit state on 2-step reset.
+            selectedAnnotationIndex_.reset();
+            hiddenAnnotationIndex_.reset();
+            reEditingTextIndex_.reset();
+            reEditingTextOriginal_.reset();
+            isEditingAnnotation_ = false;
+            editingOriginalItem_.reset();
+            activePreviewItem_.reset();
+
             annotationDoc_.clear();
             commandStack_.clear();
             updateUndoRedoUi();
@@ -717,6 +1273,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             if (styleBar_) {
                 styleBar_->hide();
             }
+            session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
             syncOverlays();
             for (auto& overlay : overlays_) {
                 if (overlay) {
@@ -741,6 +1298,45 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
     }
 
     const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
+
+    // Post-draw annotation selection / edit check (works in None, Box, Arrow, Text modes;
+    // Mosaic paints freely without hijacking clicks).
+    if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection() &&
+        activeTool_ != core::AnnotationTool::Mosaic) {
+        bool allowAnnotationHit = true;
+        if (activeTool_ == core::AnnotationTool::None) {
+            const auto outerHit = session_.hitTest(globalPos, handleRadiusPx);
+            if (outerHit != core::ResizeHandle::None && outerHit != core::ResizeHandle::MoveBody) {
+                // Safeguard 5: outer 8 capture handles take priority & clear annotation selection.
+                allowAnnotationHit = false;
+            }
+        }
+
+        if (allowAnnotationHit) {
+            const int hitMargin = annotationHitMarginPhysical(globalPos);
+            const core::AnnotationHitResult annHit = core::hitTestDocument(
+                annotationDoc_, globalPos, selectedAnnotationIndex_, handleRadiusPx, hitMargin);
+            if (annHit.hit()) {
+                if (const core::AnnotationItem* hitItem = annotationDoc_.at(annHit.index)) {
+                    selectedAnnotationIndex_ = annHit.index;
+                    isEditingAnnotation_ = true;
+                    editingAnnotationHandle_ = annHit.handle;
+                    editingDragStart_ = globalPos;
+                    editingOriginalItem_ = *hitItem;
+                    // Lazy hidden-index rebuild: defer hiding from committedLayer_ until first
+                    // non-zero drag pixel so pure click-to-select does 0 layer rebuilds.
+                    syncSelectionChromeToOverlays();
+                    updateActionBarPosition();
+                    return;
+                }
+            }
+        }
+    }
+
+    // Clicking empty space or capture-frame handles clears any existing annotation selection.
+    if (selectedAnnotationIndex_.has_value()) {
+        clearSelectedAnnotation(true);
+    }
 
     // Annotation tool mode (when Adjusting with a valid selection)
     if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection() &&
@@ -809,15 +1405,20 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
         return;
     }
 
-    // Standard M2 selection / move / resize drag
-    session_.beginDrag(globalPos, handleRadiusPx);
+    // Standard selection / move / resize drag (or Snipaste-style click-vs-drag on hovered window)
+    const double dpr = activeDprAt(globalPos);
+    const int clickDragThresholdPx = std::max(4, static_cast<int>(std::lround(5.0 * dpr)));
+    session_.beginDrag(globalPos, handleRadiusPx, clickDragThresholdPx);
     if (actionBar_) {
         actionBar_->hide();
     }
     if (styleBar_) {
         styleBar_->hide();
     }
-    syncOverlays();
+    syncSelectionAndHoverToOverlays();
+    if (!annotationDoc_.empty()) {
+        syncCommittedAnnotationsToOverlays();
+    }
 }
 
 void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
@@ -827,6 +1428,39 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
     }
 
     const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
+
+    if (isEditingAnnotation_ && editingOriginalItem_.has_value()) {
+        const int dx = globalPos.x - editingDragStart_.x;
+        const int dy = globalPos.y - editingDragStart_.y;
+        if (!hiddenAnnotationIndex_.has_value()) {
+            if (dx == 0 && dy == 0) {
+                return;
+            }
+            // Rebuild committedLayer_ once at drag start with the active item hidden.
+            hiddenAnnotationIndex_ = selectedAnnotationIndex_;
+            syncCommittedAnnotationsToOverlays();
+            syncSelectionChromeToOverlays();
+        }
+
+        const core::PhysicalRect sel = session_.selection();
+        if (editingAnnotationHandle_ == core::AnnotationHandle::Body) {
+            activePreviewItem_ =
+                core::moveAnnotationClamped(*editingOriginalItem_, dx, dy, sel);
+        } else if (core::isBoxResizeHandle(editingAnnotationHandle_)) {
+            if (const auto* box = std::get_if<core::BoxAnnotation>(&(*editingOriginalItem_))) {
+                activePreviewItem_ =
+                    core::resizeBoxByHandle(*box, editingAnnotationHandle_, globalPos, sel);
+            }
+        } else if (core::isArrowEndpointHandle(editingAnnotationHandle_)) {
+            if (const auto* arrow = std::get_if<core::ArrowAnnotation>(&(*editingOriginalItem_))) {
+                activePreviewItem_ =
+                    core::moveArrowEndpoint(*arrow, editingAnnotationHandle_, globalPos, sel);
+            }
+        }
+
+        syncPreviewAnnotationToOverlays();
+        return;
+    }
 
     if (isDrawingAnnotation_ && activePreviewItem_.has_value()) {
         const core::PhysicalPoint clamped = clampToSelection(globalPos);
@@ -858,23 +1492,22 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
 
     if (session_.isDragging()) {
         session_.updateDrag(globalPos);
-        syncOverlays();
+        syncSelectionAndHoverToOverlays();
+        if (!annotationDoc_.empty()) {
+            syncCommittedAnnotationsToOverlays();
+        }
+        return;
+    }
+
+    if (session_.state() == core::CaptureState::Selecting) {
+        if (session_.updateHoverWindow(globalPos)) {
+            syncSelectionAndHoverToOverlays();
+        }
         return;
     }
 
     if (session_.state() == core::CaptureState::Adjusting) {
-        const bool insideSel = session_.selection().contains(globalPos);
-        for (auto& overlay : overlays_) {
-            if (overlay) {
-                if (activeTool_ != core::AnnotationTool::None) {
-                    overlay->setToolCursor(activeTool_, insideSel);
-                } else {
-                    const auto hit =
-                        session_.hitTest(globalPos, overlay->handleHitRadiusPhysical());
-                    overlay->setHoverHandle(hit);
-                }
-            }
-        }
+        refreshHoverCursors(globalPos);
     }
 }
 
@@ -882,6 +1515,33 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
                                           Qt::MouseButton button) {
     (void)fallbackPos;
     if (!session_.isActive() || button != Qt::LeftButton) {
+        return;
+    }
+
+    if (isEditingAnnotation_) {
+        isEditingAnnotation_ = false;
+        const bool hadHidden = hiddenAnnotationIndex_.has_value();
+        auto original = std::move(editingOriginalItem_);
+        auto preview = std::move(activePreviewItem_);
+        editingOriginalItem_.reset();
+        activePreviewItem_.reset();
+        editingAnnotationHandle_ = core::AnnotationHandle::None;
+        hiddenAnnotationIndex_.reset();
+
+        // Safeguard 3: validate geometry before committing; revert cleanly if invalid or no-op.
+        if (hadHidden && selectedAnnotationIndex_.has_value() && original.has_value() &&
+            preview.has_value() && core::isAnnotationValid(*preview) && *preview != *original) {
+            commandStack_.execute(std::make_unique<core::UpdateAnnotationCommand>(
+                annotationDoc_, *selectedAnnotationIndex_, std::move(*original), std::move(*preview)));
+            updateUndoRedoUi();
+        }
+
+        if (hadHidden) {
+            syncCommittedAnnotationsToOverlays();
+        }
+        syncPreviewAnnotationToOverlays();
+        syncSelectionChromeToOverlays();
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
         return;
     }
 
@@ -900,30 +1560,58 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
         return;
     }
 
+    // Safeguard 2: ignore stale release (including release #2 right after double-click opens
+    // InlineTextEditor, or after right-click cancelDrag).
     if (!session_.isDragging()) {
         return;
     }
 
-    session_.updateDrag(capturer_.currentCursorPhysicalPos());
+    const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
+    session_.updateDrag(globalPos);
     session_.endDrag();
+    if (session_.state() == core::CaptureState::Selecting) {
+        session_.updateHoverWindow(globalPos);
+    }
     syncOverlays();
     updateActionBarPosition();
+    refreshHoverCursors(globalPos);
 }
 
 void CaptureController::onPointerDoubleClicked(core::PhysicalPoint fallbackPos,
                                                Qt::MouseButton button) {
     (void)fallbackPos;
     if (!session_.isActive() || button != Qt::LeftButton ||
-        session_.state() != core::CaptureState::Adjusting || !session_.hasSelection()) {
-        return;
-    }
-
-    // Do not trigger Copy on double-click while an annotation tool or inline text editor is active.
-    if (activeTool_ != core::AnnotationTool::None || hasActiveInlineText()) {
+        session_.state() != core::CaptureState::Adjusting || !session_.hasSelection() ||
+        hasActiveInlineText()) {
         return;
     }
 
     const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
+
+    // Double-click committed Text -> open InlineTextEditor re-edit; double-click Box/Arrow ->
+    // absorb cleanly so it never falls through to double-click-to-Copy (Safeguard 2).
+    if (activeTool_ != core::AnnotationTool::Mosaic) {
+        const int handleRadius = annotationHandleRadiusPhysical(globalPos);
+        const int hitMargin = annotationHitMarginPhysical(globalPos);
+        const core::AnnotationHitResult annHit = core::hitTestDocument(
+            annotationDoc_, globalPos, selectedAnnotationIndex_, handleRadius, hitMargin);
+        if (annHit.hit()) {
+            if (isEditingAnnotation_) {
+                cancelActiveAnnotationEdit();
+            }
+            if (const core::AnnotationItem* hitItem = annotationDoc_.at(annHit.index);
+                hitItem != nullptr && std::holds_alternative<core::TextAnnotation>(*hitItem)) {
+                beginReEditText(annHit.index, overlayContaining(globalPos));
+            }
+            return;
+        }
+    }
+
+    // Do not trigger Copy on double-click while an annotation tool is active.
+    if (activeTool_ != core::AnnotationTool::None) {
+        return;
+    }
+
     if (session_.selection().contains(globalPos)) {
         commitCopy();
     }
@@ -938,18 +1626,23 @@ void CaptureController::onFirstOverlayPainted() {
     const auto now = Clock::now();
     const double firstPaintMs =
         std::chrono::duration<double, std::milli>(now - triggerTime_).count();
-    recordPerfSample(lastCaptureDurationMs_, firstPaintMs);
+    recordPerfSample(lastCaptureDurationMs_, lastWindowSnapshotDurationMs_, firstPaintMs);
 }
 
-void CaptureController::recordPerfSample(double captureMs, double firstPaintMs) const {
+void CaptureController::recordPerfSample(double captureMs,
+                                         double windowSnapshotMs,
+                                         double firstPaintMs) const {
     const char* sourceTag = (triggerSource_ == TriggerSource::Hotkey) ? "hotkey" : "tray";
 
-    const QString logLine = QStringLiteral(
-                                "[Perf] source=%1 monitors=%2 captureMs=%3 firstPaintMs=%4")
-                                .arg(QString::fromLatin1(sourceTag))
-                                .arg(capturedMonitors_.size())
-                                .arg(captureMs, 0, 'f', 2)
-                                .arg(firstPaintMs, 0, 'f', 2);
+    const QString logLine =
+        QStringLiteral(
+            "[Perf] source=%1 monitors=%2 windows=%3 captureMs=%4 windowSnapshotMs=%5 firstPaintMs=%6")
+            .arg(QString::fromLatin1(sourceTag))
+            .arg(capturedMonitors_.size())
+            .arg(lastWindowCandidateCount_)
+            .arg(captureMs, 0, 'f', 2)
+            .arg(windowSnapshotMs, 0, 'f', 2)
+            .arg(firstPaintMs, 0, 'f', 2);
     qInfo().noquote() << logLine;
 
     if (qEnvironmentVariable("AIDIEDIEPASTE_LOG_PERF") == QStringLiteral("1")) {
@@ -964,6 +1657,9 @@ void CaptureController::recordPerfSample(double captureMs, double firstPaintMs) 
 
 void CaptureController::commitCopy() {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
@@ -993,6 +1689,9 @@ void CaptureController::commitCopy() {
 
 void CaptureController::commitSave() {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
@@ -1022,6 +1721,9 @@ void CaptureController::commitSave() {
 
 void CaptureController::commitPin() {
     commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }

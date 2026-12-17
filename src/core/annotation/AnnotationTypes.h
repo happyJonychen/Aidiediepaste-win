@@ -76,6 +76,7 @@ struct TextAnnotation {
     RgbaColor color;
     int fontPixelSize = 24; // Physical pixel font height
     std::string fontFamily = "Segoe UI";
+    PhysicalSize measuredSize{0, 0}; // Exact physical text box size populated by UI renderer
 
     [[nodiscard]] bool operator==(const TextAnnotation&) const noexcept = default;
 };
@@ -138,6 +139,35 @@ using AnnotationItem =
         item);
 }
 
+// Returns exact measured physical bounds for a TextAnnotation when measuredSize is populated,
+// or a conservative pure-C++ fallback estimate when unmeasured.
+[[nodiscard]] inline PhysicalRect textEffectiveBounds(const TextAnnotation& text) noexcept {
+    if (text.utf8Text.empty()) {
+        return {};
+    }
+    if (!text.measuredSize.isEmpty()) {
+        return {text.anchor.x, text.anchor.y, text.measuredSize.width, text.measuredSize.height};
+    }
+
+    int lines = 1;
+    int maxLineChars = 0;
+    int currentLineChars = 0;
+    for (const char ch : text.utf8Text) {
+        if (ch == '\n') {
+            maxLineChars = std::max(maxLineChars, currentLineChars);
+            currentLineChars = 0;
+            ++lines;
+        } else {
+            ++currentLineChars;
+        }
+    }
+    maxLineChars = std::max(maxLineChars, currentLineChars);
+    const int px = std::max(8, text.fontPixelSize);
+    const int estW = std::max(px * 2, maxLineChars * px + px);
+    const int estH = static_cast<int>(std::ceil(lines * px * 1.45));
+    return {text.anchor.x, text.anchor.y, estW, estH};
+}
+
 // Returns a conservative physical bounding rectangle covering full visual extent
 // (including stroke widths, arrowhead wings, brush radius, mosaic block alignment, and AA margin)
 // so minimal dirty-rect repaints never leave pixel trails during fast dragging.
@@ -174,31 +204,16 @@ using AnnotationItem =
                     base.height + pad * 2,
                 };
             } else if constexpr (std::is_same_v<T, TextAnnotation>) {
-                if (shape.utf8Text.empty()) {
+                const PhysicalRect eff = textEffectiveBounds(shape);
+                if (eff.isEmpty()) {
                     return {};
                 }
-                int lines = 1;
-                int maxLineChars = 0;
-                int currentLineChars = 0;
-                for (const char ch : shape.utf8Text) {
-                    if (ch == '\n') {
-                        maxLineChars = std::max(maxLineChars, currentLineChars);
-                        currentLineChars = 0;
-                        ++lines;
-                    } else {
-                        ++currentLineChars;
-                    }
-                }
-                maxLineChars = std::max(maxLineChars, currentLineChars);
-                const int px = std::max(8, shape.fontPixelSize);
-                const int estW = std::max(px * 2, maxLineChars * px + px);
-                const int estH = static_cast<int>(std::ceil(lines * px * 1.6)) + px;
                 const int pad = 8;
                 return {
-                    shape.anchor.x - pad,
-                    shape.anchor.y - pad,
-                    estW + pad * 2,
-                    estH + pad * 2,
+                    eff.x - pad,
+                    eff.y - pad,
+                    eff.width + pad * 2,
+                    eff.height + pad * 2,
                 };
             } else if constexpr (std::is_same_v<T, MosaicAnnotation>) {
                 const int blockPad = std::max(1, shape.blockSizePx) + 4;

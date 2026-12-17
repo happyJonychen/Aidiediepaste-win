@@ -15,6 +15,10 @@ class AnnotationDocument {
 public:
     void addItem(AnnotationItem item);
     [[nodiscard]] std::optional<AnnotationItem> popBack();
+    [[nodiscard]] const AnnotationItem* at(std::size_t index) const noexcept;
+    bool replaceAt(std::size_t index, AnnotationItem item);
+    bool insertAt(std::size_t index, AnnotationItem item);
+    [[nodiscard]] std::optional<AnnotationItem> removeAt(std::size_t index);
     void clear() noexcept;
 
     [[nodiscard]] const std::vector<AnnotationItem>& items() const noexcept { return items_; }

@@ -7,6 +7,9 @@
 #include <QImage>
 #include <QPainter>
 
+#include <cstddef>
+#include <optional>
+
 namespace aidiediepaste::ui {
 
 class MosaicCache;
@@ -15,6 +18,9 @@ class MosaicCache;
 // and final Copy/Save flattening (CaptureController::composeCroppedSelection) for 100% WYSIWYG.
 class AnnotationRenderer {
 public:
+    [[nodiscard]] static core::PhysicalSize measureTextPhysicalSize(
+        const core::TextAnnotation& text);
+
     static void renderItem(QPainter& painter,
                            const core::AnnotationItem& item,
                            core::PhysicalPoint surfaceOriginPhys,
@@ -24,7 +30,8 @@ public:
                                const core::AnnotationDocument& document,
                                core::PhysicalPoint surfaceOriginPhys,
                                MosaicCache& mosaicCache,
-                               const QImage& untouchedBaseImage);
+                               const QImage& untouchedBaseImage,
+                               std::optional<std::size_t> skipIndex = std::nullopt);
 };
 
 } // namespace aidiediepaste::ui

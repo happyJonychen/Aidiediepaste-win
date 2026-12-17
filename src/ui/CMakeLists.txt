@@ -11,6 +11,11 @@ add_library(aidiediepaste_ui STATIC
     AnnotationRenderer.cpp
     InlineTextEditor.h
     InlineTextEditor.cpp
+    CaptureToolbarTheme.h
+    ToolbarIconButton.h
+    ToolbarIconButton.cpp
+    ActionTooltip.h
+    ActionTooltip.cpp
     AnnotationStyleBar.h
     AnnotationStyleBar.cpp
     CaptureOverlayWidget.h

@@ -28,6 +28,38 @@ private:
     AnnotationItem item_;
 };
 
+class UpdateAnnotationCommand final : public IAnnotationCommand {
+public:
+    UpdateAnnotationCommand(AnnotationDocument& document,
+                            std::size_t index,
+                            AnnotationItem beforeItem,
+                            AnnotationItem afterItem);
+
+    void execute() override;
+    void undo() override;
+
+private:
+    AnnotationDocument& document_;
+    std::size_t index_ = 0;
+    AnnotationItem beforeItem_;
+    AnnotationItem afterItem_;
+};
+
+class DeleteAnnotationCommand final : public IAnnotationCommand {
+public:
+    DeleteAnnotationCommand(AnnotationDocument& document,
+                            std::size_t index,
+                            AnnotationItem removedItem);
+
+    void execute() override;
+    void undo() override;
+
+private:
+    AnnotationDocument& document_;
+    std::size_t index_ = 0;
+    AnnotationItem removedItem_;
+};
+
 // Command-pattern Undo/Redo stack. Executing a new command truncates any redo branch.
 class CommandStack {
 public:

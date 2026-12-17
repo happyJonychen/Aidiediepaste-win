@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annotation/AnnotationDocument.h"
+#include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/capture/CaptureSession.h"
 #include "core/capture/GeometryTypes.h"
@@ -13,6 +14,7 @@
 #include <QRect>
 #include <QWidget>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -37,19 +39,28 @@ public:
 
     [[nodiscard]] const core::MonitorDescriptor& monitor() const noexcept { return monitor_; }
     [[nodiscard]] int handleHitRadiusPhysical() const noexcept;
+    [[nodiscard]] int physicalFontSizeToLogical(int physicalFontPx) const noexcept;
 
-    void setSelectionVisual(core::PhysicalRect globalSelection, bool showHandles);
+    void setSelectionVisual(core::PhysicalRect globalSelection,
+                            bool showHandles,
+                            std::optional<core::PhysicalRect> globalHoverWindow = std::nullopt,
+                            bool showSizeBadge = false);
     void setHoverHandle(core::ResizeHandle handle);
+    void setAnnotationEditCursor(core::AnnotationHandle handle);
     void setToolCursor(core::AnnotationTool tool, bool insideSelection);
 
-    // Non-destructive annotation rendering & minimal dirty-rect preview
-    void syncCommittedAnnotations(const core::AnnotationDocument& document);
-    void setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem);
+    // Non-destructive annotation rendering, hidden-index drag cache, & overlay-only selection chrome
+    void syncCommittedAnnotations(const core::AnnotationDocument& document,
+                                  std::optional<std::size_t> hiddenIndex = std::nullopt);
+    void setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem,
+                              bool showSelectionChrome = false);
+    void setSelectedAnnotationChrome(std::optional<core::AnnotationItem> selectedItem);
 
     // Inline plain-text editing
     void beginInlineText(core::PhysicalPoint globalClickPos,
                          const QColor& textColor,
-                         int fontLogicalPixelSize);
+                         int fontLogicalPixelSize,
+                         const QString& initialText = QString());
     void updateInlineTextStyle(const QColor& textColor, int fontLogicalPixelSize);
     [[nodiscard]] std::optional<core::TextAnnotation> takeCommittedInlineText();
     void cancelInlineText();
@@ -77,7 +88,8 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
-    [[nodiscard]] QRect computeSelectionDirtyRect(core::PhysicalRect globalSelection) const;
+    [[nodiscard]] QRect computeSelectionDirtyRect(core::PhysicalRect globalSelection,
+                                                  bool includeBadge) const;
     [[nodiscard]] QRect computeAnnotationDirtyRect(
         const std::optional<core::AnnotationItem>& item) const;
     [[nodiscard]] QRect computeSizeBadgeRect(const QRectF& localLogicalSel,
@@ -86,6 +98,7 @@ private:
     void drawPhysicalRegion(QPainter& painter,
                             const QPixmap& source,
                             const QRect& dirtyLogical) const;
+    void drawAnnotationSelectionChrome(QPainter& painter, const core::AnnotationItem& item) const;
 
     core::MonitorDescriptor monitor_;
     QImage frozenImage_; // Untouched physical pixels (used lazily by MosaicCache if Mosaic is drawn)
@@ -95,13 +108,18 @@ private:
     // Lazy committed annotation layer + mosaic cache (allocated only if intersecting selection)
     QPixmap committedPixmap_;
     std::uint64_t committedRevision_ = 0;
+    std::optional<std::size_t> committedHiddenIndex_;
     MosaicCache mosaicCache_;
     std::optional<core::AnnotationItem> previewItem_;
+    bool previewShowsChrome_ = false;
+    std::optional<core::AnnotationItem> selectedChromeItem_;
 
     QPointer<InlineTextEditor> inlineTextEditor_;
 
     core::PhysicalRect globalSelection_;
+    std::optional<core::PhysicalRect> globalHoverWindow_;
     bool showHandles_ = false;
+    bool showSizeBadge_ = false;
     bool firstPaintReported_ = false;
 };
 

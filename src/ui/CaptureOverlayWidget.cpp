@@ -9,6 +9,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QRegion>
 #include <QScreen>
 #include <QWindow>
 
@@ -21,10 +22,23 @@ namespace {
 
 constexpr int kHandleSizeLogical = 8;
 constexpr int kHandleHitRadiusLogical = 7;
+constexpr int kAnnotationHandleDiameterLogical = 8;
+constexpr int kAnnotationChromeDirtyPadLogical = 14;
 constexpr int kBadgePaddingX = 8;
 constexpr int kBadgePaddingY = 4;
 constexpr int kBadgeOffsetY = 6;
 constexpr int kDirtyMarginLogical = 18;
+
+core::PhysicalRect activeHighlightRect(const core::PhysicalRect& selection,
+                                       const std::optional<core::PhysicalRect>& hoverWindow) {
+    if (!selection.isEmpty()) {
+        return selection;
+    }
+    if (hoverWindow.has_value() && !hoverWindow->isEmpty()) {
+        return *hoverWindow;
+    }
+    return {};
+}
 
 QPixmap buildDimmedPixmap(const QPixmap& frozen) {
     QPixmap dimmed = frozen.copy();
@@ -52,6 +66,30 @@ Qt::CursorShape cursorForHandle(core::ResizeHandle handle) {
     case core::ResizeHandle::MoveBody:
         return Qt::SizeAllCursor;
     case core::ResizeHandle::None:
+        return Qt::CrossCursor;
+    }
+    return Qt::CrossCursor;
+}
+
+Qt::CursorShape cursorForAnnotationHandle(core::AnnotationHandle handle) {
+    switch (handle) {
+    case core::AnnotationHandle::BoxTopLeft:
+    case core::AnnotationHandle::BoxBottomRight:
+        return Qt::SizeFDiagCursor;
+    case core::AnnotationHandle::BoxTopRight:
+    case core::AnnotationHandle::BoxBottomLeft:
+        return Qt::SizeBDiagCursor;
+    case core::AnnotationHandle::BoxTop:
+    case core::AnnotationHandle::BoxBottom:
+        return Qt::SizeVerCursor;
+    case core::AnnotationHandle::BoxLeft:
+    case core::AnnotationHandle::BoxRight:
+        return Qt::SizeHorCursor;
+    case core::AnnotationHandle::Body:
+    case core::AnnotationHandle::ArrowStart:
+    case core::AnnotationHandle::ArrowEnd:
+        return Qt::SizeAllCursor;
+    case core::AnnotationHandle::None:
         return Qt::CrossCursor;
     }
     return Qt::CrossCursor;
@@ -105,32 +143,64 @@ int CaptureOverlayWidget::handleHitRadiusPhysical() const noexcept {
     return std::max(6, static_cast<int>(std::lround(kHandleHitRadiusLogical * dpr)));
 }
 
+int CaptureOverlayWidget::physicalFontSizeToLogical(int physicalFontPx) const noexcept {
+    const qreal scaleY = height() > 0
+        ? static_cast<qreal>(monitor_.physicalBounds.height) / static_cast<qreal>(height())
+        : monitor_.devicePixelRatio;
+    return std::max(10, static_cast<int>(std::lround(physicalFontPx / std::max(0.1, scaleY))));
+}
+
 void CaptureOverlayWidget::setSelectionVisual(core::PhysicalRect globalSelection,
-                                              bool showHandles) {
-    if (globalSelection_ == globalSelection && showHandles_ == showHandles) {
+                                              bool showHandles,
+                                              std::optional<core::PhysicalRect> globalHoverWindow,
+                                              bool showSizeBadge) {
+    if (globalSelection_ == globalSelection && showHandles_ == showHandles &&
+        globalHoverWindow_ == globalHoverWindow && showSizeBadge_ == showSizeBadge) {
         return;
     }
 
-    const QRect oldDirty = computeSelectionDirtyRect(globalSelection_);
+    const core::PhysicalRect oldActive = activeHighlightRect(globalSelection_, globalHoverWindow_);
+    const QRect oldDirty = computeSelectionDirtyRect(oldActive, showSizeBadge_);
+
     globalSelection_ = globalSelection;
+    globalHoverWindow_ = globalHoverWindow;
     showHandles_ = showHandles;
-    const QRect newDirty = computeSelectionDirtyRect(globalSelection_);
+    showSizeBadge_ = showSizeBadge;
+
+    const core::PhysicalRect newActive = activeHighlightRect(globalSelection_, globalHoverWindow_);
+    const QRect newDirty = computeSelectionDirtyRect(newActive, showSizeBadge_);
 
     // Release lazy caches immediately if selection no longer touches this monitor.
     if (globalSelection_.intersected(monitor_.physicalBounds).isEmpty()) {
         committedPixmap_ = QPixmap();
         committedRevision_ = 0;
+        committedHiddenIndex_.reset();
         mosaicCache_.clear();
     }
 
-    const QRect combined = oldDirty.united(newDirty).intersected(rect());
-    if (!combined.isEmpty()) {
-        update(combined);
+    // Minimal QRegion dirty-rect invalidation prevents full-4K repaints when switching
+    // between distant windows and ensures clamped edge badges never leave artifacts.
+    QRegion dirtyRegion;
+    if (const QRect clippedOld = oldDirty.intersected(rect()); !clippedOld.isEmpty()) {
+        dirtyRegion += clippedOld;
+    }
+    if (const QRect clippedNew = newDirty.intersected(rect()); !clippedNew.isEmpty()) {
+        dirtyRegion += clippedNew;
+    }
+    if (!dirtyRegion.isEmpty()) {
+        update(dirtyRegion);
     }
 }
 
 void CaptureOverlayWidget::setHoverHandle(core::ResizeHandle handle) {
     const Qt::CursorShape desired = cursorForHandle(handle);
+    if (cursor().shape() != desired) {
+        setCursor(desired);
+    }
+}
+
+void CaptureOverlayWidget::setAnnotationEditCursor(core::AnnotationHandle handle) {
+    const Qt::CursorShape desired = cursorForAnnotationHandle(handle);
     if (cursor().shape() != desired) {
         setCursor(desired);
     }
@@ -148,19 +218,25 @@ void CaptureOverlayWidget::setToolCursor(core::AnnotationTool tool, bool insideS
     }
 }
 
-void CaptureOverlayWidget::syncCommittedAnnotations(const core::AnnotationDocument& document) {
+void CaptureOverlayWidget::syncCommittedAnnotations(const core::AnnotationDocument& document,
+                                                    std::optional<std::size_t> hiddenIndex) {
     const core::PhysicalRect overlap = globalSelection_.intersected(monitor_.physicalBounds);
+    const bool hasVisibleItems =
+        !document.empty() &&
+        !(document.size() == 1 && hiddenIndex.has_value() && *hiddenIndex == 0);
 
     // Multi-monitor memory hygiene: do not allocate committedLayer_ on monitors outside selection.
-    if (document.empty() || overlap.isEmpty()) {
+    if (!hasVisibleItems || overlap.isEmpty()) {
         const bool hadLayer = !committedPixmap_.isNull();
         committedPixmap_ = QPixmap();
         committedRevision_ = document.revision();
+        committedHiddenIndex_ = hiddenIndex;
         if (document.empty()) {
             mosaicCache_.clear();
         }
         if (hadLayer) {
-            const QRect dirty = computeSelectionDirtyRect(globalSelection_).intersected(rect());
+            const QRect dirty =
+                computeSelectionDirtyRect(globalSelection_, showSizeBadge_).intersected(rect());
             if (!dirty.isEmpty()) {
                 update(dirty);
             }
@@ -168,7 +244,8 @@ void CaptureOverlayWidget::syncCommittedAnnotations(const core::AnnotationDocume
         return;
     }
 
-    if (committedRevision_ == document.revision() && !committedPixmap_.isNull()) {
+    if (committedRevision_ == document.revision() && committedHiddenIndex_ == hiddenIndex &&
+        !committedPixmap_.isNull()) {
         return;
     }
 
@@ -188,34 +265,75 @@ void CaptureOverlayWidget::syncCommittedAnnotations(const core::AnnotationDocume
                               overlap.width,
                               overlap.height);
         painter.setClipRect(localClip);
-        AnnotationRenderer::renderDocument(
-            painter, document, monitor_.physicalBounds.topLeft(), mosaicCache_, frozenImage_);
+        AnnotationRenderer::renderDocument(painter,
+                                           document,
+                                           monitor_.physicalBounds.topLeft(),
+                                           mosaicCache_,
+                                           frozenImage_,
+                                           hiddenIndex);
     }
 
     committedPixmap_ = QPixmap::fromImage(layer);
     committedPixmap_.setDevicePixelRatio(1.0);
     committedRevision_ = document.revision();
+    committedHiddenIndex_ = hiddenIndex;
 
-    const QRect dirty = computeSelectionDirtyRect(globalSelection_).intersected(rect());
+    const QRect dirty =
+        computeSelectionDirtyRect(globalSelection_, showSizeBadge_).intersected(rect());
     if (!dirty.isEmpty()) {
         update(dirty);
     }
 }
 
-void CaptureOverlayWidget::setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem) {
+void CaptureOverlayWidget::setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem,
+                                                bool showSelectionChrome) {
+    if (previewItem_ == previewItem && previewShowsChrome_ == showSelectionChrome) {
+        return;
+    }
+
     const QRect oldDirty = computeAnnotationDirtyRect(previewItem_);
     previewItem_ = std::move(previewItem);
+    previewShowsChrome_ = showSelectionChrome;
     const QRect newDirty = computeAnnotationDirtyRect(previewItem_);
 
-    const QRect combined = oldDirty.united(newDirty).intersected(rect());
-    if (!combined.isEmpty()) {
-        update(combined);
+    QRegion dirtyRegion;
+    if (const QRect r = oldDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (const QRect r = newDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (!dirtyRegion.isEmpty()) {
+        update(dirtyRegion);
+    }
+}
+
+void CaptureOverlayWidget::setSelectedAnnotationChrome(
+    std::optional<core::AnnotationItem> selectedItem) {
+    if (selectedChromeItem_ == selectedItem) {
+        return;
+    }
+
+    const QRect oldDirty = computeAnnotationDirtyRect(selectedChromeItem_);
+    selectedChromeItem_ = std::move(selectedItem);
+    const QRect newDirty = computeAnnotationDirtyRect(selectedChromeItem_);
+
+    QRegion dirtyRegion;
+    if (const QRect r = oldDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (const QRect r = newDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (!dirtyRegion.isEmpty()) {
+        update(dirtyRegion);
     }
 }
 
 void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
                                            const QColor& textColor,
-                                           int fontLogicalPixelSize) {
+                                           int fontLogicalPixelSize,
+                                           const QString& initialText) {
     cancelInlineText();
 
     const core::PhysicalRect overlap = globalSelection_.intersected(monitor_.physicalBounds);
@@ -239,7 +357,7 @@ void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
     const QRect maxBounds(selX1, selY1, std::max(48, selX2 - selX1), std::max(24, selY2 - selY1));
 
     inlineTextEditor_ = new InlineTextEditor(
-        QPoint(clickX, clickY), maxBounds, textColor, fontLogicalPixelSize, this);
+        QPoint(clickX, clickY), maxBounds, textColor, fontLogicalPixelSize, this, initialText);
     connect(inlineTextEditor_,
             &InlineTextEditor::commitRequested,
             this,
@@ -302,6 +420,7 @@ std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineTex
     };
     annotation.fontPixelSize = physicalFontPx;
     annotation.fontFamily = "Segoe UI";
+    annotation.measuredSize = AnnotationRenderer::measureTextPhysicalSize(annotation);
     return annotation;
 }
 
@@ -328,8 +447,13 @@ bool CaptureOverlayWidget::isInlineTextWidget(const QObject* obj) const noexcept
 void CaptureOverlayWidget::releaseBuffers() {
     cancelInlineText();
     previewItem_.reset();
+    previewShowsChrome_ = false;
+    selectedChromeItem_.reset();
+    globalHoverWindow_.reset();
+    showSizeBadge_ = false;
     committedPixmap_ = QPixmap();
     committedRevision_ = 0;
+    committedHiddenIndex_.reset();
     mosaicCache_.clear();
     frozenPixmap_ = QPixmap();
     dimmedPixmap_ = QPixmap();
@@ -357,8 +481,8 @@ QRect CaptureOverlayWidget::computeSizeBadgeRect(const QRectF& localLogicalSel,
     return QRect(x, y, badgeW, badgeH);
 }
 
-QRect CaptureOverlayWidget::computeSelectionDirtyRect(
-    core::PhysicalRect globalSelection) const {
+QRect CaptureOverlayWidget::computeSelectionDirtyRect(core::PhysicalRect globalSelection,
+                                                      bool includeBadge) const {
     if (globalSelection.isEmpty()) {
         return {};
     }
@@ -377,10 +501,13 @@ QRect CaptureOverlayWidget::computeSelectionDirtyRect(
     QRect dirty = localSel.toAlignedRect().adjusted(
         -kDirtyMarginLogical, -kDirtyMarginLogical, kDirtyMarginLogical, kDirtyMarginLogical);
 
-    const QString labelText =
-        QStringLiteral("%1 × %2").arg(globalSelection.width).arg(globalSelection.height);
-    const QRect badgeRect = computeSizeBadgeRect(localSel, labelText).adjusted(-4, -4, 4, 4);
-    return dirty.united(badgeRect);
+    if (includeBadge) {
+        const QString labelText =
+            QStringLiteral("%1 × %2").arg(globalSelection.width).arg(globalSelection.height);
+        const QRect badgeRect = computeSizeBadgeRect(localSel, labelText).adjusted(-4, -4, 4, 4);
+        dirty = dirty.united(badgeRect);
+    }
+    return dirty;
 }
 
 QRect CaptureOverlayWidget::computeAnnotationDirtyRect(
@@ -399,7 +526,12 @@ QRect CaptureOverlayWidget::computeAnnotationDirtyRect(
     const qreal y1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
     const qreal x2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
     const qreal y2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
-    return QRectF(QPointF(x1, y1), QPointF(x2, y2)).toAlignedRect().adjusted(-4, -4, 4, 4);
+    return QRectF(QPointF(x1, y1), QPointF(x2, y2))
+        .toAlignedRect()
+        .adjusted(-kAnnotationChromeDirtyPadLogical,
+                  -kAnnotationChromeDirtyPadLogical,
+                  kAnnotationChromeDirtyPadLogical,
+                  kAnnotationChromeDirtyPadLogical);
 }
 
 core::PhysicalPoint CaptureOverlayWidget::localEventToGlobalPhysical(
@@ -445,6 +577,79 @@ void CaptureOverlayWidget::drawPhysicalRegion(QPainter& painter,
     painter.drawPixmap(dstRect, source, srcRect);
 }
 
+void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
+                                                         const core::AnnotationItem& item) const {
+    const auto drawCircularHandle = [this, &painter](core::PhysicalPoint pt) {
+        const bool onThisMonitor =
+            pt.x >= monitor_.physicalBounds.left() && pt.x <= monitor_.physicalBounds.right() &&
+            pt.y >= monitor_.physicalBounds.top() && pt.y <= monitor_.physicalBounds.bottom();
+        if (!onThisMonitor) {
+            return;
+        }
+        const qreal hx = monitor_.globalPhysicalToLocalLogicalX(pt.x);
+        const qreal hy = monitor_.globalPhysicalToLocalLogicalY(pt.y);
+        const qreal r = static_cast<qreal>(kAnnotationHandleDiameterLogical) * 0.5;
+        painter.setPen(QPen(QColor(0x25, 0x63, 0xEB), 1.5));
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(QPointF(hx, hy), r, r);
+    };
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (const auto* box = std::get_if<core::BoxAnnotation>(&item)) {
+        if (!box->bounds.isEmpty()) {
+            const core::PhysicalRect overlap = box->bounds.intersected(monitor_.physicalBounds);
+            if (!overlap.isEmpty()) {
+                const qreal bx1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
+                const qreal by1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
+                const qreal bx2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
+                const qreal by2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
+                QPen outlinePen(QColor(0x25, 0x63, 0xEB), 1.0, Qt::DashLine);
+                outlinePen.setCosmetic(true);
+                painter.setPen(outlinePen);
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(QRectF(QPointF(bx1, by1), QPointF(bx2, by2)));
+            }
+
+            constexpr std::array<core::AnnotationHandle, 8> kHandles = {{
+                core::AnnotationHandle::BoxTopLeft,
+                core::AnnotationHandle::BoxTop,
+                core::AnnotationHandle::BoxTopRight,
+                core::AnnotationHandle::BoxLeft,
+                core::AnnotationHandle::BoxRight,
+                core::AnnotationHandle::BoxBottomLeft,
+                core::AnnotationHandle::BoxBottom,
+                core::AnnotationHandle::BoxBottomRight,
+            }};
+            for (const core::AnnotationHandle handle : kHandles) {
+                drawCircularHandle(core::boxHandleCenter(*box, handle));
+            }
+        }
+    } else if (const auto* arrow = std::get_if<core::ArrowAnnotation>(&item)) {
+        if (arrow->start != arrow->end) {
+            drawCircularHandle(arrow->start);
+            drawCircularHandle(arrow->end);
+        }
+    } else if (const auto* text = std::get_if<core::TextAnnotation>(&item)) {
+        const core::PhysicalRect eff = core::textEffectiveBounds(*text);
+        const core::PhysicalRect overlap = eff.intersected(monitor_.physicalBounds);
+        if (!overlap.isEmpty()) {
+            const qreal tx1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left()) - 2.0;
+            const qreal ty1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top()) - 2.0;
+            const qreal tx2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right()) + 2.0;
+            const qreal ty2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom()) + 2.0;
+            QPen framePen(QColor(0x25, 0x63, 0xEB), 1.0, Qt::DashLine);
+            framePen.setCosmetic(true);
+            painter.setPen(framePen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(QPointF(tx1, ty1), QPointF(tx2, ty2)), 2.0, 2.0);
+        }
+    }
+
+    painter.restore();
+}
+
 void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
@@ -452,9 +657,12 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
     const QRect dirty = event->rect().intersected(rect());
     drawPhysicalRegion(painter, dimmedPixmap_, dirty);
 
-    if (!globalSelection_.isEmpty() && !frozenPixmap_.isNull()) {
-        const core::PhysicalRect overlap =
-            globalSelection_.intersected(monitor_.physicalBounds);
+    const bool isHoverPreview =
+        globalSelection_.isEmpty() && globalHoverWindow_.has_value() && !globalHoverWindow_->isEmpty();
+    const core::PhysicalRect activeRect = isHoverPreview ? *globalHoverWindow_ : globalSelection_;
+
+    if (!activeRect.isEmpty() && !frozenPixmap_.isNull()) {
+        const core::PhysicalRect overlap = activeRect.intersected(monitor_.physicalBounds);
         if (!overlap.isEmpty()) {
             const qreal x1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
             const qreal y1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
@@ -463,43 +671,76 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
             const QRectF localSel(QPointF(x1, y1), QPointF(x2, y2));
             const QRect selDirty = dirty.intersected(localSel.toAlignedRect());
 
-            // Blit crisp un-dimmed frozen base + cached committed annotations + active preview
-            // strictly clipped inside the selected region.
+            // Blit crisp un-dimmed frozen base (+ committed/preview annotations for active selections)
+            // strictly clipped inside the highlighted region.
             painter.save();
             painter.setClipRect(localSel);
             drawPhysicalRegion(painter, frozenPixmap_, selDirty);
-            if (!committedPixmap_.isNull()) {
-                drawPhysicalRegion(painter, committedPixmap_, selDirty);
-            }
-            if (previewItem_.has_value() && width() > 0 && height() > 0 &&
-                monitor_.physicalBounds.width > 0 && monitor_.physicalBounds.height > 0) {
-                const qreal invScaleX =
-                    static_cast<qreal>(width()) / static_cast<qreal>(monitor_.physicalBounds.width);
-                const qreal invScaleY = static_cast<qreal>(height()) /
-                                        static_cast<qreal>(monitor_.physicalBounds.height);
-                const QImage* pixelated = nullptr;
-                if (const auto* mosaic = std::get_if<core::MosaicAnnotation>(&(*previewItem_))) {
-                    pixelated = mosaicCache_.getOrBuild(
-                        frozenImage_, mosaic->blockSizePx, monitor_.physicalBounds.topLeft());
+            if (!isHoverPreview) {
+                if (!committedPixmap_.isNull()) {
+                    drawPhysicalRegion(painter, committedPixmap_, selDirty);
                 }
-                painter.save();
-                painter.scale(invScaleX, invScaleY);
-                AnnotationRenderer::renderItem(
-                    painter, *previewItem_, monitor_.physicalBounds.topLeft(), pixelated);
-                painter.restore();
+                if (previewItem_.has_value() && width() > 0 && height() > 0 &&
+                    monitor_.physicalBounds.width > 0 && monitor_.physicalBounds.height > 0) {
+                    const qreal invScaleX = static_cast<qreal>(width()) /
+                                            static_cast<qreal>(monitor_.physicalBounds.width);
+                    const qreal invScaleY = static_cast<qreal>(height()) /
+                                            static_cast<qreal>(monitor_.physicalBounds.height);
+                    const QImage* pixelated = nullptr;
+                    if (const auto* mosaic =
+                            std::get_if<core::MosaicAnnotation>(&(*previewItem_))) {
+                        pixelated = mosaicCache_.getOrBuild(
+                            frozenImage_, mosaic->blockSizePx, monitor_.physicalBounds.topLeft());
+                    }
+                    painter.save();
+                    painter.scale(invScaleX, invScaleY);
+                    AnnotationRenderer::renderItem(
+                        painter, *previewItem_, monitor_.physicalBounds.topLeft(), pixelated);
+                    painter.restore();
+                }
             }
             painter.restore();
 
-            // Crisp selection border
             painter.setRenderHint(QPainter::Antialiasing, false);
-            QPen borderPen(QColor(0x38, 0xBD, 0xF8), 1.5);
-            borderPen.setCosmetic(true);
-            painter.setPen(borderPen);
             painter.setBrush(Qt::NoBrush);
-            painter.drawRect(localSel);
+            if (isHoverPreview) {
+                // Crisp 2px inset hover border: remains fully visible on maximized/desktop edges
+                // and omits internal seams on windows straddling multiple monitors.
+                const bool hasLeft = (overlap.left() == activeRect.left());
+                const bool hasRight = (overlap.right() == activeRect.right());
+                const bool hasTop = (overlap.top() == activeRect.top());
+                const bool hasBottom = (overlap.bottom() == activeRect.bottom());
 
-            // 8 resize handles (hidden while an annotation tool is active)
-            if (showHandles_) {
+                const qreal bl = hasLeft ? std::max(1.0, x1 + 1.0) : x1;
+                const qreal br = hasRight ? std::min(static_cast<qreal>(width()) - 1.0, x2 - 1.0) : x2;
+                const qreal bt = hasTop ? std::max(1.0, y1 + 1.0) : y1;
+                const qreal bb =
+                    hasBottom ? std::min(static_cast<qreal>(height()) - 1.0, y2 - 1.0) : y2;
+
+                QPen hoverPen(QColor(0x38, 0xBD, 0xF8), 2.0, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin);
+                painter.setPen(hoverPen);
+                if (hasTop) {
+                    painter.drawLine(QPointF(bl, bt), QPointF(br, bt));
+                }
+                if (hasBottom) {
+                    painter.drawLine(QPointF(bl, bb), QPointF(br, bb));
+                }
+                if (hasLeft) {
+                    painter.drawLine(QPointF(bl, bt), QPointF(bl, bb));
+                }
+                if (hasRight) {
+                    painter.drawLine(QPointF(br, bt), QPointF(br, bb));
+                }
+            } else {
+                // Crisp selection border
+                QPen borderPen(QColor(0x38, 0xBD, 0xF8), 1.5);
+                borderPen.setCosmetic(true);
+                painter.setPen(borderPen);
+                painter.drawRect(localSel);
+            }
+
+            // 8 resize handles (confirmed selection only, hidden during hover & annotation tools)
+            if (!isHoverPreview && showHandles_) {
                 const int gl = globalSelection_.left();
                 const int gr = globalSelection_.right();
                 const int gt = globalSelection_.top();
@@ -539,14 +780,11 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
                 }
             }
 
-            // Live physical pixel dimension badge on the monitor showing selection's top-left
-            const bool ownsTopLeft =
-                overlap.left() == globalSelection_.left() &&
-                overlap.top() == globalSelection_.top();
-            if (ownsTopLeft) {
+            // Live physical pixel dimension badge owned by the designated monitor.
+            if (showSizeBadge_) {
                 const QString labelText = QStringLiteral("%1 × %2")
-                                              .arg(globalSelection_.width)
-                                              .arg(globalSelection_.height);
+                                              .arg(activeRect.width)
+                                              .arg(activeRect.height);
                 const QRect badgeRect = computeSizeBadgeRect(localSel, labelText);
 
                 painter.setRenderHint(QPainter::Antialiasing, true);
@@ -560,6 +798,18 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
                 painter.setFont(badgeFont);
                 painter.setPen(Qt::white);
                 painter.drawText(badgeRect, Qt::AlignCenter, labelText);
+            }
+
+            // Overlay-only annotation selection chrome (circular handles / dashed text frame).
+            // Drawn outside localSel clip so handles on selection edges are never half-clipped,
+            // and never included in Copy/Save/Pin exports.
+            if (!isHoverPreview) {
+                const std::optional<core::AnnotationItem>& chromeItem =
+                    (previewItem_.has_value() && previewShowsChrome_) ? previewItem_
+                                                                      : selectedChromeItem_;
+                if (chromeItem.has_value()) {
+                    drawAnnotationSelectionChrome(painter, *chromeItem);
+                }
             }
         }
     }
@@ -590,6 +840,30 @@ void CaptureOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
 void CaptureOverlayWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     emit pointerDoubleClicked(localEventToGlobalPhysical(event->position()), event->button());
     event->accept();
+}
+
+Qt::CursorShape cursorForAnnotationHandle(core::AnnotationHandle handle) {
+    switch (handle) {
+    case core::AnnotationHandle::BoxTopLeft:
+    case core::AnnotationHandle::BoxBottomRight:
+        return Qt::SizeFDiagCursor;
+    case core::AnnotationHandle::BoxTopRight:
+    case core::AnnotationHandle::BoxBottomLeft:
+        return Qt::SizeBDiagCursor;
+    case core::AnnotationHandle::BoxTop:
+    case core::AnnotationHandle::BoxBottom:
+        return Qt::SizeVerCursor;
+    case core::AnnotationHandle::BoxLeft:
+    case core::AnnotationHandle::BoxRight:
+        return Qt::SizeHorCursor;
+    case core::AnnotationHandle::Body:
+    case core::AnnotationHandle::ArrowStart:
+    case core::AnnotationHandle::ArrowEnd:
+        return Qt::SizeAllCursor;
+    case core::AnnotationHandle::None:
+        return Qt::CrossCursor;
+    }
+    return Qt::CrossCursor;
 }
 
 } // namespace aidiediepaste::ui

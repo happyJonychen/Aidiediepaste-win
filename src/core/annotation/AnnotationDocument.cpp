@@ -17,6 +17,41 @@ std::optional<AnnotationItem> AnnotationDocument::popBack() {
     return removed;
 }
 
+const AnnotationItem* AnnotationDocument::at(std::size_t index) const noexcept {
+    if (index >= items_.size()) {
+        return nullptr;
+    }
+    return &items_[index];
+}
+
+bool AnnotationDocument::replaceAt(std::size_t index, AnnotationItem item) {
+    if (index >= items_.size()) {
+        return false;
+    }
+    items_[index] = std::move(item);
+    ++revision_;
+    return true;
+}
+
+bool AnnotationDocument::insertAt(std::size_t index, AnnotationItem item) {
+    if (index > items_.size()) {
+        return false;
+    }
+    items_.insert(items_.begin() + static_cast<std::ptrdiff_t>(index), std::move(item));
+    ++revision_;
+    return true;
+}
+
+std::optional<AnnotationItem> AnnotationDocument::removeAt(std::size_t index) {
+    if (index >= items_.size()) {
+        return std::nullopt;
+    }
+    AnnotationItem removed = std::move(items_[index]);
+    items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(index));
+    ++revision_;
+    return removed;
+}
+
 void AnnotationDocument::clear() noexcept {
     if (!items_.empty()) {
         items_.clear();

@@ -6,6 +6,7 @@
 #include "platform/windows/WinClipboardService.h"
 #include "platform/windows/WinHotkeyManager.h"
 #include "platform/windows/WinPinWindowHelper.h"
+#include "platform/windows/WinWindowDetector.h"
 #include "ui/CaptureController.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/PinManager.h"
@@ -54,11 +55,12 @@ int main(int argc, char* argv[]) {
     aidiediepaste::core::AppSettings settings(std::move(configLocation));
     aidiediepaste::platform::WinHotkeyManager hotkeyManager;
     aidiediepaste::platform::GdiScreenCapturer screenCapturer;
+    aidiediepaste::platform::WinWindowDetector windowDetector;
     aidiediepaste::platform::WinClipboardService clipboardService;
     aidiediepaste::platform::WinPinWindowHelper pinWindowHelper;
 
     aidiediepaste::ui::CaptureController captureController(
-        settings, screenCapturer, clipboardService);
+        settings, screenCapturer, windowDetector, clipboardService);
     aidiediepaste::ui::PinManager pinManager(settings, clipboardService, pinWindowHelper);
 
     aidiediepaste::ui::HotkeyCoordinator hotkeyCoordinator(

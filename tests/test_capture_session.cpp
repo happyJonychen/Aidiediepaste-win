@@ -207,6 +207,132 @@ bool testExtendedAppSettingsSchema() {
     return ok;
 }
 
+bool testWindowAutoDetectHoverAndDesktopFallback() {
+    CaptureSession session;
+    bool ok = true;
+    ok &= expect(session.beginCapture(), "beginCapture");
+    ok &= expect(session.onMonitorsCaptured(makeMixedDpiMonitors()), "onMonitorsCaptured");
+
+    const PhysicalRect topDialog{200, 150, 400, 300};        // Z-order 0 (topmost)
+    const PhysicalRect bgWindow{0, 0, 1920, 1080};           // Z-order 1 (behind dialog)
+    const PhysicalRect leftMonitorApp{-1600, 100, 800, 600}; // On negative-X secondary monitor
+    session.setWindowCandidates({topDialog, bgWindow, leftMonitorApp});
+
+    // Overlap: topmost window wins over background window
+    ok &= expect(session.updateHoverWindow({300, 250}),
+                 "Initial hover over overlapping dialog must return changed=true");
+    ok &= expect(session.hoveredWindowRect() == topDialog,
+                 "Topmost Z-order candidate must win overlap hit-test");
+    ok &= expect(!session.updateHoverWindow({320, 260}),
+                 "Moving inside same hovered window must return changed=false");
+
+    // Outside dialog but inside background window
+    ok &= expect(session.updateHoverWindow({50, 50}),
+                 "Moving to background window must return changed=true");
+    ok &= expect(session.hoveredWindowRect() == bgWindow,
+                 "Background window must be detected outside dialog");
+
+    // Bare desktop fallback on primary 4K monitor (outside bgWindow 1920x1080)
+    ok &= expect(session.updateHoverWindow({2500, 1500}),
+                 "Hovering bare primary desktop must return changed=true");
+    ok &= expect(session.hoveredWindowRect() == PhysicalRect{0, 0, 3840, 2160},
+                 "Bare desktop fallback must return primary monitor physicalBounds");
+
+    // Negative-coordinate secondary monitor window hit + bare desktop fallback
+    ok &= expect(session.updateHoverWindow({-1200, 300}),
+                 "Hovering secondary monitor window must return changed=true");
+    ok &= expect(session.hoveredWindowRect() == leftMonitorApp,
+                 "Secondary monitor candidate must be detected");
+
+    ok &= expect(session.updateHoverWindow({-1900, 900}),
+                 "Hovering bare secondary desktop must return changed=true");
+    ok &= expect(session.hoveredWindowRect() == PhysicalRect{-1920, 0, 1920, 1080},
+                 "Bare desktop fallback on negative monitor must return its physicalBounds");
+
+    return ok;
+}
+
+bool testWindowClickToLockVsDragOverrideAndCancel() {
+    CaptureSession session;
+    bool ok = true;
+    ok &= expect(session.beginCapture(), "beginCapture");
+    ok &= expect(session.onMonitorsCaptured(makeMixedDpiMonitors()), "onMonitorsCaptured");
+
+    const PhysicalRect maximizedPrimary{0, 0, 3840, 2160};
+    const PhysicalRect smallWindow{100, 100, 600, 400};
+    session.setWindowCandidates({smallWindow, maximizedPrimary});
+
+    // 1. Single-click with tiny sub-threshold jitter locks hovered window into Adjusting
+    ok &= expect(session.updateHoverWindow({250, 250}), "Hover smallWindow");
+    session.beginDrag({250, 250}, 10, 8);
+    ok &= expect(session.isDragging() && session.isPendingWindowClick(),
+                 "Press on hovered window enters PendingWindowClick");
+    session.updateDrag({254, 253}); // distance = 5 < threshold 8
+    ok &= expect(session.isPendingWindowClick(),
+                 "Sub-threshold jitter must remain in PendingWindowClick");
+    ok &= expect(session.hoveredWindowRect() == smallWindow,
+                 "Hovered preview stays intact while below threshold");
+    session.endDrag();
+
+    ok &= expect(session.state() == CaptureState::Adjusting,
+                 "Click release below threshold must lock window into Adjusting");
+    ok &= expect(session.selection() == smallWindow,
+                 "Locked selection must equal hovered window rect");
+    ok &= expect(!session.hoveredWindowRect().has_value(),
+                 "hoveredWindowRect must clear once locked");
+
+    // 2. 2-step right-click clearSelection preserves candidates and re-enables hover
+    session.clearSelection();
+    ok &= expect(session.state() == CaptureState::Selecting, "clearSelection returns to Selecting");
+    ok &= expect(session.windowCandidates().size() == 2,
+                 "clearSelection must preserve windowCandidates");
+    ok &= expect(session.updateHoverWindow({2000, 1200}),
+                 "Hover must resume immediately after clearSelection");
+    ok &= expect(session.hoveredWindowRect() == maximizedPrimary,
+                 "Hovered maximizedPrimary after clearSelection");
+
+    // 3. Drag past threshold inside maximized window overrides with freeform drag-create
+    session.beginDrag({1000, 600}, 10, 8);
+    ok &= expect(session.isPendingWindowClick(), "Press enters PendingWindowClick");
+    session.updateDrag({1010, 600}); // dx=10 >= 8 -> transitions to CreateNew
+    ok &= expect(session.isDragging() && !session.isPendingWindowClick(),
+                 "Crossing threshold must transition out of PendingWindowClick");
+    ok &= expect(!session.hoveredWindowRect().has_value(),
+                 "Crossing threshold must clear hoveredWindowRect");
+    session.updateDrag({1500, 950});
+    session.endDrag();
+
+    ok &= expect(session.state() == CaptureState::Adjusting,
+                 "Freeform drag release enters Adjusting");
+    ok &= expect(session.selection() == PhysicalRect{1000, 600, 500, 350},
+                 "Freeform drag must originate from original press point");
+
+    // 4. Right-click mid-drag cancelDrag safety (PendingWindowClick + stale endDrag no-op)
+    session.clearSelection();
+    ok &= expect(session.updateHoverWindow({250, 250}), "Hover smallWindow before cancelDrag");
+    session.beginDrag({250, 250}, 10, 8);
+    session.cancelDrag();
+    ok &= expect(!session.isDragging(), "cancelDrag must clear dragging state");
+    ok &= expect(session.state() == CaptureState::Selecting,
+                 "cancelDrag from PendingWindowClick must return to Selecting");
+    ok &= expect(!session.hasSelection(), "cancelDrag must not lock selection");
+    ok &= expect(session.windowCandidates().size() == 2,
+                 "cancelDrag must preserve windowCandidates");
+    // Simulate stale left-button release after right-click cancel
+    session.endDrag();
+    ok &= expect(session.state() == CaptureState::Selecting && !session.hasSelection(),
+                 "Stale endDrag after cancelDrag must be a safe no-op");
+
+    // 5. cancel() / finishSession() clears windowCandidates and hoveredWindowRect
+    ok &= expect(session.updateHoverWindow({250, 250}), "Hover before cancel()");
+    session.cancel();
+    ok &= expect(session.state() == CaptureState::Idle, "cancel() returns to Idle");
+    ok &= expect(session.windowCandidates().empty(), "cancel() must clear windowCandidates");
+    ok &= expect(!session.hoveredWindowRect().has_value(),
+                 "cancel() must clear hoveredWindowRect");
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -217,6 +343,8 @@ int main(int argc, char* argv[]) {
     allPassed &= testDragCreateMoveAndTwoStepClear();
     allPassed &= testAllEightResizeHandlesAndEdgeFlip();
     allPassed &= testExtendedAppSettingsSchema();
+    allPassed &= testWindowAutoDetectHoverAndDesktopFallback();
+    allPassed &= testWindowClickToLockVsDragOverrideAndCancel();
 
     if (!allPassed) {
         return EXIT_FAILURE;
