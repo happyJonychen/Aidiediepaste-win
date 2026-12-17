@@ -35,7 +35,9 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 3. Extract the ZIP to any folder (or USB drive) and run `Aidiediepaste.exe`.
 4. Aidiediepaste starts silently into the **Windows System Tray**. Right-click the tray icon for Capture, Pin from Clipboard, Show/Hide/Close All Pins, Settings, and About.
 
-> **Note on Windows Defender SmartScreen**: Open-source release builds are currently **unsigned** (no commercial EV code-signing certificate). On first launch, Windows SmartScreen may show *"Windows protected your PC"*. You can verify the download against `SHA256SUMS.txt` (or build from source below), then click **More info → Run anyway**.
+> **Note on Windows SmartScreen & Windows 11 Smart App Control**: Open-source release binaries are built transparently via GitHub Actions, but are currently **unsigned** (no code-signing certificate yet).
+> - **Windows Defender SmartScreen** (*"Windows protected your PC"*): Verify the download against `SHA256SUMS.txt` (or build from source below), then click **More info → Run anyway**.
+> - **Windows 11 Smart App Control** (*"Smart App Control blocked an app that may be unsafe"*): On Windows 11 systems with Smart App Control enabled, unsigned executables without established cloud reputation are blocked without a *"Run anyway"* option. Until signed releases are available, running unsigned builds requires disabling Smart App Control under **Windows Security → App & browser control → Smart App Control settings** (verify `SHA256SUMS.txt` or review the source code first).
 
 ---
 
