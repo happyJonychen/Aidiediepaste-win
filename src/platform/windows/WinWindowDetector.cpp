@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cwchar>
 
 #include <windows.h>
@@ -82,7 +83,7 @@ core::PhysicalRect clipToMonitors(core::PhysicalRect candidate,
 
 struct EnumWindowsContext {
     std::span<const core::MonitorDescriptor> monitors;
-    std::vector<core::PhysicalRect> candidates;
+    std::vector<core::WindowCandidate> candidates;
 };
 
 BOOL CALLBACK enumTopLevelWindowProc(HWND hwnd, LPARAM lParam) {
@@ -152,9 +153,17 @@ BOOL CALLBACK enumTopLevelWindowProc(HWND hwnd, LPARAM lParam) {
         return TRUE;
     }
 
-    if (std::find(ctx->candidates.begin(), ctx->candidates.end(), candidate) ==
-        ctx->candidates.end()) {
-        ctx->candidates.push_back(candidate);
+    const bool duplicateBounds =
+        std::any_of(ctx->candidates.begin(),
+                    ctx->candidates.end(),
+                    [&candidate](const core::WindowCandidate& existing) {
+                        return existing.bounds == candidate;
+                    });
+    if (!duplicateBounds) {
+        ctx->candidates.push_back(core::WindowCandidate{
+            .nativeHandle = reinterpret_cast<std::uintptr_t>(hwnd),
+            .bounds = candidate,
+        });
     }
 
     return TRUE;
@@ -162,7 +171,7 @@ BOOL CALLBACK enumTopLevelWindowProc(HWND hwnd, LPARAM lParam) {
 
 } // namespace
 
-std::vector<core::PhysicalRect> WinWindowDetector::snapshotVisibleWindows(
+std::vector<core::WindowCandidate> WinWindowDetector::snapshotVisibleWindows(
     std::span<const core::MonitorDescriptor> monitors) {
     if (monitors.empty()) {
         return {};

@@ -2,19 +2,23 @@
 
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
+#include "platform/ISubElementDetector.h"
 #include "platform/IWindowDetector.h"
 #include "ui/ActionTooltip.h"
 #include "ui/AnnotationRenderer.h"
 #include "ui/AnnotationStyleBar.h"
 #include "ui/CaptureActionBar.h"
 #include "ui/CaptureOverlayWidget.h"
+#include "ui/ClipboardFileHelper.h"
 #include "ui/ImageSaveHelper.h"
 #include "ui/MosaicCache.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QPainter>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -49,12 +53,14 @@ QScreen* findScreenForDescriptor(const core::MonitorDescriptor& desc) {
 CaptureController::CaptureController(core::AppSettings& settings,
                                      platform::IScreenCapturer& capturer,
                                      platform::IWindowDetector& windowDetector,
+                                     platform::ISubElementDetector& subElementDetector,
                                      platform::IClipboardService& clipboard,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
       capturer_(capturer),
       windowDetector_(windowDetector),
+      subElementDetector_(subElementDetector),
       clipboard_(clipboard) {
     loadAnnotationPreferences();
 }
@@ -69,6 +75,7 @@ void CaptureController::loadAnnotationPreferences() {
         annotationColor_ = savedColor;
     }
     strokeWidthLogical_ = settings_.annotationStrokeWidth();
+    arrowLinePreset_ = settings_.annotationArrowLinePreset();
     fontSizeLogical_ = settings_.annotationFontSize();
     mosaicBlockSizePx_ = settings_.annotationMosaicBlockSize();
     mosaicBrushWidthLogical_ = settings_.annotationMosaicBrushWidth();
@@ -102,6 +109,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         return;
     }
 
+    cancelPendingSubElementScan();
     loadAnnotationPreferences();
     annotationDoc_.clear();
     commandStack_.clear();
@@ -115,6 +123,9 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     isEditingAnnotation_ = false;
     editingAnnotationHandle_ = core::AnnotationHandle::None;
     editingOriginalItem_.reset();
+    historyNav_.resetToLive();
+    sessionDrafts_.clear();
+    liveCapturedImages_.clear();
 
     triggerSource_ = source;
     triggerTime_ = triggerTime;
@@ -137,6 +148,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     }
 
     capturedMonitors_ = std::move(result.monitors);
+    liveCapturedImages_.reserve(capturedMonitors_.size());
+    for (const auto& mon : capturedMonitors_) {
+        liveCapturedImages_.push_back(mon.image);
+    }
 
     std::vector<core::MonitorDescriptor> descriptors;
     descriptors.reserve(capturedMonitors_.size());
@@ -146,7 +161,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
 
     // Single top-level window snapshot at capture entry BEFORE overlays are created/shown.
     const auto snapStart = Clock::now();
-    std::vector<core::PhysicalRect> windowCandidates =
+    std::vector<core::WindowCandidate> windowCandidates =
         windowDetector_.snapshotVisibleWindows(descriptors);
     const auto snapDone = Clock::now();
     lastWindowSnapshotDurationMs_ =
@@ -228,6 +243,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(actionBar_, &CaptureActionBar::redoRequested, this, &CaptureController::performRedo);
     connect(actionBar_, &CaptureActionBar::pinRequested, this, &CaptureController::commitPin);
     connect(actionBar_, &CaptureActionBar::copyRequested, this, &CaptureController::commitCopy);
+    connect(actionBar_,
+            &CaptureActionBar::copyAsFileRequested,
+            this,
+            &CaptureController::commitCopyAsFile);
     connect(actionBar_, &CaptureActionBar::saveRequested, this, &CaptureController::commitSave);
     connect(actionBar_, &CaptureActionBar::cancelRequested, this, &CaptureController::endSession);
     actionBar_->hide();
@@ -235,6 +254,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     styleBar_ = new AnnotationStyleBar(tooltip_.data());
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
+    styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
     styleBar_->setSelectedFontSize(fontSizeLogical_);
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
@@ -267,6 +287,20 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
             applyStyleToSelectedAnnotation(std::nullopt, widthPx, std::nullopt);
         }
     });
+    connect(styleBar_,
+            &AnnotationStyleBar::arrowLinePresetSelected,
+            this,
+            [this](core::ArrowLinePreset preset) {
+                arrowLinePreset_ = preset;
+                settings_.setAnnotationArrowLinePreset(preset);
+                if (hasActiveInlineText()) {
+                    return;
+                }
+                if (selectedAnnotationIndex_.has_value()) {
+                    applyStyleToSelectedAnnotation(
+                        std::nullopt, std::nullopt, std::nullopt, preset);
+                }
+            });
     connect(styleBar_, &AnnotationStyleBar::fontSizeSelected, this, [this](int sizePx) {
         fontSizeLogical_ = sizePx;
         settings_.setAnnotationFontSize(sizePx);
@@ -320,6 +354,8 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
 }
 
 void CaptureController::endSession() {
+    cancelPendingSubElementScan();
+
     if (appFilterInstalled_ && qApp != nullptr) {
         qApp->removeEventFilter(this);
         appFilterInstalled_ = false;
@@ -343,6 +379,7 @@ void CaptureController::endSession() {
     }
 
     if (styleBar_) {
+        styleBar_->closePresetPopup();
         styleBar_->hide();
         styleBar_->deleteLater();
         styleBar_.clear();
@@ -365,6 +402,10 @@ void CaptureController::endSession() {
     overlays_.shrink_to_fit();
 
     // Immediately release full-screen capture buffers, mosaic caches, and annotation history.
+    historyNav_.resetToLive();
+    sessionDrafts_.clear();
+    liveCapturedImages_.clear();
+    liveCapturedImages_.shrink_to_fit();
     capturedMonitors_.clear();
     capturedMonitors_.shrink_to_fit();
     annotationDoc_.clear();
@@ -375,6 +416,14 @@ void CaptureController::endSession() {
 
 void CaptureController::waitForPendingSaves() {
     QThreadPool::globalInstance()->waitForDone();
+}
+
+void CaptureController::scheduleOrphanHistoryCleanup() {
+    historyStorage_.scheduleOrphanCleanup();
+}
+
+void CaptureController::cleanupHistoryStorage() {
+    historyStorage_.cleanupRunDirectory();
 }
 
 bool CaptureController::hasActiveInlineText() const noexcept {
@@ -395,8 +444,49 @@ bool CaptureController::isEventFromInlineText(const QObject* watched) const noex
     return false;
 }
 
+bool CaptureController::isEventFromOverlay(const QObject* watched) const noexcept {
+    if (watched == nullptr) {
+        return false;
+    }
+    for (const auto& overlay : overlays_) {
+        if (!overlay) {
+            continue;
+        }
+        for (const QObject* cur = watched; cur != nullptr; cur = cur->parent()) {
+            if (cur == overlay.data()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
-    if (!session_.isActive() || event == nullptr || event->type() != QEvent::KeyPress) {
+    if (!session_.isActive() || event == nullptr) {
+        return false;
+    }
+
+    if (event->type() == QEvent::ApplicationDeactivate) {
+        if (styleBar_ && styleBar_->isPresetPopupOpen()) {
+            styleBar_->closePresetPopup();
+        }
+        return false;
+    }
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        if (styleBar_ && styleBar_->isPresetPopupOpen() &&
+            !styleBar_->isPresetPopupWidget(watched)) {
+            styleBar_->closePresetPopup();
+            // Absorb canvas clicks so dismissing the dropdown never starts a stray stroke or deselects;
+            // allow clicks on other toolbar/style buttons to execute normally.
+            if (isEventFromOverlay(watched)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (event->type() != QEvent::KeyPress) {
         return false;
     }
 
@@ -413,9 +503,14 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
 
     const auto* keyEvent = static_cast<const QKeyEvent*>(event);
     const Qt::KeyboardModifiers mods = keyEvent->modifiers();
+    const Qt::KeyboardModifiers cleanMods = mods & ~Qt::KeypadModifier;
     const int key = keyEvent->key();
 
     if (key == Qt::Key_Escape) {
+        if (styleBar_ && styleBar_->isPresetPopupOpen()) {
+            styleBar_->closePresetPopup();
+            return true;
+        }
         if (hasActiveInlineText()) {
             cancelActiveInlineText();
             return true;
@@ -436,6 +531,39 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
 
+    // Tier 2 sub-element ancestor cycling (Tab) in Live Selecting mode.
+    // Safeguard 4: always consume unmodified Tab in Live Selecting even on single-rect stacks
+    // so Qt focus traversal never shifts focus away from CaptureOverlayWidget.
+    if (key == Qt::Key_Tab &&
+        cleanMods == Qt::NoModifier &&
+        session_.state() == core::CaptureState::Selecting &&
+        !session_.isDragging() &&
+        !historyNav_.isViewingHistory() &&
+        !hasActiveInlineText()) {
+        if (session_.cycleHoverHierarchy()) {
+            syncSelectionAndHoverToOverlays();
+        }
+        return true;
+    }
+
+    // Capture History navigation (',' older / '.' newer) when InlineTextEditor is closed and idle.
+    if ((key == Qt::Key_Comma || key == Qt::Key_Period) &&
+        cleanMods == Qt::NoModifier &&
+        !hasActiveInlineText() &&
+        !session_.isDragging() &&
+        !isDrawingAnnotation_ &&
+        !isEditingAnnotation_) {
+        if (styleBar_ && styleBar_->isPresetPopupOpen()) {
+            styleBar_->closePresetPopup();
+        }
+        if (key == Qt::Key_Comma) {
+            navigateHistoryOlder();
+        } else {
+            navigateHistoryNewer();
+        }
+        return true;
+    }
+
     if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection()) {
         // Safeguard 4: Delete/Backspace removes selected annotation only when InlineTextEditor is closed.
         if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && !hasActiveInlineText() &&
@@ -444,8 +572,8 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
 
-        const bool ctrl = (mods & Qt::ControlModifier) != 0;
-        const bool shift = (mods & Qt::ShiftModifier) != 0;
+        const bool ctrl = (cleanMods & Qt::ControlModifier) != 0;
+        const bool shift = (cleanMods & Qt::ShiftModifier) != 0;
 
         if (ctrl && key == Qt::Key_Z) {
             if (shift) {
@@ -463,7 +591,11 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             commitCopy();
             return true;
         }
-        if (ctrl && key == Qt::Key_C) {
+        if (key == Qt::Key_C && cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)) {
+            commitCopyAsFile();
+            return true;
+        }
+        if (key == Qt::Key_C && cleanMods == Qt::ControlModifier) {
             commitCopy();
             return true;
         }
@@ -739,9 +871,11 @@ void CaptureController::deleteSelectedAnnotation() {
     refreshHoverCursors(capturer_.currentCursorPhysicalPos());
 }
 
-void CaptureController::applyStyleToSelectedAnnotation(const std::optional<QColor>& newColor,
-                                                       std::optional<int> newStrokeLogical,
-                                                       std::optional<int> newFontLogical) {
+void CaptureController::applyStyleToSelectedAnnotation(
+    const std::optional<QColor>& newColor,
+    std::optional<int> newStrokeLogical,
+    std::optional<int> newFontLogical,
+    std::optional<core::ArrowLinePreset> newArrowPreset) {
     if (!selectedAnnotationIndex_.has_value()) {
         return;
     }
@@ -780,6 +914,10 @@ void CaptureController::applyStyleToSelectedAnnotation(const std::optional<QColo
             const double dpr = activeDprAt(arrow->start);
             arrow->strokeWidthPx =
                 std::max(1, static_cast<int>(std::lround(*newStrokeLogical * dpr)));
+        }
+        if (newArrowPreset.has_value()) {
+            arrow->headStyle = core::headStyleForPreset(*newArrowPreset);
+            arrow->strokeStyle = core::strokeStyleForPreset(*newArrowPreset);
         }
     } else if (auto* text = std::get_if<core::TextAnnotation>(&afterItem)) {
         if (newColor.has_value()) {
@@ -861,6 +999,329 @@ void CaptureController::updateUndoRedoUi() {
     if (actionBar_) {
         actionBar_->setUndoRedoState(commandStack_.canUndo(), commandStack_.canRedo());
     }
+}
+
+void CaptureController::updateHistoryBadgeToOverlays() {
+    if (!historyNav_.isViewingHistory()) {
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setHistoryBadgeText(QString());
+            }
+        }
+        return;
+    }
+
+    const core::HistoryCursorStatus st = historyNav_.status(historyStore_, session_.monitors());
+    const QString badgeText =
+        (st.oneBasedIndex > 0 && st.totalAvailable > 0)
+            ? QStringLiteral("History %1 / %2  (, / .)")
+                  .arg(st.oneBasedIndex)
+                  .arg(st.totalAvailable)
+            : QStringLiteral("History  (, / .)");
+
+    CaptureOverlayWidget* owner = badgeOwnerForRect(session_.selection());
+    if (owner == nullptr) {
+        for (const auto& overlay : overlays_) {
+            if (overlay && overlay->monitor().isPrimary) {
+                owner = overlay.data();
+                break;
+            }
+        }
+    }
+    if (owner == nullptr && !overlays_.empty()) {
+        owner = overlays_.front().data();
+    }
+
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->setHistoryBadgeText(overlay.data() == owner ? badgeText : QString());
+        }
+    }
+}
+
+void CaptureController::navigateHistoryOlder() {
+    const auto& liveMonitors = session_.monitors();
+    for (;;) {
+        const auto target = historyNav_.peekOlder(historyStore_, liveMonitors);
+        if (!target.has_value()) {
+            return;
+        }
+        if (switchToHistorySlot(*target)) {
+            return;
+        }
+    }
+}
+
+void CaptureController::navigateHistoryNewer() {
+    const auto& liveMonitors = session_.monitors();
+    for (;;) {
+        const auto target = historyNav_.peekNewer(historyStore_, liveMonitors);
+        if (!target.has_value()) {
+            return;
+        }
+        if (switchToHistorySlot(*target)) {
+            return;
+        }
+    }
+}
+
+bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
+    if (!session_.isActive() || targetEntryId == historyNav_.activeEntryId()) {
+        return true;
+    }
+
+    std::vector<QImage> targetImages;
+    const core::CaptureHistoryEntry* targetEntry = nullptr;
+
+    if (targetEntryId == 0) {
+        if (liveCapturedImages_.size() != capturedMonitors_.size()) {
+            return false;
+        }
+        targetImages = liveCapturedImages_;
+    } else {
+        targetEntry = historyStore_.findById(targetEntryId);
+        if (targetEntry == nullptr) {
+            return false;
+        }
+        auto loaded = historyStorage_.loadEntryImages(*targetEntry);
+        if (!loaded.has_value() || loaded->size() != capturedMonitors_.size()) {
+            if (auto removedDir = historyStore_.removeEntry(targetEntryId)) {
+                historyStorage_.deleteDirectoriesAsync({*removedDir});
+            }
+            return false;
+        }
+        targetImages = std::move(*loaded);
+    }
+
+    // Stash current slot's unsaved selection & annotations for this session.
+    sessionDrafts_[historyNav_.activeEntryId()] = SessionSlotDraft{
+        .selection = session_.selection(),
+        .annotations = annotationDoc_.items(),
+    };
+
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    if (styleBar_) {
+        styleBar_->closePresetPopup();
+    }
+
+    isDrawingAnnotation_ = false;
+    activePreviewItem_.reset();
+    selectedAnnotationIndex_.reset();
+    hiddenAnnotationIndex_.reset();
+    reEditingTextIndex_.reset();
+    reEditingTextOriginal_.reset();
+    isEditingAnnotation_ = false;
+    editingAnnotationHandle_ = core::AnnotationHandle::None;
+    editingOriginalItem_.reset();
+    activeTool_ = core::AnnotationTool::None;
+    if (actionBar_) {
+        actionBar_->setActiveTool(core::AnnotationTool::None);
+    }
+
+    historyNav_.setActiveEntryId(targetEntryId);
+
+    for (std::size_t i = 0; i < capturedMonitors_.size(); ++i) {
+        capturedMonitors_[i].image = targetImages[i];
+        if (i < overlays_.size() && overlays_[i]) {
+            overlays_[i]->setCapturedImage(targetImages[i]);
+        }
+    }
+
+    core::PhysicalRect targetSelection{};
+    std::vector<core::AnnotationItem> targetAnnotations;
+    if (const auto it = sessionDrafts_.find(targetEntryId); it != sessionDrafts_.end()) {
+        targetSelection = it->second.selection;
+        targetAnnotations = it->second.annotations;
+    } else if (targetEntry != nullptr) {
+        targetSelection = targetEntry->selection;
+        targetAnnotations = targetEntry->annotations;
+    }
+
+    const bool isLive = (targetEntryId == 0);
+    if (!isLive) {
+        cancelPendingSubElementScan();
+    }
+    session_.setWindowHoverEnabled(isLive);
+    session_.restoreSelection(targetSelection);
+    annotationDoc_.replaceAll(std::move(targetAnnotations));
+    commandStack_.clear();
+
+    const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
+    if (isLive && session_.state() == core::CaptureState::Selecting) {
+        // Safeguard 1: immediately restore Live window auto-detection & clean chrome on frame 1.
+        if (actionBar_) {
+            actionBar_->hide();
+        }
+        if (styleBar_) {
+            styleBar_->hide();
+        }
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setHoverHandle(core::ResizeHandle::None);
+            }
+        }
+        session_.updateHoverWindow(cursorPos);
+        requestSubElementsForHoveredWindowIfNeeded();
+    }
+
+    syncOverlays();
+    updateUndoRedoUi();
+    updateHistoryBadgeToOverlays();
+    updateActionBarPosition();
+
+    if (session_.state() == core::CaptureState::Adjusting) {
+        refreshHoverCursors(cursorPos);
+    } else {
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setHoverHandle(core::ResizeHandle::None);
+            }
+        }
+    }
+    return true;
+}
+
+void CaptureController::recordOrUpdateHistoryBeforeEndSession() {
+    const core::PhysicalRect sel = session_.selection();
+    if (sel.isEmpty()) {
+        return;
+    }
+
+    std::vector<core::AnnotationItem> annotations = annotationDoc_.items();
+    if (historyNav_.isViewingHistory()) {
+        // Re-commit from history: update selection & editable annotations in place (0 PNG re-encode).
+        (void)historyStore_.updateEntryState(
+            historyNav_.activeEntryId(), sel, std::move(annotations));
+        return;
+    }
+
+    if (capturedMonitors_.empty()) {
+        return;
+    }
+
+    std::vector<core::MonitorDescriptor> descriptors;
+    std::vector<QImage> monitorImages;
+    descriptors.reserve(capturedMonitors_.size());
+    monitorImages.reserve(capturedMonitors_.size());
+    for (const auto& mon : capturedMonitors_) {
+        descriptors.push_back(mon.descriptor);
+        monitorImages.push_back(mon.image);
+    }
+
+    const std::uint64_t entryId = historyStore_.allocateNextId();
+    HistoryEntryPaths paths = historyStorage_.buildEntryPaths(entryId, descriptors.size());
+    std::string fallbackDir = paths.entryDirPath;
+
+    core::AddHistoryResult added = historyStore_.addPendingEntry(
+        entryId,
+        std::move(descriptors),
+        sel,
+        std::move(annotations),
+        paths.entryDirPath,
+        paths.monitorImagePaths);
+    if (!added.evictedDirPaths.empty()) {
+        historyStorage_.deleteDirectoriesAsync(std::move(added.evictedDirPaths));
+    }
+
+    historyStorage_.saveEntryImagesAsync(
+        entryId,
+        std::move(paths.entryDirPath),
+        std::move(paths.monitorImagePaths),
+        std::move(monitorImages),
+        this,
+        [this, fallbackDir = std::move(fallbackDir)](std::uint64_t completedId, bool ok) {
+            if (ok) {
+                if (!historyStore_.markEntryReady(completedId)) {
+                    // Entry was evicted before background PNG write completed; remove orphan dir.
+                    historyStorage_.deleteDirectoriesAsync({fallbackDir});
+                    return;
+                }
+                if (session_.isActive() && historyNav_.isViewingHistory()) {
+                    updateHistoryBadgeToOverlays();
+                }
+            } else {
+                if (auto failedDir = historyStore_.removeEntry(completedId)) {
+                    historyStorage_.deleteDirectoriesAsync({*failedDir});
+                } else {
+                    historyStorage_.deleteDirectoriesAsync({fallbackDir});
+                }
+            }
+        });
+}
+
+void CaptureController::cancelPendingSubElementScan() {
+    ++subElementSessionGen_;
+    inFlightSubElementWindow_ = 0;
+    subElementDetector_.cancelPending(subElementSessionGen_);
+}
+
+void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
+    if (!session_.isActive() ||
+        session_.state() != core::CaptureState::Selecting ||
+        session_.isDragging() ||
+        historyNav_.isViewingHistory()) {
+        return;
+    }
+
+    const std::optional<core::WindowCandidate> hoveredWin = session_.hoveredTopLevelWindow();
+    if (!hoveredWin.has_value() || hoveredWin->nativeHandle == 0 ||
+        hoveredWin->bounds.isEmpty()) {
+        return;
+    }
+
+    const std::uintptr_t hwnd = hoveredWin->nativeHandle;
+    if (session_.hasSubElementsForWindow(hwnd) || inFlightSubElementWindow_ == hwnd) {
+        return;
+    }
+
+    inFlightSubElementWindow_ = hwnd;
+    const std::uint64_t gen = subElementSessionGen_;
+    const QPointer<CaptureController> self(this);
+
+    subElementDetector_.requestSubElements(
+        platform::SubElementRequest{
+            .sessionGeneration = gen,
+            .windowHandle = hwnd,
+            .windowBounds = hoveredWin->bounds,
+        },
+        [self](std::uint64_t completedGen,
+               std::uintptr_t completedHwnd,
+               std::vector<core::PhysicalRect> subRects) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, completedGen, completedHwnd, rects = std::move(subRects)]() mutable {
+                    if (!self) {
+                        return;
+                    }
+                    if (completedGen != self->subElementSessionGen_) {
+                        return;
+                    }
+
+                    // Safeguard 2: retain completed scans across fast window switches whenever
+                    // generation still matches; only clear in-flight marker if it still names hwnd.
+                    if (self->inFlightSubElementWindow_ == completedHwnd) {
+                        self->inFlightSubElementWindow_ = 0;
+                    }
+                    self->session_.setSubElementsForWindow(completedHwnd, std::move(rects));
+
+                    if (self->session_.isActive() &&
+                        self->session_.state() == core::CaptureState::Selecting &&
+                        !self->session_.isDragging() &&
+                        !self->historyNav_.isViewingHistory()) {
+                        const core::PhysicalPoint cursorPos =
+                            self->capturer_.currentCursorPhysicalPos();
+                        if (self->session_.updateHoverWindow(cursorPos)) {
+                            self->syncSelectionAndHoverToOverlays();
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
+        });
 }
 
 CaptureOverlayWidget* CaptureController::badgeOwnerForRect(
@@ -1006,6 +1467,8 @@ void CaptureController::syncStyleBarToState() {
                 styleBar_->setSelectedColor(
                     QColor(arrow->color.r, arrow->color.g, arrow->color.b, arrow->color.a));
                 styleBar_->setSelectedStrokeWidth(logicalStroke);
+                styleBar_->setSelectedArrowLinePreset(
+                    core::arrowLinePresetFromStyles(arrow->headStyle, arrow->strokeStyle));
                 return;
             }
             if (const auto* text = std::get_if<core::TextAnnotation>(item)) {
@@ -1024,6 +1487,7 @@ void CaptureController::syncStyleBarToState() {
 
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
+    styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
     styleBar_->setSelectedFontSize(fontSizeLogical_);
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
@@ -1246,6 +1710,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             if (session_.state() == core::CaptureState::Selecting) {
                 session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
                 syncSelectionAndHoverToOverlays();
+                requestSubElementsForHoveredWindowIfNeeded();
             } else {
                 syncOverlays();
                 updateActionBarPosition();
@@ -1275,6 +1740,8 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             }
             session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
             syncOverlays();
+            updateHistoryBadgeToOverlays();
+            requestSubElementsForHoveredWindowIfNeeded();
             for (auto& overlay : overlays_) {
                 if (overlay) {
                     overlay->setHoverHandle(core::ResizeHandle::None);
@@ -1375,6 +1842,8 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
                 .end = clamped,
                 .color = activeRgbaColor(),
                 .strokeWidthPx = strokePx,
+                .headStyle = core::headStyleForPreset(arrowLinePreset_),
+                .strokeStyle = core::strokeStyleForPreset(arrowLinePreset_),
             };
             break;
         case core::AnnotationTool::Mosaic:
@@ -1406,6 +1875,9 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
     }
 
     // Standard selection / move / resize drag (or Snipaste-style click-vs-drag on hovered window)
+    if (session_.state() == core::CaptureState::Selecting) {
+        cancelPendingSubElementScan();
+    }
     const double dpr = activeDprAt(globalPos);
     const int clickDragThresholdPx = std::max(4, static_cast<int>(std::lround(5.0 * dpr)));
     session_.beginDrag(globalPos, handleRadiusPx, clickDragThresholdPx);
@@ -1493,6 +1965,9 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
     if (session_.isDragging()) {
         session_.updateDrag(globalPos);
         syncSelectionAndHoverToOverlays();
+        if (historyNav_.isViewingHistory()) {
+            updateHistoryBadgeToOverlays();
+        }
         if (!annotationDoc_.empty()) {
             syncCommittedAnnotationsToOverlays();
         }
@@ -1503,6 +1978,7 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
         if (session_.updateHoverWindow(globalPos)) {
             syncSelectionAndHoverToOverlays();
         }
+        requestSubElementsForHoveredWindowIfNeeded();
         return;
     }
 
@@ -1571,8 +2047,14 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
     session_.endDrag();
     if (session_.state() == core::CaptureState::Selecting) {
         session_.updateHoverWindow(globalPos);
+        requestSubElementsForHoveredWindowIfNeeded();
+    } else {
+        cancelPendingSubElementScan();
     }
     syncOverlays();
+    if (historyNav_.isViewingHistory()) {
+        updateHistoryBadgeToOverlays();
+    }
     updateActionBarPosition();
     refreshHoverCursors(globalPos);
 }
@@ -1627,6 +2109,9 @@ void CaptureController::onFirstOverlayPainted() {
     const double firstPaintMs =
         std::chrono::duration<double, std::milli>(now - triggerTime_).count();
     recordPerfSample(lastCaptureDurationMs_, lastWindowSnapshotDurationMs_, firstPaintMs);
+
+    // Defer initial Tier 2 UIA scan until after frame 1 finishes painting (0.00 ms firstPaintMs impact).
+    requestSubElementsForHoveredWindowIfNeeded();
 }
 
 void CaptureController::recordPerfSample(double captureMs,
@@ -1668,6 +2153,9 @@ void CaptureController::commitCopy() {
     }
 
     const QImage cropped = composeCroppedSelection();
+    if (!cropped.isNull()) {
+        recordOrUpdateHistoryBeforeEndSession();
+    }
     // Immediately destroy overlays and release full-screen capture & annotation buffers.
     endSession();
 
@@ -1678,6 +2166,8 @@ void CaptureController::commitCopy() {
         return;
     }
 
+    // Advance shared global clipboard token so any slower in-flight Copy as File job is invalidated.
+    (void)ClipboardFileHelper::advanceClipboardGeneration();
     const auto clipResult = clipboard_.copyImage(cropped);
     if (!clipResult.ok) {
         emit statusNotification(
@@ -1685,6 +2175,57 @@ void CaptureController::commitCopy() {
             QString::fromStdString(clipResult.errorMessage),
             true);
     }
+}
+
+void CaptureController::commitCopyAsFile() {
+    commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
+    if (isDrawingAnnotation_) {
+        cancelActiveStroke();
+    }
+    if (!session_.beginCommit()) {
+        return;
+    }
+
+    QImage cropped = composeCroppedSelection();
+    if (!cropped.isNull()) {
+        recordOrUpdateHistoryBeforeEndSession();
+    }
+    // Immediately destroy overlays and release full-screen capture & annotation buffers.
+    endSession();
+
+    if (cropped.isNull()) {
+        emit statusNotification(QStringLiteral("Aidiediepaste"),
+                                QStringLiteral("Failed to crop selected region."),
+                                true);
+        return;
+    }
+
+    const std::uint64_t generation = ClipboardFileHelper::advanceClipboardGeneration();
+    ClipboardFileHelper::stagePngForClipboardAsync(
+        std::move(cropped),
+        this,
+        [this, generation](bool ok, const QString& pathOrError) {
+            if (generation != ClipboardFileHelper::currentClipboardGeneration()) {
+                return;
+            }
+            if (!ok) {
+                emit statusNotification(
+                    QStringLiteral("Aidiediepaste — Copy as File Failed"),
+                    pathOrError,
+                    true);
+                return;
+            }
+            const auto clipResult = clipboard_.copyFilePath(pathOrError.toStdString());
+            if (!clipResult.ok) {
+                emit statusNotification(
+                    QStringLiteral("Aidiediepaste — Clipboard Error"),
+                    QString::fromStdString(clipResult.errorMessage),
+                    true);
+            }
+        });
 }
 
 void CaptureController::commitSave() {
@@ -1700,6 +2241,9 @@ void CaptureController::commitSave() {
     }
 
     QImage cropped = composeCroppedSelection();
+    if (!cropped.isNull()) {
+        recordOrUpdateHistoryBeforeEndSession();
+    }
     // Immediately destroy overlays and release full-screen buffers before opening native dialog.
     endSession();
 
@@ -1754,6 +2298,9 @@ void CaptureController::commitPin() {
     }
 
     QImage cropped = composeCroppedSelection();
+    if (!cropped.isNull()) {
+        recordOrUpdateHistoryBeforeEndSession();
+    }
     // Immediately destroy overlays and release full-screen capture & annotation buffers.
     endSession();
 

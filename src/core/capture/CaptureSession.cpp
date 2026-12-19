@@ -6,6 +6,37 @@
 #include <cstdlib>
 
 namespace aidiediepaste::core {
+namespace {
+
+void sortAndDeduplicateRectsByArea(std::vector<PhysicalRect>& rects) {
+    std::sort(rects.begin(), rects.end(), [](const PhysicalRect& a, const PhysicalRect& b) {
+        const std::int64_t areaA = static_cast<std::int64_t>(a.area());
+        const std::int64_t areaB = static_cast<std::int64_t>(b.area());
+        if (areaA != areaB) {
+            return areaA < areaB;
+        }
+        if (a.x != b.x) {
+            return a.x < b.x;
+        }
+        if (a.y != b.y) {
+            return a.y < b.y;
+        }
+        if (a.width != b.width) {
+            return a.width < b.width;
+        }
+        return a.height < b.height;
+    });
+    rects.erase(std::unique(rects.begin(), rects.end()), rects.end());
+}
+
+} // namespace
+
+void CaptureSession::clearHoverState() noexcept {
+    hoveredWindowRect_.reset();
+    hoveredTopLevelWindow_.reset();
+    hoverHierarchyStack_.clear();
+    hoverHierarchyIndex_ = 0;
+}
 
 bool CaptureSession::beginCapture() noexcept {
     if (state_ != CaptureState::Idle) {
@@ -13,9 +44,11 @@ bool CaptureSession::beginCapture() noexcept {
     }
     monitors_.clear();
     windowCandidates_.clear();
+    subElementsByWindow_.clear();
     virtualBounds_ = {};
     selection_ = {};
-    hoveredWindowRect_.reset();
+    clearHoverState();
+    windowHoverEnabled_ = true;
     pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
@@ -41,7 +74,7 @@ bool CaptureSession::onMonitorsCaptured(std::vector<MonitorDescriptor> monitors)
     }
 
     selection_ = {};
-    hoveredWindowRect_.reset();
+    clearHoverState();
     pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
@@ -49,51 +82,172 @@ bool CaptureSession::onMonitorsCaptured(std::vector<MonitorDescriptor> monitors)
     return true;
 }
 
-void CaptureSession::setWindowCandidates(std::vector<PhysicalRect> candidates) {
+void CaptureSession::setWindowCandidates(std::vector<WindowCandidate> candidates) {
     windowCandidates_.clear();
     windowCandidates_.reserve(candidates.size());
-    for (const PhysicalRect& rect : candidates) {
-        if (!rect.isEmpty()) {
-            windowCandidates_.push_back(rect);
+    for (const WindowCandidate& candidate : candidates) {
+        if (!candidate.bounds.isEmpty()) {
+            windowCandidates_.push_back(candidate);
         }
     }
-    hoveredWindowRect_.reset();
+    subElementsByWindow_.clear();
+    clearHoverState();
     pendingClickWindow_.reset();
 }
 
-bool CaptureSession::updateHoverWindow(PhysicalPoint pt) noexcept {
+void CaptureSession::setSubElementsForWindow(std::uintptr_t nativeHandle,
+                                             std::vector<PhysicalRect> rects) {
+    if (nativeHandle == 0) {
+        return;
+    }
+
+    std::vector<PhysicalRect> cleaned;
+    cleaned.reserve(rects.size());
+    for (const PhysicalRect& rect : rects) {
+        if (!rect.isEmpty()) {
+            cleaned.push_back(rect);
+        }
+    }
+    sortAndDeduplicateRectsByArea(cleaned);
+    subElementsByWindow_[nativeHandle] = std::move(cleaned);
+
+    // If fresh async sub-elements just arrived for the currently hovered window, reset the
+    // cached hierarchy stack so the next updateHoverWindow() cleanly picks index 0.
+    if (hoveredTopLevelWindow_.has_value() && hoveredTopLevelWindow_->nativeHandle == nativeHandle) {
+        hoverHierarchyStack_.clear();
+        hoverHierarchyIndex_ = 0;
+    }
+}
+
+bool CaptureSession::hasSubElementsForWindow(std::uintptr_t nativeHandle) const noexcept {
+    return nativeHandle != 0 && subElementsByWindow_.find(nativeHandle) != subElementsByWindow_.end();
+}
+
+void CaptureSession::setWindowHoverEnabled(bool enabled) noexcept {
+    windowHoverEnabled_ = enabled;
+    if (!windowHoverEnabled_) {
+        clearHoverState();
+        pendingClickWindow_.reset();
+    }
+}
+
+bool CaptureSession::updateHoverWindow(PhysicalPoint pt) {
     if (state_ != CaptureState::Selecting || dragMode_ != DragMode::None) {
         return false;
     }
 
-    std::optional<PhysicalRect> next;
-    for (const PhysicalRect& rect : windowCandidates_) {
-        if (rect.contains(pt)) {
-            next = rect;
+    if (!windowHoverEnabled_) {
+        if (hoveredWindowRect_.has_value() || hoveredTopLevelWindow_.has_value() ||
+            !hoverHierarchyStack_.empty()) {
+            clearHoverState();
+            return true;
+        }
+        return false;
+    }
+
+    std::optional<WindowCandidate> topWindow;
+    for (const WindowCandidate& candidate : windowCandidates_) {
+        if (candidate.bounds.contains(pt)) {
+            topWindow = candidate;
             break;
         }
     }
 
     // Bare desktop fallback: highlight the containing monitor's physical bounds.
-    if (!next.has_value()) {
+    if (!topWindow.has_value()) {
         if (const MonitorDescriptor* mon = monitorAt(pt);
             mon != nullptr && !mon->physicalBounds.isEmpty()) {
-            next = mon->physicalBounds;
+            topWindow = WindowCandidate{
+                .nativeHandle = 0,
+                .bounds = mon->physicalBounds,
+            };
         }
     }
 
-    if (hoveredWindowRect_ == next) {
+    if (!topWindow.has_value()) {
+        const bool hadHover = hoveredWindowRect_.has_value();
+        clearHoverState();
+        return hadHover;
+    }
+
+    std::vector<PhysicalRect> nextStack;
+    if (topWindow->nativeHandle != 0) {
+        if (const auto it = subElementsByWindow_.find(topWindow->nativeHandle);
+            it != subElementsByWindow_.end()) {
+            // Strict Z-order isolation: inspect ONLY sub-elements belonging to topWindow.
+            for (const PhysicalRect& sub : it->second) {
+                if (sub != topWindow->bounds && sub.contains(pt)) {
+                    nextStack.push_back(sub);
+                }
+            }
+        }
+    }
+    nextStack.push_back(topWindow->bounds);
+    sortAndDeduplicateRectsByArea(nextStack);
+
+    const bool sameWindow = hoveredTopLevelWindow_ == topWindow;
+    const bool sameStack = sameWindow && (nextStack == hoverHierarchyStack_);
+    hoveredTopLevelWindow_ = topWindow;
+    if (!sameStack) {
+        hoverHierarchyStack_ = std::move(nextStack);
+        hoverHierarchyIndex_ = 0;
+    } else if (hoverHierarchyIndex_ >= hoverHierarchyStack_.size()) {
+        hoverHierarchyIndex_ = 0;
+    }
+
+    const std::optional<PhysicalRect> nextRect =
+        hoverHierarchyStack_.empty()
+            ? std::nullopt
+            : std::optional<PhysicalRect>{hoverHierarchyStack_[hoverHierarchyIndex_]};
+
+    if (hoveredWindowRect_ == nextRect) {
         return false;
     }
 
+    hoveredWindowRect_ = nextRect;
+    return true;
+}
+
+bool CaptureSession::cycleHoverHierarchy() noexcept {
+    if (state_ != CaptureState::Selecting || dragMode_ != DragMode::None ||
+        !windowHoverEnabled_ || hoverHierarchyStack_.size() <= 1) {
+        return false;
+    }
+
+    hoverHierarchyIndex_ = (hoverHierarchyIndex_ + 1) % hoverHierarchyStack_.size();
+    const PhysicalRect next = hoverHierarchyStack_[hoverHierarchyIndex_];
+    if (hoveredWindowRect_ == next) {
+        return false;
+    }
     hoveredWindowRect_ = next;
     return true;
+}
+
+void CaptureSession::restoreSelection(PhysicalRect selection) noexcept {
+    if (state_ != CaptureState::Selecting && state_ != CaptureState::Adjusting) {
+        return;
+    }
+
+    dragMode_ = DragMode::None;
+    activeHandle_ = ResizeHandle::None;
+    clearHoverState();
+    pendingClickWindow_.reset();
+
+    const PhysicalRect clamped =
+        virtualBounds_.isEmpty() ? selection : selection.intersected(virtualBounds_);
+    if (clamped.isEmpty()) {
+        selection_ = {};
+        state_ = CaptureState::Selecting;
+    } else {
+        selection_ = clamped;
+        state_ = CaptureState::Adjusting;
+    }
 }
 
 void CaptureSession::clearSelection() noexcept {
     if (state_ == CaptureState::Adjusting || state_ == CaptureState::Selecting) {
         selection_ = {};
-        hoveredWindowRect_.reset();
+        clearHoverState();
         pendingClickWindow_.reset();
         dragMode_ = DragMode::None;
         activeHandle_ = ResizeHandle::None;
@@ -107,7 +261,7 @@ bool CaptureSession::beginCommit() noexcept {
     }
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
-    hoveredWindowRect_.reset();
+    clearHoverState();
     pendingClickWindow_.reset();
     state_ = CaptureState::Committing;
     return true;
@@ -119,9 +273,12 @@ void CaptureSession::finishSession() noexcept {
     monitors_.shrink_to_fit();
     windowCandidates_.clear();
     windowCandidates_.shrink_to_fit();
+    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>>{}.swap(subElementsByWindow_);
     virtualBounds_ = {};
     selection_ = {};
-    hoveredWindowRect_.reset();
+    clearHoverState();
+    hoverHierarchyStack_.shrink_to_fit();
+    windowHoverEnabled_ = true;
     pendingClickWindow_.reset();
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
@@ -248,7 +405,7 @@ void CaptureSession::beginDrag(PhysicalPoint pt,
     dragOrigin_ = clamped;
     dragInitialSelection_ = {};
     selection_ = {};
-    hoveredWindowRect_.reset();
+    clearHoverState();
     pendingClickWindow_.reset();
     state_ = CaptureState::Selecting;
 }
@@ -274,7 +431,7 @@ void CaptureSession::updateDrag(PhysicalPoint pt) noexcept {
         // Drag threshold exceeded: smoothly override window suggestion with freeform drag-create.
         dragMode_ = DragMode::CreateNew;
         pendingClickWindow_.reset();
-        hoveredWindowRect_.reset();
+        clearHoverState();
         selection_ = PhysicalRect::fromPoints(dragOrigin_, clamped);
         return;
     }
@@ -367,7 +524,7 @@ void CaptureSession::endDrag() noexcept {
         if (pendingClickWindow_.has_value() && !pendingClickWindow_->isEmpty()) {
             selection_ = *pendingClickWindow_;
             pendingClickWindow_.reset();
-            hoveredWindowRect_.reset();
+            clearHoverState();
             state_ = CaptureState::Adjusting;
         } else {
             selection_ = {};
@@ -407,7 +564,7 @@ void CaptureSession::cancelDrag() noexcept {
     dragMode_ = DragMode::None;
     activeHandle_ = ResizeHandle::None;
     pendingClickWindow_.reset();
-    hoveredWindowRect_.reset();
+    clearHoverState();
     selection_ = {};
     state_ = CaptureState::Selecting;
 }

@@ -3,6 +3,8 @@ add_library(aidiediepaste_platform STATIC
     IHotkeyManager.h
     IClipboardService.h
     IPinWindowHelper.h
+    IStartupManager.h
+    ISubElementDetector.h
     IWindowDetector.h
     windows/SingleInstanceGuard.h
     windows/SingleInstanceGuard.cpp
@@ -14,6 +16,10 @@ add_library(aidiediepaste_platform STATIC
     windows/WinClipboardService.cpp
     windows/WinPinWindowHelper.h
     windows/WinPinWindowHelper.cpp
+    windows/WinStartupManager.h
+    windows/WinStartupManager.cpp
+    windows/WinSubElementDetector.h
+    windows/WinSubElementDetector.cpp
     windows/WinWindowDetector.h
     windows/WinWindowDetector.cpp
 )
@@ -29,7 +35,11 @@ target_link_libraries(aidiediepaste_platform
         Qt6::Gui
     PRIVATE
         aidiediepaste_compiler_options
+        advapi32
         dwmapi
         gdi32
+        ole32
+        oleaut32
+        uiautomationcore
         user32
 )

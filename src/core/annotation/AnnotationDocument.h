@@ -19,6 +19,7 @@ public:
     bool replaceAt(std::size_t index, AnnotationItem item);
     bool insertAt(std::size_t index, AnnotationItem item);
     [[nodiscard]] std::optional<AnnotationItem> removeAt(std::size_t index);
+    void replaceAll(std::vector<AnnotationItem> items);
     void clear() noexcept;
 
     [[nodiscard]] const std::vector<AnnotationItem>& items() const noexcept { return items_; }

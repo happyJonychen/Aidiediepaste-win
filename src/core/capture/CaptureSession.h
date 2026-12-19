@@ -2,7 +2,10 @@
 
 #include "core/capture/GeometryTypes.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace aidiediepaste::core {
@@ -45,7 +48,7 @@ public:
     [[nodiscard]] const std::vector<MonitorDescriptor>& monitors() const noexcept {
         return monitors_;
     }
-    [[nodiscard]] const std::vector<PhysicalRect>& windowCandidates() const noexcept {
+    [[nodiscard]] const std::vector<WindowCandidate>& windowCandidates() const noexcept {
         return windowCandidates_;
     }
     [[nodiscard]] PhysicalRect virtualBounds() const noexcept { return virtualBounds_; }
@@ -53,12 +56,21 @@ public:
     [[nodiscard]] std::optional<PhysicalRect> hoveredWindowRect() const noexcept {
         return hoveredWindowRect_;
     }
+    [[nodiscard]] std::optional<WindowCandidate> hoveredTopLevelWindow() const noexcept {
+        return hoveredTopLevelWindow_;
+    }
 
     // Transitions
     [[nodiscard]] bool beginCapture() noexcept;
     [[nodiscard]] bool onMonitorsCaptured(std::vector<MonitorDescriptor> monitors);
-    void setWindowCandidates(std::vector<PhysicalRect> candidates);
-    bool updateHoverWindow(PhysicalPoint pt) noexcept;
+    void setWindowCandidates(std::vector<WindowCandidate> candidates);
+    void setSubElementsForWindow(std::uintptr_t nativeHandle, std::vector<PhysicalRect> rects);
+    [[nodiscard]] bool hasSubElementsForWindow(std::uintptr_t nativeHandle) const noexcept;
+    void setWindowHoverEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool isWindowHoverEnabled() const noexcept { return windowHoverEnabled_; }
+    bool updateHoverWindow(PhysicalPoint pt);
+    [[nodiscard]] bool cycleHoverHierarchy() noexcept;
+    void restoreSelection(PhysicalRect selection) noexcept;
     void clearSelection() noexcept;
     [[nodiscard]] bool beginCommit() noexcept;
     void finishSession() noexcept;
@@ -88,13 +100,19 @@ private:
 
     [[nodiscard]] PhysicalPoint clampPoint(PhysicalPoint pt) const noexcept;
     [[nodiscard]] PhysicalPoint handleCenter(ResizeHandle handle) const noexcept;
+    void clearHoverState() noexcept;
 
     CaptureState state_ = CaptureState::Idle;
     std::vector<MonitorDescriptor> monitors_;
-    std::vector<PhysicalRect> windowCandidates_;
+    std::vector<WindowCandidate> windowCandidates_;
+    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>> subElementsByWindow_;
     PhysicalRect virtualBounds_;
     PhysicalRect selection_;
     std::optional<PhysicalRect> hoveredWindowRect_;
+    std::optional<WindowCandidate> hoveredTopLevelWindow_;
+    std::vector<PhysicalRect> hoverHierarchyStack_;
+    std::size_t hoverHierarchyIndex_ = 0;
+    bool windowHoverEnabled_ = true;
 
     DragMode dragMode_ = DragMode::None;
     ResizeHandle activeHandle_ = ResizeHandle::None;

@@ -183,7 +183,8 @@ HotkeyApplyResult HotkeyCoordinator::applyHotkeys(const core::HotkeyBindingSet& 
     activeBindings_ = normalized;
     settings_.setHotkeyBindings(activeBindings_);
 
-    // If SettingsDialog is still open (Apply clicked), keep hotkeys suspended until dialog closes.
+    // If hotkeys are currently suspended (e.g. a hotkey field is recording), keep them unregistered
+    // until recording exits and resumeHotkeys() runs.
     if (suspended_) {
         hotkeyManager_.unregisterAll();
     }

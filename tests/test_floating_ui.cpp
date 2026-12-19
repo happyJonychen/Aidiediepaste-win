@@ -160,6 +160,40 @@ bool testHoverTimingImmediateDismissResetsGraceWindow() {
     return ok;
 }
 
+bool testDropdownPositionPlacementAndFlip() {
+    bool ok = true;
+    const LogicalRect monitor{0, 0, 1920, 1080};
+
+    // 1. Default left-aligned below trigger button
+    const LogicalRect trigger{400, 300, 46, 22};
+    const LogicalPoint below = computeDropdownPosition(trigger, 152, 120, monitor, 4, 6);
+    ok &= expect(below == LogicalPoint{400, 326},
+                 "Dropdown should left-align below trigger with 4px gap");
+
+    // 2. Bottom-edge flip above trigger
+    const LogicalRect bottomTrigger{400, 1040, 46, 22};
+    // Below: 1062 + 4 + 120 = 1186 > 1074 => flip above: 1040 - 120 - 4 = 916
+    const LogicalPoint flipped = computeDropdownPosition(bottomTrigger, 152, 120, monitor, 4, 6);
+    ok &= expect(flipped == LogicalPoint{400, 916},
+                 "Dropdown near bottom edge must flip above trigger");
+
+    // 3. Right-edge clamp
+    const LogicalRect rightTrigger{1860, 300, 46, 22};
+    // maxX = 1920 - 152 - 6 = 1762
+    const LogicalPoint clampedR = computeDropdownPosition(rightTrigger, 152, 120, monitor, 4, 6);
+    ok &= expect(clampedR == LogicalPoint{1762, 326},
+                 "Dropdown near right edge must clamp inside monitor margin");
+
+    // 4. Negative-coordinate secondary monitor bottom-right flip & clamp
+    const LogicalRect negMonitor{-1920, -200, 1920, 1080};
+    const LogicalRect negTrigger{-60, 840, 46, 22};
+    // maxX = 0 - 152 - 6 = -158; bottom = 880, below overflows => flip above: 840 - 120 - 4 = 716
+    const LogicalPoint negPos = computeDropdownPosition(negTrigger, 152, 120, negMonitor, 4, 6);
+    ok &= expect(negPos == LogicalPoint{-158, 716},
+                 "Dropdown on negative-coordinate secondary monitor must flip and clamp cleanly");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -173,6 +207,7 @@ int main() {
     allPassed &= testHoverTimingQuickSweepNeverStartsGraceWindow();
     allPassed &= testHoverTimingActiveAndGraceWindowTransitions();
     allPassed &= testHoverTimingImmediateDismissResetsGraceWindow();
+    allPassed &= testDropdownPositionPlacementAndFlip();
 
     if (!allPassed) {
         return EXIT_FAILURE;

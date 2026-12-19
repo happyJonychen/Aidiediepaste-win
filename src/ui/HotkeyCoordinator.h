@@ -39,9 +39,10 @@ public:
     // Registers all configured hotkeys on startup; returns optional warning summary if any conflicted.
     [[nodiscard]] QString registerStartupHotkeys();
 
-    // Temporarily suspends Win32 global hotkeys while SettingsDialog records keystrokes.
+    // Temporarily suspends Win32 global hotkeys while a HotkeyInputWidget is actively recording.
     void suspendHotkeys();
     void resumeHotkeys();
+    [[nodiscard]] bool isSuspended() const noexcept { return suspended_; }
 
     // Validates and transactionally applies new hotkey bindings without restarting.
     // Rolls back cleanly on any Win32 conflict and persists to settings.ini only on full success.

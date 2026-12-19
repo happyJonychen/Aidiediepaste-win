@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/annotation/AnnotationTypes.h"
 #include "core/config/PortableConfig.h"
 #include "core/hotkeys/HotkeyBinding.h"
 
@@ -60,6 +61,9 @@ public:
 
     [[nodiscard]] QString annotationMosaicShape() const;
     void setAnnotationMosaicShape(const QString& shape);
+
+    [[nodiscard]] ArrowLinePreset annotationArrowLinePreset() const;
+    void setAnnotationArrowLinePreset(ArrowLinePreset preset);
 
     static inline constexpr auto kDefaultCaptureHotkey = "F1";
     static inline constexpr auto kFallbackCaptureHotkey = "Ctrl+Shift+A";

@@ -5,6 +5,10 @@ add_library(aidiediepaste_ui STATIC
     AboutDialog.cpp
     ImageSaveHelper.h
     ImageSaveHelper.cpp
+    ClipboardFileHelper.h
+    ClipboardFileHelper.cpp
+    CaptureHistoryStorage.h
+    CaptureHistoryStorage.cpp
     MosaicCache.h
     MosaicCache.cpp
     AnnotationRenderer.h

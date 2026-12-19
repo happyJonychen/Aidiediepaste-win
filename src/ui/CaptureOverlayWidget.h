@@ -45,6 +45,8 @@ public:
                             bool showHandles,
                             std::optional<core::PhysicalRect> globalHoverWindow = std::nullopt,
                             bool showSizeBadge = false);
+    void setCapturedImage(const QImage& capturedImage);
+    void setHistoryBadgeText(const QString& text);
     void setHoverHandle(core::ResizeHandle handle);
     void setAnnotationEditCursor(core::AnnotationHandle handle);
     void setToolCursor(core::AnnotationTool tool, bool insideSelection);
@@ -94,6 +96,7 @@ private:
         const std::optional<core::AnnotationItem>& item) const;
     [[nodiscard]] QRect computeSizeBadgeRect(const QRectF& localLogicalSel,
                                              const QString& labelText) const;
+    [[nodiscard]] QRect computeHistoryBadgeRect(const QString& text) const;
     [[nodiscard]] core::PhysicalPoint localEventToGlobalPhysical(const QPointF& localPos) const;
     void drawPhysicalRegion(QPainter& painter,
                             const QPixmap& source,
@@ -120,6 +123,7 @@ private:
     std::optional<core::PhysicalRect> globalHoverWindow_;
     bool showHandles_ = false;
     bool showSizeBadge_ = false;
+    QString historyBadgeText_;
     bool firstPaintReported_ = false;
 };
 

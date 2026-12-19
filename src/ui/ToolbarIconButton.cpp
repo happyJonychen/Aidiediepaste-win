@@ -250,6 +250,36 @@ void ToolbarIconButton::drawIcon(QPainter& painter,
         break;
     }
 
+    case ToolbarIconKind::CopyAsFile: {
+        QPen filePen(fg, 1.40 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(filePen);
+        painter.setBrush(Qt::NoBrush);
+        // Folded-corner document/image-file silhouette (distinct from floppy Save & clipboard Copy)
+        QPainterPath page;
+        page.moveTo(pt(3.0, 2.0));
+        page.lineTo(pt(9.8, 2.0));
+        page.lineTo(pt(13.0, 5.2));
+        page.lineTo(pt(13.0, 14.0));
+        page.lineTo(pt(3.0, 14.0));
+        page.closeSubpath();
+        painter.drawPath(page);
+
+        // Folded top-right corner crease
+        painter.drawLine(pt(9.8, 2.0), pt(9.8, 5.2));
+        painter.drawLine(pt(9.8, 5.2), pt(13.0, 5.2));
+
+        // Minimalist image glyph (mountain peaks + sun dot) inside page
+        painter.drawLine(pt(4.8, 12.0), pt(7.2, 9.2));
+        painter.drawLine(pt(7.2, 9.2), pt(9.0, 11.0));
+        painter.drawLine(pt(9.0, 11.0), pt(10.2, 9.8));
+        painter.drawLine(pt(10.2, 9.8), pt(11.4, 12.0));
+
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fg);
+        painter.drawEllipse(pt(6.2, 7.2), 0.95 * (s / 16.0), 0.95 * (s / 16.0));
+        break;
+    }
+
     case ToolbarIconKind::Cancel: {
         QPen crossPen(fg, 1.8 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(crossPen);

@@ -48,6 +48,38 @@ struct LogicalPoint {
     return {x, y};
 }
 
+// Computes logical DIP top-left coordinates for a floating dropdown popup anchored to a trigger
+// button. Left-aligns to anchorButton.left(), places below with gapPx spacing, flips above if
+// overflowing monitorBounds bottom margin, and clamps strictly inside monitorBounds (including
+// negative coordinates on secondary monitors).
+[[nodiscard]] constexpr LogicalPoint computeDropdownPosition(const LogicalRect& anchorButton,
+                                                             int popupWidth,
+                                                             int popupHeight,
+                                                             const LogicalRect& monitorBounds,
+                                                             int gapPx = 4,
+                                                             int screenMarginPx = 6) noexcept {
+    const int safeW = std::max(0, popupWidth);
+    const int safeH = std::max(0, popupHeight);
+    const int safeGap = std::max(0, gapPx);
+    const int safeMargin = std::max(0, screenMarginPx);
+
+    int x = anchorButton.left();
+    int y = anchorButton.bottom() + safeGap;
+
+    if (y + safeH > monitorBounds.bottom() - safeMargin) {
+        y = anchorButton.top() - safeH - safeGap;
+    }
+
+    const int minX = monitorBounds.left() + safeMargin;
+    const int maxX = std::max(minX, monitorBounds.right() - safeW - safeMargin);
+    const int minY = monitorBounds.top() + safeMargin;
+    const int maxY = std::max(minY, monitorBounds.bottom() - safeH - safeMargin);
+
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+    return {x, y};
+}
+
 // Pure timing state machine for natural desktop hover tooltips:
 // - Initial dwell: 700 ms (fast mouse sweeps across the bar never flash tooltips).
 // - Smooth adjacent switch: 0 ms while already visible or within a 280 ms grace window

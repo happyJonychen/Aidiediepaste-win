@@ -6,8 +6,11 @@
 #include "platform/windows/WinClipboardService.h"
 #include "platform/windows/WinHotkeyManager.h"
 #include "platform/windows/WinPinWindowHelper.h"
+#include "platform/windows/WinStartupManager.h"
+#include "platform/windows/WinSubElementDetector.h"
 #include "platform/windows/WinWindowDetector.h"
 #include "ui/CaptureController.h"
+#include "ui/ClipboardFileHelper.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/PinManager.h"
 #include "ui/TrayController.h"
@@ -56,11 +59,13 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinHotkeyManager hotkeyManager;
     aidiediepaste::platform::GdiScreenCapturer screenCapturer;
     aidiediepaste::platform::WinWindowDetector windowDetector;
+    aidiediepaste::platform::WinSubElementDetector subElementDetector;
     aidiediepaste::platform::WinClipboardService clipboardService;
     aidiediepaste::platform::WinPinWindowHelper pinWindowHelper;
+    aidiediepaste::platform::WinStartupManager startupManager;
 
     aidiediepaste::ui::CaptureController captureController(
-        settings, screenCapturer, windowDetector, clipboardService);
+        settings, screenCapturer, windowDetector, subElementDetector, clipboardService);
     aidiediepaste::ui::PinManager pinManager(settings, clipboardService, pinWindowHelper);
 
     aidiediepaste::ui::HotkeyCoordinator hotkeyCoordinator(
@@ -79,6 +84,7 @@ int main(int argc, char* argv[]) {
     aidiediepaste::ui::TrayController trayController(
         settings,
         hotkeyCoordinator,
+        startupManager,
         [&captureController]() { return captureController.isSessionActive(); });
 
     const QString startupHotkeyWarnings = hotkeyCoordinator.registerStartupHotkeys();
@@ -125,9 +131,11 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         hotkeyManager.unregisterAll();
         captureController.endSession();
+        subElementDetector.shutdown();
         pinManager.closeAllPins();
-        // Wait for any in-flight async PNG/JPEG saves from CaptureController or PinWindow.
+        // Wait for any in-flight async PNG/JPEG saves & history writes BEFORE removing temp dir.
         QThreadPool::globalInstance()->waitForDone();
+        captureController.cleanupHistoryStorage();
     });
 
     if (!trayController.initialize(hotkeyCoordinator.activeBindings())) {
@@ -138,6 +146,13 @@ int main(int argc, char* argv[]) {
             QStringLiteral("System tray is not available on this desktop session."));
         return 1;
     }
+
+    // Best-effort delayed async pruning of stale %TEMP%\Aidiediepaste\clipboard\ PNGs and
+    // orphaned crashed-run %TEMP%\Aidiediepaste\history\run_* folders (0 ms cold startup impact).
+    QTimer::singleShot(1500, &app, [&captureController]() {
+        aidiediepaste::ui::ClipboardFileHelper::scheduleStartupCleanup();
+        captureController.scheduleOrphanHistoryCleanup();
+    });
 
     if (!startupHotkeyWarnings.isEmpty()) {
         QTimer::singleShot(500, &trayController, [&trayController, startupHotkeyWarnings]() {

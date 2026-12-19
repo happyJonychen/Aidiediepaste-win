@@ -184,6 +184,9 @@ bool hitTestAnnotationBody(const AnnotationItem& item,
         if (distanceToSegment(p, p1, p2) <= tol) {
             return true;
         }
+        if (arrow->headStyle == LineHeadStyle::None) {
+            return false;
+        }
 
         // Arrowhead proximity matching AnnotationRenderer::renderArrow geometry.
         const double dx = p2.x - p1.x;

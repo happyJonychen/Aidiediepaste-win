@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 namespace aidiediepaste::core {
@@ -105,6 +106,13 @@ struct LogicalRect {
     [[nodiscard]] constexpr int bottom() const noexcept { return y + height; }
     [[nodiscard]] constexpr bool isEmpty() const noexcept { return width <= 0 || height <= 0; }
     [[nodiscard]] constexpr bool operator==(const LogicalRect&) const noexcept = default;
+};
+
+struct WindowCandidate {
+    std::uintptr_t nativeHandle = 0; // Opaque OS window handle (0 for bare desktop / synthetic)
+    PhysicalRect bounds;
+
+    [[nodiscard]] constexpr bool operator==(const WindowCandidate&) const noexcept = default;
 };
 
 struct MonitorDescriptor {

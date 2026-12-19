@@ -16,6 +16,10 @@ namespace aidiediepaste::core {
 class AppSettings;
 }
 
+namespace aidiediepaste::platform {
+class IStartupManager;
+}
+
 namespace aidiediepaste::ui {
 
 class AboutDialog;
@@ -28,6 +32,7 @@ class TrayController final : public QObject {
 public:
     TrayController(core::AppSettings& settings,
                    HotkeyCoordinator& hotkeyCoordinator,
+                   platform::IStartupManager& startupManager,
                    std::function<bool()> isCaptureActiveFn,
                    QObject* parent = nullptr);
     ~TrayController() override;
@@ -56,6 +61,7 @@ private:
 
     core::AppSettings& settings_;
     HotkeyCoordinator& hotkeyCoordinator_;
+    platform::IStartupManager& startupManager_;
     std::function<bool()> isCaptureActiveFn_;
 
     QSystemTrayIcon trayIcon_;

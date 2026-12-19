@@ -3,6 +3,7 @@
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
 #include "platform/IPinWindowHelper.h"
+#include "ui/ClipboardFileHelper.h"
 #include "ui/ImageSaveHelper.h"
 
 #include <QAction>
@@ -285,17 +286,23 @@ void PinWindow::wheelEvent(QWheelEvent* event) {
 }
 
 void PinWindow::keyPressEvent(QKeyEvent* event) {
+    const Qt::KeyboardModifiers cleanMods = event->modifiers() & ~Qt::KeypadModifier;
     if (event->key() == Qt::Key_Escape) {
         close();
         event->accept();
         return;
     }
-    if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_C) {
+    if (event->key() == Qt::Key_C && cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        copyAsFile();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_C && cleanMods == Qt::ControlModifier) {
         copyToClipboard();
         event->accept();
         return;
     }
-    if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_S) {
+    if (event->key() == Qt::Key_S && cleanMods == Qt::ControlModifier) {
         saveToFile();
         event->accept();
         return;
@@ -308,6 +315,9 @@ void PinWindow::contextMenuEvent(QContextMenuEvent* event) {
 
     auto* copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"));
     connect(copyAct, &QAction::triggered, this, &PinWindow::copyToClipboard);
+
+    auto* copyAsFileAct = menu.addAction(QStringLiteral("Copy as File (Ctrl+Shift+C)"));
+    connect(copyAsFileAct, &QAction::triggered, this, &PinWindow::copyAsFile);
 
     auto* saveAct = menu.addAction(QStringLiteral("Save As... (Ctrl+S)"));
     connect(saveAct, &QAction::triggered, this, &PinWindow::saveToFile);
@@ -386,6 +396,7 @@ void PinWindow::showHudMessage(const QString& text) {
 }
 
 void PinWindow::copyToClipboard() {
+    (void)ClipboardFileHelper::advanceClipboardGeneration();
     const auto res = clipboard_.copyImage(image_);
     if (res.ok) {
         showHudMessage(QStringLiteral("Copied"));
@@ -395,6 +406,34 @@ void PinWindow::copyToClipboard() {
             QString::fromStdString(res.errorMessage),
             true);
     }
+}
+
+void PinWindow::copyAsFile() {
+    const std::uint64_t generation = ClipboardFileHelper::advanceClipboardGeneration();
+    ClipboardFileHelper::stagePngForClipboardAsync(
+        image_,
+        this,
+        [this, generation](bool ok, const QString& pathOrError) {
+            if (generation != ClipboardFileHelper::currentClipboardGeneration()) {
+                return;
+            }
+            if (!ok) {
+                emit statusNotification(
+                    QStringLiteral("Aidiediepaste — Copy as File Failed"),
+                    pathOrError,
+                    true);
+                return;
+            }
+            const auto res = clipboard_.copyFilePath(pathOrError.toStdString());
+            if (res.ok) {
+                showHudMessage(QStringLiteral("Copied as File"));
+            } else {
+                emit statusNotification(
+                    QStringLiteral("Aidiediepaste — Clipboard Error"),
+                    QString::fromStdString(res.errorMessage),
+                    true);
+            }
+        });
 }
 
 void PinWindow::saveToFile() {

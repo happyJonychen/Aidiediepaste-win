@@ -52,6 +52,11 @@ std::optional<AnnotationItem> AnnotationDocument::removeAt(std::size_t index) {
     return removed;
 }
 
+void AnnotationDocument::replaceAll(std::vector<AnnotationItem> items) {
+    items_ = std::move(items);
+    ++revision_;
+}
+
 void AnnotationDocument::clear() noexcept {
     if (!items_.empty()) {
         items_.clear();

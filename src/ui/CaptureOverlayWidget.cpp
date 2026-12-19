@@ -1,6 +1,7 @@
 #include "ui/CaptureOverlayWidget.h"
 
 #include "ui/AnnotationRenderer.h"
+#include "ui/CaptureToolbarTheme.h"
 #include "ui/InlineTextEditor.h"
 
 #include <QFont>
@@ -27,6 +28,9 @@ constexpr int kAnnotationChromeDirtyPadLogical = 14;
 constexpr int kBadgePaddingX = 8;
 constexpr int kBadgePaddingY = 4;
 constexpr int kBadgeOffsetY = 6;
+constexpr int kHistoryBadgePaddingH = 12;
+constexpr int kHistoryBadgePaddingV = 5;
+constexpr int kHistoryBadgeTopMargin = 14;
 constexpr int kDirtyMarginLogical = 18;
 
 core::PhysicalRect activeHighlightRect(const core::PhysicalRect& selection,
@@ -187,6 +191,57 @@ void CaptureOverlayWidget::setSelectionVisual(core::PhysicalRect globalSelection
     if (const QRect clippedNew = newDirty.intersected(rect()); !clippedNew.isEmpty()) {
         dirtyRegion += clippedNew;
     }
+    if (!dirtyRegion.isEmpty()) {
+        update(dirtyRegion);
+    }
+}
+
+void CaptureOverlayWidget::setCapturedImage(const QImage& capturedImage) {
+    cancelInlineText();
+
+    frozenImage_ = capturedImage;
+    frozenPixmap_ = QPixmap::fromImage(frozenImage_);
+    frozenPixmap_.setDevicePixelRatio(1.0);
+    dimmedPixmap_ = buildDimmedPixmap(frozenPixmap_);
+    dimmedPixmap_.setDevicePixelRatio(1.0);
+
+    // CRITICAL: clear MosaicCache and committed annotation layer so Mosaic annotations
+    // always pixelate the newly displayed background rather than stale Live pixels.
+    mosaicCache_.clear();
+    committedPixmap_ = QPixmap();
+    committedRevision_ = 0;
+    committedHiddenIndex_.reset();
+    previewItem_.reset();
+    previewShowsChrome_ = false;
+    selectedChromeItem_.reset();
+
+    update();
+}
+
+void CaptureOverlayWidget::setHistoryBadgeText(const QString& text) {
+    if (historyBadgeText_ == text) {
+        return;
+    }
+
+    QRegion dirtyRegion;
+    if (!historyBadgeText_.isEmpty()) {
+        const QRect oldRect =
+            computeHistoryBadgeRect(historyBadgeText_).adjusted(-3, -3, 3, 3).intersected(rect());
+        if (!oldRect.isEmpty()) {
+            dirtyRegion += oldRect;
+        }
+    }
+
+    historyBadgeText_ = text;
+
+    if (!historyBadgeText_.isEmpty()) {
+        const QRect newRect =
+            computeHistoryBadgeRect(historyBadgeText_).adjusted(-3, -3, 3, 3).intersected(rect());
+        if (!newRect.isEmpty()) {
+            dirtyRegion += newRect;
+        }
+    }
+
     if (!dirtyRegion.isEmpty()) {
         update(dirtyRegion);
     }
@@ -451,6 +506,7 @@ void CaptureOverlayWidget::releaseBuffers() {
     selectedChromeItem_.reset();
     globalHoverWindow_.reset();
     showSizeBadge_ = false;
+    historyBadgeText_.clear();
     committedPixmap_ = QPixmap();
     committedRevision_ = 0;
     committedHiddenIndex_.reset();
@@ -479,6 +535,18 @@ QRect CaptureOverlayWidget::computeSizeBadgeRect(const QRectF& localLogicalSel,
     x = std::clamp(x, 4, std::max(4, width() - badgeW - 4));
     y = std::clamp(y, 4, std::max(4, height() - badgeH - 4));
     return QRect(x, y, badgeW, badgeH);
+}
+
+QRect CaptureOverlayWidget::computeHistoryBadgeRect(const QString& text) const {
+    if (text.isEmpty()) {
+        return {};
+    }
+    const QFontMetrics fm(toolbar_theme::uiFont(12, QFont::Medium));
+    const int pillW = fm.horizontalAdvance(text) + kHistoryBadgePaddingH * 2 + 2;
+    const int pillH = fm.height() + kHistoryBadgePaddingV * 2 + 2;
+    const int x = std::clamp((width() - pillW) / 2, 8, std::max(8, width() - pillW - 8));
+    const int y = std::clamp(kHistoryBadgeTopMargin, 8, std::max(8, height() - pillH - 8));
+    return {x, y, pillW, pillH};
 }
 
 QRect CaptureOverlayWidget::computeSelectionDirtyRect(core::PhysicalRect globalSelection,
@@ -811,6 +879,18 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
                     drawAnnotationSelectionChrome(painter, *chromeItem);
                 }
             }
+        }
+    }
+
+    // Overlay-only theme-independent fixed-light History pill badge (never exported).
+    if (!historyBadgeText_.isEmpty()) {
+        const QRect pillRect = computeHistoryBadgeRect(historyBadgeText_);
+        if (!pillRect.isEmpty()) {
+            toolbar_theme::paintRoundedSurface(painter, pillRect, toolbar_theme::kTooltipRadius);
+            painter.setRenderHint(QPainter::TextAntialiasing, true);
+            painter.setFont(toolbar_theme::uiFont(12, QFont::Medium));
+            painter.setPen(toolbar_theme::textPrimary());
+            painter.drawText(pillRect, Qt::AlignCenter, historyBadgeText_);
         }
     }
 

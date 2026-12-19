@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Aidiediepaste
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Ultra-fast, lightweight, portable screenshot and screen-pinning utility for Windows"
     LANGUAGES CXX
 )

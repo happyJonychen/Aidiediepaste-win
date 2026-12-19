@@ -4,10 +4,18 @@ add_library(aidiediepaste_core STATIC
     config/PortableConfig.cpp
     config/AppSettings.h
     config/AppSettings.cpp
+    config/StartupCommandUtils.h
+    config/StartupCommandUtils.cpp
+    config/TempFileCleanup.h
+    config/TempFileCleanup.cpp
     capture/GeometryTypes.h
     capture/FloatingUiPlacement.h
     capture/CaptureSession.h
     capture/CaptureSession.cpp
+    capture/SubElementFilter.h
+    capture/SubElementFilter.cpp
+    capture/CaptureHistory.h
+    capture/CaptureHistory.cpp
     annotation/AnnotationTypes.h
     annotation/AnnotationDocument.h
     annotation/AnnotationDocument.cpp

@@ -1,5 +1,6 @@
 #include "ui/AnnotationStyleBar.h"
 
+#include "core/capture/FloatingUiPlacement.h"
 #include "ui/ActionTooltip.h"
 #include "ui/CaptureToolbarTheme.h"
 
@@ -7,18 +8,22 @@
 #include <QEnterEvent>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QHoverEvent>
+#include <QMouseEvent>
 #include <QMoveEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPolygonF>
 #include <QScreen>
 #include <QWindow>
 
 #include <algorithm>
 #include <array>
+#include <functional>
 
 namespace aidiediepaste::ui {
 namespace {
@@ -27,6 +32,333 @@ constexpr int kStyleSectionFontPx = 11;
 constexpr int kStyleOptionFontPx = 11;
 constexpr int kSwatchWidgetSize = 20;
 constexpr int kOptionHeight = 22;
+constexpr int kPresetTriggerWidth = 46;
+constexpr int kPopupRowHeight = 28;
+constexpr int kPopupPadding = 4;
+constexpr int kPopupWidth = 152;
+constexpr int kPopupGap = 4;
+
+constexpr std::array<core::ArrowLinePreset, 4> kArrowLinePresets = {{
+    core::ArrowLinePreset::SolidArrow,
+    core::ArrowLinePreset::DashedArrow,
+    core::ArrowLinePreset::SolidLine,
+    core::ArrowLinePreset::DashedLine,
+}};
+
+QString presetDisplayQString(core::ArrowLinePreset preset) {
+    const std::string_view name = core::arrowLinePresetDisplayName(preset);
+    return QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
+}
+
+QString presetTooltipText(core::ArrowLinePreset preset) {
+    return QStringLiteral("Line Style: %1").arg(presetDisplayQString(preset));
+}
+
+void drawPresetPreview(QPainter& painter,
+                       const QRectF& rect,
+                       core::ArrowLinePreset preset,
+                       const QColor& color) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const bool hasArrow = (core::headStyleForPreset(preset) == core::LineHeadStyle::Arrow);
+    const bool isDashed = (core::strokeStyleForPreset(preset) == core::LineStrokeStyle::Dashed);
+
+    const qreal midY = rect.center().y();
+    const qreal x1 = rect.left() + 1.0;
+    const qreal x2 = rect.right() - 1.0;
+    const qreal stroke = 1.65;
+
+    QPen pen(color,
+             stroke,
+             isDashed ? Qt::CustomDashLine : Qt::SolidLine,
+             isDashed ? Qt::FlatCap : Qt::RoundCap,
+             Qt::RoundJoin);
+    if (isDashed) {
+        pen.setDashPattern(hasArrow ? QList<qreal>{2.4, 1.8} : QList<qreal>{2.8, 2.0});
+    }
+
+    if (hasArrow) {
+        const qreal headLen = 5.4;
+        const qreal headHalfH = 3.2;
+        const qreal neckX = x2 - headLen * 0.78;
+        painter.setPen(pen);
+        painter.drawLine(QPointF(x1, midY), QPointF(neckX, midY));
+
+        QPolygonF head;
+        head << QPointF(x2, midY)
+             << QPointF(x2 - headLen, midY - headHalfH)
+             << QPointF(neckX, midY)
+             << QPointF(x2 - headLen, midY + headHalfH);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawPolygon(head);
+    } else {
+        painter.setPen(pen);
+        painter.drawLine(QPointF(x1, midY), QPointF(x2, midY));
+    }
+
+    painter.restore();
+}
+
+class ArrowPresetTriggerButton final : public QAbstractButton {
+public:
+    explicit ArrowPresetTriggerButton(QWidget* parent = nullptr)
+        : QAbstractButton(parent) {
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kPresetTriggerWidth, kOptionHeight);
+        setAccessibleName(presetTooltipText(preset_));
+    }
+
+    void setPreset(core::ArrowLinePreset preset) {
+        if (preset_ != preset) {
+            preset_ = preset;
+            setAccessibleName(presetTooltipText(preset_));
+            update();
+        }
+    }
+
+    void setPopupOpen(bool open) {
+        if (popupOpen_ != open) {
+            popupOpen_ = open;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kPresetTriggerWidth, kOptionHeight};
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hovered_ = false;
+        QAbstractButton::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        QColor bg;
+        QColor border;
+        QColor fg = toolbar_theme::iconDefault();
+
+        if (popupOpen_) {
+            bg = toolbar_theme::checkedBg();
+            border = toolbar_theme::checkedBorder();
+            fg = toolbar_theme::checkedFg();
+        } else if (isDown()) {
+            bg = toolbar_theme::pressedBg();
+            border = toolbar_theme::surfaceBorder();
+        } else if (hovered_) {
+            bg = toolbar_theme::hoverBg();
+            border = toolbar_theme::surfaceBorder();
+        } else {
+            bg = QColor(0xF8, 0xFA, 0xFC);
+            border = toolbar_theme::dividerColor();
+        }
+
+        const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(pillRect, 4.0, 4.0);
+
+        const QRectF previewRect(5.0, 3.0, 24.0, static_cast<qreal>(height()) - 6.0);
+        drawPresetPreview(painter, previewRect, preset_, fg);
+
+        // Compact vector chevron (down when closed, up when open)
+        const qreal cx = static_cast<qreal>(width()) - 8.5;
+        const qreal cy = static_cast<qreal>(height()) * 0.5;
+        QPen chevPen(popupOpen_ ? toolbar_theme::checkedFg() : toolbar_theme::textMuted(),
+                     1.35,
+                     Qt::SolidLine,
+                     Qt::RoundCap,
+                     Qt::RoundJoin);
+        painter.setPen(chevPen);
+        painter.setBrush(Qt::NoBrush);
+        if (popupOpen_) {
+            painter.drawLine(QPointF(cx - 3.0, cy + 1.5), QPointF(cx, cy - 1.5));
+            painter.drawLine(QPointF(cx, cy - 1.5), QPointF(cx + 3.0, cy + 1.5));
+        } else {
+            painter.drawLine(QPointF(cx - 3.0, cy - 1.5), QPointF(cx, cy + 1.5));
+            painter.drawLine(QPointF(cx, cy + 1.5), QPointF(cx + 3.0, cy - 1.5));
+        }
+    }
+
+private:
+    core::ArrowLinePreset preset_ = core::ArrowLinePreset::SolidArrow;
+    bool popupOpen_ = false;
+    bool hovered_ = false;
+};
+
+class ArrowPresetPopup final : public QWidget {
+public:
+    using SelectCallback = std::function<void(core::ArrowLinePreset)>;
+
+    explicit ArrowPresetPopup(SelectCallback onSelect)
+        : QWidget(nullptr),
+          onSelect_(std::move(onSelect)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
+                       Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+        resize(sizeHint());
+    }
+
+    void setSelectedPreset(core::ArrowLinePreset preset) {
+        if (selectedPreset_ != preset) {
+            selectedPreset_ = preset;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const int h = kPopupPadding * 2 + static_cast<int>(kArrowLinePresets.size()) * kPopupRowHeight;
+        return {kPopupWidth, h};
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        toolbar_theme::paintRoundedSurface(painter, rect());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        for (int i = 0; i < static_cast<int>(kArrowLinePresets.size()); ++i) {
+            const core::ArrowLinePreset preset = kArrowLinePresets[static_cast<std::size_t>(i)];
+            const bool isSelected = (preset == selectedPreset_);
+            const bool isHovered = (i == hoveredIndex_);
+            const QRectF rowRect = rowRectForIndex(i);
+
+            QColor rowBg;
+            QColor fg = toolbar_theme::textPrimary();
+            QFont::Weight weight = QFont::Normal;
+            if (isSelected) {
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                                             : toolbar_theme::checkedBg();
+                fg = toolbar_theme::checkedFg();
+                weight = QFont::DemiBold;
+            } else if (pressedIndex_ == i) {
+                rowBg = toolbar_theme::pressedBg();
+            } else if (isHovered) {
+                rowBg = toolbar_theme::hoverBg();
+            }
+
+            if (rowBg.isValid()) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(rowBg);
+                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+            }
+
+            const QRectF previewRect(rowRect.left() + 8.0, rowRect.top() + 5.0, 28.0, rowRect.height() - 10.0);
+            drawPresetPreview(painter, previewRect, preset, fg);
+
+            const QRectF textRect(previewRect.right() + 8.0,
+                                  rowRect.top(),
+                                  rowRect.right() - (previewRect.right() + 14.0),
+                                  rowRect.height());
+            painter.setFont(toolbar_theme::uiFont(12, weight));
+            painter.setPen(fg);
+            painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, presetDisplayQString(preset));
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const int idx = rowIndexAt(event->position().toPoint());
+        if (hoveredIndex_ != idx) {
+            hoveredIndex_ = idx;
+            update();
+        }
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            pressedIndex_ = rowIndexAt(event->position().toPoint());
+            update();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            const int releasedIdx = rowIndexAt(event->position().toPoint());
+            const int pressed = pressedIndex_;
+            pressedIndex_ = -1;
+            update();
+            if (releasedIdx >= 0 && releasedIdx == pressed &&
+                releasedIdx < static_cast<int>(kArrowLinePresets.size())) {
+                const core::ArrowLinePreset chosen =
+                    kArrowLinePresets[static_cast<std::size_t>(releasedIdx)];
+                if (onSelect_) {
+                    onSelect_(chosen);
+                }
+            }
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (hoveredIndex_ != -1 || pressedIndex_ != -1) {
+            hoveredIndex_ = -1;
+            pressedIndex_ = -1;
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hoveredIndex_ = -1;
+        pressedIndex_ = -1;
+        QWidget::hideEvent(event);
+    }
+
+private:
+    [[nodiscard]] QRectF rowRectForIndex(int index) const {
+        return QRectF(static_cast<qreal>(kPopupPadding),
+                      static_cast<qreal>(kPopupPadding + index * kPopupRowHeight),
+                      static_cast<qreal>(width() - kPopupPadding * 2),
+                      static_cast<qreal>(kPopupRowHeight));
+    }
+
+    [[nodiscard]] int rowIndexAt(const QPoint& pos) const {
+        for (int i = 0; i < static_cast<int>(kArrowLinePresets.size()); ++i) {
+            if (rowRectForIndex(i).contains(QPointF(pos))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    SelectCallback onSelect_;
+    core::ArrowLinePreset selectedPreset_ = core::ArrowLinePreset::SolidArrow;
+    int hoveredIndex_ = -1;
+    int pressedIndex_ = -1;
+};
 
 class StyleSectionLabel final : public QWidget {
 public:
@@ -243,6 +575,27 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     root->setContentsMargins(8, 5, 8, 5);
     root->setSpacing(10);
 
+    // 0. Arrow / Line merged preset dropdown trigger (leftmost when Arrow tool is active)
+    arrowPresetGroup_ = makeTransparentGroup(this);
+    auto* presetLayout = new QHBoxLayout(arrowPresetGroup_);
+    presetLayout->setContentsMargins(0, 0, 0, 0);
+    presetLayout->setSpacing(4);
+
+    auto* presetTrigger = new ArrowPresetTriggerButton(arrowPresetGroup_);
+    arrowPresetTrigger_ = presetTrigger;
+    connect(presetTrigger, &QAbstractButton::clicked, this, &AnnotationStyleBar::togglePresetPopup);
+    registerTooltipTarget(presetTrigger, presetTooltipText(selectedArrowLinePreset_));
+    presetLayout->addWidget(presetTrigger);
+    root->addWidget(arrowPresetGroup_);
+
+    presetPopup_ = new ArrowPresetPopup([this](core::ArrowLinePreset chosen) {
+        selectedArrowLinePreset_ = chosen;
+        updateOptionStates();
+        closePresetPopup();
+        emit arrowLinePresetSelected(chosen);
+    });
+    presetPopup_->hide();
+
     // 1. Preset color swatches (Box / Arrow / Text)
     colorGroup_ = makeTransparentGroup(this);
     auto* colorLayout = new QHBoxLayout(colorGroup_);
@@ -251,19 +604,19 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
 
     struct SwatchSpec {
         QColor color;
-        const char* nameZh;
+        const char* name;
     };
     const std::array<SwatchSpec, 7> kColors = {{
-        {QColor(0xEF, 0x44, 0x44), "红色"},
-        {QColor(0xF5, 0x9E, 0x0B), "橙色"},
-        {QColor(0xEA, 0xB3, 0x08), "黄色"},
-        {QColor(0x22, 0xC5, 0x5E), "绿色"},
-        {QColor(0x3B, 0x82, 0xF6), "蓝色"},
-        {QColor(0xFF, 0xFF, 0xFF), "白色"},
-        {QColor(0x0F, 0x17, 0x2A), "黑色"},
+        {QColor(0xEF, 0x44, 0x44), "Red"},
+        {QColor(0xF5, 0x9E, 0x0B), "Orange"},
+        {QColor(0xEA, 0xB3, 0x08), "Yellow"},
+        {QColor(0x22, 0xC5, 0x5E), "Green"},
+        {QColor(0x3B, 0x82, 0xF6), "Blue"},
+        {QColor(0xFF, 0xFF, 0xFF), "White"},
+        {QColor(0x0F, 0x17, 0x2A), "Black"},
     }};
     for (const auto& spec : kColors) {
-        const QString name = QString::fromUtf8(spec.nameZh);
+        const QString name = QString::fromLatin1(spec.name);
         const QString tip = QStringLiteral("%1 (%2)").arg(name, spec.color.name().toUpper());
         auto* swatch = new StyleSwatchButton(spec.color, name, colorGroup_);
         connect(swatch, &QAbstractButton::clicked, this, [this, c = spec.color]() {
@@ -296,7 +649,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit strokeWidthSelected(px);
         });
-        registerTooltipTarget(btn, QStringLiteral("线宽 %1 px").arg(px));
+        const QString tip = QStringLiteral("Stroke Width: %1 px").arg(px);
+        btn->setAccessibleName(tip);
+        registerTooltipTarget(btn, tip);
         strokeLayout->addWidget(btn);
         strokeButtons_.push_back({px, btn});
     }
@@ -317,7 +672,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit fontSizeSelected(sz);
         });
-        registerTooltipTarget(btn, QStringLiteral("字号 %1 px").arg(sz));
+        const QString tip = QStringLiteral("Font Size: %1 px").arg(sz);
+        btn->setAccessibleName(tip);
+        registerTooltipTarget(btn, tip);
         fontLayout->addWidget(btn);
         fontButtons_.push_back({sz, btn});
     }
@@ -337,7 +694,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
         adjustSize();
         emit mosaicShapeSelected(core::MosaicShape::Brush);
     });
-    registerTooltipTarget(brushModeBtn_, QStringLiteral("马赛克画笔"));
+    const QString brushTip = QStringLiteral("Mosaic Brush");
+    brushModeBtn_->setAccessibleName(brushTip);
+    registerTooltipTarget(brushModeBtn_, brushTip);
     shapeLayout->addWidget(brushModeBtn_);
 
     rectModeBtn_ = new StyleOptionButton(QStringLiteral("Rect"), mosaicShapeGroup_);
@@ -348,7 +707,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
         adjustSize();
         emit mosaicShapeSelected(core::MosaicShape::Rect);
     });
-    registerTooltipTarget(rectModeBtn_, QStringLiteral("矩形马赛克"));
+    const QString rectTip = QStringLiteral("Mosaic Rectangle");
+    rectModeBtn_->setAccessibleName(rectTip);
+    registerTooltipTarget(rectModeBtn_, rectTip);
     shapeLayout->addWidget(rectModeBtn_);
     root->addWidget(mosaicShapeGroup_);
 
@@ -367,7 +728,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit mosaicBlockSizeSelected(b);
         });
-        registerTooltipTarget(btn, QStringLiteral("像素块大小 %1 px").arg(b));
+        const QString tip = QStringLiteral("Block Size: %1 px").arg(b);
+        btn->setAccessibleName(tip);
+        registerTooltipTarget(btn, tip);
         blockLayout->addWidget(btn);
         blockButtons_.push_back({b, btn});
     }
@@ -392,7 +755,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit mosaicBrushWidthSelected(bw);
         });
-        registerTooltipTarget(btn, QStringLiteral("画笔粗细 %1 px").arg(bw));
+        const QString tip = QStringLiteral("Brush Width: %1 px").arg(bw);
+        btn->setAccessibleName(tip);
+        registerTooltipTarget(btn, tip);
         brushLayout->addWidget(btn);
         brushButtons_.push_back({bw, btn});
     }
@@ -403,12 +768,29 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     setActiveTool(core::AnnotationTool::None);
 }
 
+AnnotationStyleBar::~AnnotationStyleBar() {
+    if (presetPopup_) {
+        presetPopup_->hide();
+        delete presetPopup_;
+        presetPopup_.clear();
+    }
+}
+
 void AnnotationStyleBar::registerTooltipTarget(QWidget* widget, const QString& tooltipText) {
     if (widget == nullptr) {
         return;
     }
     widget->installEventFilter(this);
     tooltipBindings_.push_back({widget, tooltipText});
+}
+
+void AnnotationStyleBar::updateTooltipText(QWidget* widget, const QString& tooltipText) {
+    for (auto& binding : tooltipBindings_) {
+        if (binding.widget == widget) {
+            binding.text = tooltipText;
+            return;
+        }
+    }
 }
 
 const AnnotationStyleBar::TooltipBinding* AnnotationStyleBar::tooltipTargetAtLocalPos(
@@ -436,13 +818,16 @@ const AnnotationStyleBar::TooltipBinding* AnnotationStyleBar::tooltipBindingFor(
 }
 
 void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
+    closePresetPopup();
     activeTool_ = tool;
 
+    const bool isArrow = (tool == core::AnnotationTool::Arrow);
     const bool isBoxOrArrow =
         (tool == core::AnnotationTool::Box || tool == core::AnnotationTool::Arrow);
     const bool isText = (tool == core::AnnotationTool::Text);
     const bool isMosaic = (tool == core::AnnotationTool::Mosaic);
 
+    arrowPresetGroup_->setVisible(isArrow);
     colorGroup_->setVisible(isBoxOrArrow || isText);
     strokeGroup_->setVisible(isBoxOrArrow);
     fontGroup_->setVisible(isText);
@@ -452,6 +837,9 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
 
     updateSwatchStates();
     updateOptionStates();
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
     adjustSize();
 }
 
@@ -463,6 +851,115 @@ void AnnotationStyleBar::setSelectedColor(const QColor& color) {
 void AnnotationStyleBar::setSelectedStrokeWidth(int widthLogicalPx) {
     selectedStrokeWidth_ = widthLogicalPx;
     updateOptionStates();
+}
+
+void AnnotationStyleBar::setSelectedArrowLinePreset(core::ArrowLinePreset preset) {
+    selectedArrowLinePreset_ = preset;
+    updateOptionStates();
+}
+
+bool AnnotationStyleBar::isPresetPopupOpen() const noexcept {
+    return presetPopup_ && presetPopup_->isVisible();
+}
+
+bool AnnotationStyleBar::isPresetPopupWidget(const QObject* obj) const noexcept {
+    if (obj == nullptr) {
+        return false;
+    }
+    if (obj == arrowPresetTrigger_) {
+        return true;
+    }
+    if (!presetPopup_) {
+        return false;
+    }
+    for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+        if (cur == presetPopup_.data()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AnnotationStyleBar::closePresetPopup() {
+    if (presetPopup_ && presetPopup_->isVisible()) {
+        presetPopup_->hide();
+    }
+    if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
+        trigger->setPopupOpen(false);
+    }
+}
+
+void AnnotationStyleBar::togglePresetPopup() {
+    if (isPresetPopupOpen()) {
+        closePresetPopup();
+    } else {
+        openPresetPopup();
+    }
+}
+
+void AnnotationStyleBar::openPresetPopup() {
+    if (!presetPopup_ || arrowPresetTrigger_ == nullptr || !arrowPresetTrigger_->isVisible()) {
+        return;
+    }
+
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* popup = static_cast<ArrowPresetPopup*>(presetPopup_.data());
+    popup->setSelectedPreset(selectedArrowLinePreset_);
+
+    const QRect anchorGlobal(arrowPresetTrigger_->mapToGlobal(QPoint(0, 0)),
+                             arrowPresetTrigger_->size());
+    QScreen* targetScreen = lastTargetScreen_.data();
+    if (targetScreen == nullptr) {
+        targetScreen = screen();
+    }
+    if (targetScreen == nullptr) {
+        targetScreen = QGuiApplication::screenAt(anchorGlobal.center());
+    }
+    if (targetScreen == nullptr) {
+        targetScreen = QGuiApplication::primaryScreen();
+    }
+
+    if (targetScreen != nullptr) {
+        if (popup->windowHandle() == nullptr) {
+            popup->createWinId();
+        }
+        if (QWindow* handle = popup->windowHandle()) {
+            handle->setScreen(targetScreen);
+        }
+    }
+
+    const QSize popupSize = popup->sizeHint();
+    popup->resize(popupSize);
+
+    const QRect monitorGeom = (targetScreen != nullptr)
+                                  ? targetScreen->geometry()
+                                  : (!lastMonitorLogicalBounds_.isEmpty()
+                                         ? lastMonitorLogicalBounds_
+                                         : QRect(0, 0, 1920, 1080));
+    const core::LogicalRect anchorRect{
+        anchorGlobal.x(), anchorGlobal.y(), anchorGlobal.width(), anchorGlobal.height()};
+    const core::LogicalRect monitorRect{
+        monitorGeom.x(), monitorGeom.y(), monitorGeom.width(), monitorGeom.height()};
+
+    const core::LogicalPoint pos = core::computeDropdownPosition(
+        anchorRect,
+        popupSize.width(),
+        popupSize.height(),
+        monitorRect,
+        kPopupGap,
+        toolbar_theme::kScreenMargin);
+
+    popup->move(pos.x, pos.y);
+    popup->show();
+    popup->raise();
+    popup->update();
+
+    if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
+        trigger->setPopupOpen(true);
+    }
 }
 
 void AnnotationStyleBar::setSelectedFontSize(int fontSizeLogicalPx) {
@@ -517,6 +1014,15 @@ void AnnotationStyleBar::updateOptionStates() {
     }
     setBtnActive(brushModeBtn_, selectedMosaicShape_ == core::MosaicShape::Brush);
     setBtnActive(rectModeBtn_, selectedMosaicShape_ == core::MosaicShape::Rect);
+
+    if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
+        trigger->setPreset(selectedArrowLinePreset_);
+        updateTooltipText(trigger, presetTooltipText(selectedArrowLinePreset_));
+    }
+    if (presetPopup_) {
+        static_cast<ArrowPresetPopup*>(presetPopup_.data())
+            ->setSelectedPreset(selectedArrowLinePreset_);
+    }
 }
 
 void AnnotationStyleBar::paintEvent(QPaintEvent* /*event*/) {
@@ -528,6 +1034,10 @@ bool AnnotationStyleBar::event(QEvent* event) {
     if (event != nullptr && tooltip_) {
         switch (event->type()) {
         case QEvent::HoverMove: {
+            if (isPresetPopupOpen()) {
+                tooltip_->dismissImmediately();
+                break;
+            }
             const auto* hoverEvent = static_cast<const QHoverEvent*>(event);
             const QPoint pos = hoverEvent->position().toPoint();
             if (const TooltipBinding* binding = tooltipTargetAtLocalPos(pos)) {
@@ -555,7 +1065,11 @@ bool AnnotationStyleBar::eventFilter(QObject* watched, QEvent* event) {
             case QEvent::Enter:
             case QEvent::HoverEnter:
             case QEvent::HoverMove:
-                tooltip_->requestForWidget(binding->widget, binding->text);
+                if (isPresetPopupOpen()) {
+                    tooltip_->dismissImmediately();
+                } else {
+                    tooltip_->requestForWidget(binding->widget, binding->text);
+                }
                 break;
             case QEvent::MouseButtonPress:
                 tooltip_->dismissImmediately();
@@ -569,6 +1083,7 @@ bool AnnotationStyleBar::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void AnnotationStyleBar::hideEvent(QHideEvent* event) {
+    closePresetPopup();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
@@ -576,6 +1091,7 @@ void AnnotationStyleBar::hideEvent(QHideEvent* event) {
 }
 
 void AnnotationStyleBar::moveEvent(QMoveEvent* event) {
+    closePresetPopup();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
@@ -585,9 +1101,13 @@ void AnnotationStyleBar::moveEvent(QMoveEvent* event) {
 void AnnotationStyleBar::positionRelativeToActionBar(const QRect& actionBarGeometry,
                                                      const QRect& monitorLogicalBounds,
                                                      QScreen* targetScreen) {
+    closePresetPopup();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+
+    lastTargetScreen_ = targetScreen;
+    lastMonitorLogicalBounds_ = monitorLogicalBounds;
 
     if (targetScreen != nullptr) {
         if (windowHandle() == nullptr) {
@@ -598,7 +1118,10 @@ void AnnotationStyleBar::positionRelativeToActionBar(const QRect& actionBarGeome
         }
     }
 
-    // Safeguard 5: always adjustSize() before clamping after tool/mode layout changes.
+    // Activate layout and adjustSize() before clamping so Box <-> Arrow width deltas clamp cleanly.
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
     adjustSize();
     const QSize barSize = sizeHint();
 

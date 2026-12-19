@@ -183,6 +183,8 @@ bool testAnnotationStyleSettingsPersistence() {
         ok &= expect(settings.annotationMosaicBlockSize() == 12, "Default mosaic block size");
         ok &= expect(settings.annotationMosaicShape() == QStringLiteral("brush"),
                      "Default mosaic shape");
+        ok &= expect(settings.annotationArrowLinePreset() == ArrowLinePreset::SolidArrow,
+                     "Default arrow/line preset must be SolidArrow");
 
         settings.setAnnotationColor(QStringLiteral("#22C55E"));
         settings.setAnnotationStrokeWidth(7);
@@ -190,6 +192,7 @@ bool testAnnotationStyleSettingsPersistence() {
         settings.setAnnotationMosaicBlockSize(18);
         settings.setAnnotationMosaicBrushWidth(44);
         settings.setAnnotationMosaicShape(QStringLiteral("rect"));
+        settings.setAnnotationArrowLinePreset(ArrowLinePreset::DashedLine);
     }
 
     {
@@ -203,6 +206,8 @@ bool testAnnotationStyleSettingsPersistence() {
         ok &= expect(reloaded.annotationMosaicBrushWidth() == 44, "Reloaded mosaic brush width");
         ok &= expect(reloaded.annotationMosaicShape() == QStringLiteral("rect"),
                      "Reloaded mosaic shape");
+        ok &= expect(reloaded.annotationArrowLinePreset() == ArrowLinePreset::DashedLine,
+                     "Reloaded arrow/line preset must persist as DashedLine");
     }
 
     std::error_code ec;
@@ -446,6 +451,96 @@ bool testUpdateAndDeleteCommandsPreserveZOrder() {
     return ok;
 }
 
+bool testArrowLinePresetsPlainLineHitTestAndUndoRedo() {
+    bool ok = true;
+
+    // Preset <-> style / key / display name round-trips
+    ok &= expect(headStyleForPreset(ArrowLinePreset::SolidArrow) == LineHeadStyle::Arrow &&
+                     strokeStyleForPreset(ArrowLinePreset::SolidArrow) == LineStrokeStyle::Solid &&
+                     arrowLinePresetToKey(ArrowLinePreset::SolidArrow) == "solid_arrow" &&
+                     arrowLinePresetDisplayName(ArrowLinePreset::SolidArrow) == "Solid Arrow",
+                 "SolidArrow preset mapping");
+
+    ok &= expect(headStyleForPreset(ArrowLinePreset::DashedArrow) == LineHeadStyle::Arrow &&
+                     strokeStyleForPreset(ArrowLinePreset::DashedArrow) == LineStrokeStyle::Dashed &&
+                     arrowLinePresetToKey(ArrowLinePreset::DashedArrow) == "dashed_arrow" &&
+                     arrowLinePresetDisplayName(ArrowLinePreset::DashedArrow) == "Dashed Arrow",
+                 "DashedArrow preset mapping");
+
+    ok &= expect(headStyleForPreset(ArrowLinePreset::SolidLine) == LineHeadStyle::None &&
+                     strokeStyleForPreset(ArrowLinePreset::SolidLine) == LineStrokeStyle::Solid &&
+                     arrowLinePresetToKey(ArrowLinePreset::SolidLine) == "solid_line" &&
+                     arrowLinePresetDisplayName(ArrowLinePreset::SolidLine) == "Solid Line",
+                 "SolidLine preset mapping");
+
+    ok &= expect(headStyleForPreset(ArrowLinePreset::DashedLine) == LineHeadStyle::None &&
+                     strokeStyleForPreset(ArrowLinePreset::DashedLine) == LineStrokeStyle::Dashed &&
+                     arrowLinePresetToKey(ArrowLinePreset::DashedLine) == "dashed_line" &&
+                     arrowLinePresetDisplayName(ArrowLinePreset::DashedLine) == "Dashed Line",
+                 "DashedLine preset mapping");
+
+    ok &= expect(arrowLinePresetFromKey("  DASHED_ARROW  ") == ArrowLinePreset::DashedArrow,
+                 "Case-insensitive & trimmed key parsing for dashed_arrow");
+    ok &= expect(arrowLinePresetFromKey("solid_line") == ArrowLinePreset::SolidLine,
+                 "Key parsing for solid_line");
+    ok &= expect(arrowLinePresetFromKey("Dashed_Line") == ArrowLinePreset::DashedLine,
+                 "Key parsing for dashed_line");
+    ok &= expect(arrowLinePresetFromKey("unknown_preset") == ArrowLinePreset::SolidArrow,
+                 "Unknown preset key must safely default to SolidArrow");
+
+    ok &= expect(arrowLinePresetFromStyles(LineHeadStyle::None, LineStrokeStyle::Dashed) ==
+                     ArrowLinePreset::DashedLine,
+                 "arrowLinePresetFromStyles(None, Dashed) == DashedLine");
+
+    // Plain Line hit-testing: misses phantom arrowhead wing area, still hits shaft & endpoints
+    AnnotationDocument doc;
+    CommandStack stack;
+    const ArrowAnnotation plainLine{
+        .start = {100, 100},
+        .end = {300, 100},
+        .color = {59, 130, 246, 255},
+        .strokeWidthPx = 6,
+        .headStyle = LineHeadStyle::None,
+        .strokeStyle = LineStrokeStyle::Dashed,
+    };
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{plainLine}));
+
+    ok &= expect(hitTestDocument(doc, {200, 103}, std::nullopt, 8, 4).handle == AnnotationHandle::Body,
+                 "Plain Line shaft midpoint must hit Body");
+    ok &= expect(!hitTestDocument(doc, {282, 109}, std::nullopt, 8, 4).hit(),
+                 "Plain Line must miss phantom arrowhead wing area (y=109, 9px off 6px shaft)");
+    ok &= expect(hitTestDocument(doc, {102, 99}, 0, 8, 4).handle == AnnotationHandle::ArrowStart,
+                 "Selected Plain Line must still hit ArrowStart handle");
+    ok &= expect(hitTestDocument(doc, {298, 102}, 0, 8, 4).handle == AnnotationHandle::ArrowEnd,
+                 "Selected Plain Line must still hit ArrowEnd handle");
+
+    // Operator== detects preset style changes and UpdateAnnotationCommand undoes/redoes cleanly
+    ArrowAnnotation switchedToSolidArrow = plainLine;
+    switchedToSolidArrow.headStyle = LineHeadStyle::Arrow;
+    switchedToSolidArrow.strokeStyle = LineStrokeStyle::Solid;
+    ok &= expect(plainLine != switchedToSolidArrow,
+                 "ArrowAnnotation operator== must detect headStyle / strokeStyle changes");
+
+    stack.execute(std::make_unique<UpdateAnnotationCommand>(
+        doc, 0, AnnotationItem{plainLine}, AnnotationItem{switchedToSolidArrow}));
+    ok &= expect(*doc.at(0) == AnnotationItem{switchedToSolidArrow},
+                 "Live preset switch applied via UpdateAnnotationCommand");
+    ok &= expect(hitTestDocument(doc, {282, 109}, std::nullopt, 8, 4).handle == AnnotationHandle::Body,
+                 "After switching to SolidArrow, arrowhead wing area now hits Body");
+
+    ok &= expect(stack.undo(), "Undo live preset switch");
+    ok &= expect(*doc.at(0) == AnnotationItem{plainLine},
+                 "Undo restores DashedLine headStyle and strokeStyle");
+    ok &= expect(!hitTestDocument(doc, {282, 109}, std::nullopt, 8, 4).hit(),
+                 "After undo back to DashedLine, arrowhead wing misses again");
+
+    ok &= expect(stack.redo(), "Redo live preset switch");
+    ok &= expect(*doc.at(0) == AnnotationItem{switchedToSolidArrow},
+                 "Redo re-applies SolidArrow preset");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -460,6 +555,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testArrowHitTestEndpointDragAndVectorMove();
     allPassed &= testTextHitTestNegativeMoveZOrderAndMosaicExclusion();
     allPassed &= testUpdateAndDeleteCommandsPreserveZOrder();
+    allPassed &= testArrowLinePresetsPlainLineHitTestAndUndoRedo();
 
     if (!allPassed) {
         return EXIT_FAILURE;

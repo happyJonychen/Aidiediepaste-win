@@ -64,6 +64,7 @@ private:
     void onScreenChanged(QScreen* newScreen);
 
     void copyToClipboard();
+    void copyAsFile();
     void saveToFile();
 
     QImage image_;

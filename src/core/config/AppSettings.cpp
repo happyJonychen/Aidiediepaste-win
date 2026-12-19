@@ -19,6 +19,7 @@ constexpr auto kAnnotationFontSizeKey = "Annotation/font_size";
 constexpr auto kAnnotationMosaicBlockSizeKey = "Annotation/mosaic_block_size";
 constexpr auto kAnnotationMosaicBrushWidthKey = "Annotation/mosaic_brush_width";
 constexpr auto kAnnotationMosaicShapeKey = "Annotation/mosaic_shape";
+constexpr auto kAnnotationArrowLinePresetKey = "Annotation/arrow_line_preset";
 
 } // namespace
 
@@ -224,6 +225,22 @@ void AppSettings::setAnnotationMosaicShape(const QString& shape) {
     settings_.setValue(QString::fromLatin1(kAnnotationMosaicShapeKey),
                        normalized == QStringLiteral("rect") ? QStringLiteral("rect")
                                                             : QStringLiteral("brush"));
+    settings_.sync();
+}
+
+ArrowLinePreset AppSettings::annotationArrowLinePreset() const {
+    const QString raw =
+        settings_
+            .value(QString::fromLatin1(kAnnotationArrowLinePresetKey),
+                   QStringLiteral("solid_arrow"))
+            .toString();
+    return arrowLinePresetFromKey(raw.toStdString());
+}
+
+void AppSettings::setAnnotationArrowLinePreset(ArrowLinePreset preset) {
+    const std::string_view key = arrowLinePresetToKey(preset);
+    settings_.setValue(QString::fromLatin1(kAnnotationArrowLinePresetKey),
+                       QString::fromLatin1(key.data(), static_cast<qsizetype>(key.size())));
     settings_.sync();
 }
 

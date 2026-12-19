@@ -1,4 +1,5 @@
 #include "core/capture/CaptureSession.h"
+#include "core/capture/SubElementFilter.h"
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
 
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -216,7 +218,11 @@ bool testWindowAutoDetectHoverAndDesktopFallback() {
     const PhysicalRect topDialog{200, 150, 400, 300};        // Z-order 0 (topmost)
     const PhysicalRect bgWindow{0, 0, 1920, 1080};           // Z-order 1 (behind dialog)
     const PhysicalRect leftMonitorApp{-1600, 100, 800, 600}; // On negative-X secondary monitor
-    session.setWindowCandidates({topDialog, bgWindow, leftMonitorApp});
+    session.setWindowCandidates({
+        WindowCandidate{.nativeHandle = 0x1001, .bounds = topDialog},
+        WindowCandidate{.nativeHandle = 0x1002, .bounds = bgWindow},
+        WindowCandidate{.nativeHandle = 0x1003, .bounds = leftMonitorApp},
+    });
 
     // Overlap: topmost window wins over background window
     ok &= expect(session.updateHoverWindow({300, 250}),
@@ -260,7 +266,10 @@ bool testWindowClickToLockVsDragOverrideAndCancel() {
 
     const PhysicalRect maximizedPrimary{0, 0, 3840, 2160};
     const PhysicalRect smallWindow{100, 100, 600, 400};
-    session.setWindowCandidates({smallWindow, maximizedPrimary});
+    session.setWindowCandidates({
+        WindowCandidate{.nativeHandle = 0x2001, .bounds = smallWindow},
+        WindowCandidate{.nativeHandle = 0x2002, .bounds = maximizedPrimary},
+    });
 
     // 1. Single-click with tiny sub-threshold jitter locks hovered window into Adjusting
     ok &= expect(session.updateHoverWindow({250, 250}), "Hover smallWindow");
@@ -333,6 +342,196 @@ bool testWindowClickToLockVsDragOverrideAndCancel() {
     return ok;
 }
 
+bool testSubElementSanitization() {
+    bool ok = true;
+    const PhysicalRect parent{100, 100, 1000, 800}; // right=1100, bottom=900
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double infVal = std::numeric_limits<double>::infinity();
+
+    const std::vector<RawSubElementRect> raw = {
+        {nanVal, 120.0, 300.0, 200.0},            // NaN -> drop
+        {120.0, infVal, 300.0, 200.0},            // +Inf -> drop
+        {-infVal, 120.0, 300.0, 200.0},           // -Inf -> drop
+        {120.0, 120.0, 2'000'000.0, 200.0},       // Extreme coord -> drop
+        {400.0, 200.0, 300.0, 250.0},             // Inverted X -> drop
+        {200.0, 300.0, 300.0, 300.0},             // Zero height -> drop
+        {120.0, 120.0, 127.0, 160.0},             // Tiny width 7 < 8 -> drop
+        {120.0, 120.0, 160.0, 127.0},             // Tiny height 7 < 8 -> drop
+        {100.0, 100.0, 1100.0, 900.0},            // Exact parent-identical -> drop
+        {50.0, 50.0, 1200.0, 1000.0},             // Clips to exact parent -> drop
+        {200.0, 200.0, 600.0, 500.0},             // Valid 400x300 (area 120000)
+        {50.4, 90.6, 200.4, 200.6},               // Rounds to {50,91,200,201}, clips to {100,100,100,101} (area 10100)
+        {300.0, 300.0, 400.0, 350.0},             // Valid 100x50 (area 5000)
+        {300.0, 300.0, 400.0, 350.0},             // Duplicate -> drop
+    };
+
+    const std::vector<PhysicalRect> clean = sanitizeSubElementRects(raw, parent);
+    ok &= expect(clean.size() == 3, "Sanitizer must keep exactly 3 valid deduplicated sub-rects");
+    if (clean.size() == 3) {
+        ok &= expect(clean[0] == PhysicalRect{300, 300, 100, 50},
+                     "Smallest sub-element must sort first");
+        ok &= expect(clean[1] == PhysicalRect{100, 100, 100, 101},
+                     "Overhanging rect must round and clip strictly to parent");
+        ok &= expect(clean[2] == PhysicalRect{200, 200, 400, 300},
+                     "Largest sub-element must sort last");
+    }
+
+    // 64-bit area comparison check (> INT32_MAX without signed 32-bit overflow)
+    const PhysicalRect hugeParent{0, 0, 100000, 100000};
+    const std::vector<RawSubElementRect> hugeRaw = {
+        {0.0, 0.0, 60000.0, 50000.0}, // area = 3,000,000,000
+        {0.0, 0.0, 50000.0, 50000.0}, // area = 2,500,000,000
+    };
+    const std::vector<PhysicalRect> hugeClean = sanitizeSubElementRects(hugeRaw, hugeParent);
+    ok &= expect(hugeClean.size() == 2 &&
+                     hugeClean[0] == PhysicalRect{0, 0, 50000, 50000} &&
+                     hugeClean[1] == PhysicalRect{0, 0, 60000, 50000},
+                 "64-bit area sort must order > INT32_MAX rects without overflow");
+    return ok;
+}
+
+bool testSubElementZOrderIsolationAndSmallestArea() {
+    CaptureSession session;
+    bool ok = true;
+    ok &= expect(session.beginCapture(), "beginCapture");
+    ok &= expect(session.onMonitorsCaptured(makeMixedDpiMonitors()), "onMonitorsCaptured");
+
+    const PhysicalRect fgDialog{200, 150, 400, 300}; // Z-order 0 (foreground)
+    const PhysicalRect bgWindow{0, 0, 1920, 1080};   // Z-order 1 (background)
+    constexpr std::uintptr_t kDialogHandle = 0x3001;
+    constexpr std::uintptr_t kBgHandle = 0x3002;
+    session.setWindowCandidates({
+        WindowCandidate{.nativeHandle = kDialogHandle, .bounds = fgDialog},
+        WindowCandidate{.nativeHandle = kBgHandle, .bounds = bgWindow},
+    });
+
+    const PhysicalRect bgHiddenBtn{250, 200, 80, 40};  // Lies underneath fgDialog!
+    const PhysicalRect bgVisibleBtn{20, 20, 100, 50};  // Visible outside fgDialog
+    const PhysicalRect bgToolbar{0, 0, 1920, 80};      // Encloses bgVisibleBtn
+    session.setSubElementsForWindow(kBgHandle, {bgToolbar, bgHiddenBtn, bgVisibleBtn});
+    ok &= expect(session.hasSubElementsForWindow(kBgHandle),
+                 "hasSubElementsForWindow must be true after caching");
+
+    // 1. Strict Z-order isolation: cursor inside fgDialog must NEVER pick bgWindow's hidden button
+    ok &= expect(session.updateHoverWindow({270, 210}), "Hover inside fgDialog");
+    ok &= expect(session.hoveredTopLevelWindow().has_value() &&
+                     session.hoveredTopLevelWindow()->nativeHandle == kDialogHandle,
+                 "Top-level hovered window must be fgDialog");
+    ok &= expect(session.hoveredWindowRect() == fgDialog,
+                 "Foreground dialog must block background window sub-elements");
+
+    // 2. UIPI elevated-window empty cache fallback: empty vector still marks window as scanned
+    session.setSubElementsForWindow(kDialogHandle, {});
+    ok &= expect(session.hasSubElementsForWindow(kDialogHandle),
+                 "Empty UIPI fallback cache must still mark window scanned");
+    ok &= expect(!session.updateHoverWindow({280, 220}) && session.hoveredWindowRect() == fgDialog,
+                 "UIPI fallback window must highlight top-level bounds cleanly");
+
+    // 3. Smallest containing sub-element wins on visible area of bgWindow
+    ok &= expect(session.updateHoverWindow({40, 40}), "Move onto bgVisibleBtn");
+    ok &= expect(session.hoveredTopLevelWindow().has_value() &&
+                     session.hoveredTopLevelWindow()->nativeHandle == kBgHandle,
+                 "Top-level hovered window must now be bgWindow");
+    ok &= expect(session.hoveredWindowRect() == bgVisibleBtn,
+                 "Smallest containing sub-element must win over larger enclosing toolbar");
+
+    // 4. Cursor inside bgWindow but outside all sub-elements falls back cleanly to bgWindow bounds
+    ok &= expect(session.updateHoverWindow({1000, 800}), "Move to empty region of bgWindow");
+    ok &= expect(session.hoveredWindowRect() == bgWindow,
+                 "Missing all sub-elements must fall back cleanly to top-level window bounds");
+
+    // 5. Bare desktop fallback has nativeHandle == 0
+    ok &= expect(session.updateHoverWindow({2500, 1500}), "Move to bare desktop");
+    ok &= expect(session.hoveredTopLevelWindow().has_value() &&
+                     session.hoveredTopLevelWindow()->nativeHandle == 0 &&
+                     session.hoveredWindowRect() == PhysicalRect{0, 0, 3840, 2160},
+                 "Bare desktop fallback must have nativeHandle == 0 and monitor bounds");
+    return ok;
+}
+
+bool testHoverHierarchyTabCyclingAndReset() {
+    CaptureSession session;
+    bool ok = true;
+    ok &= expect(session.beginCapture(), "beginCapture");
+    ok &= expect(session.onMonitorsCaptured(makeMixedDpiMonitors()), "onMonitorsCaptured");
+
+    const PhysicalRect winRect{0, 0, 1920, 1080};
+    constexpr std::uintptr_t kWinHandle = 0x4001;
+    session.setWindowCandidates({WindowCandidate{.nativeHandle = kWinHandle, .bounds = winRect}});
+
+    const PhysicalRect button{120, 60, 80, 32};
+    const PhysicalRect siblingButton{300, 60, 80, 32};
+    const PhysicalRect toolbar{0, 40, 1920, 64};
+    const PhysicalRect panel{0, 40, 1920, 400};
+    session.setSubElementsForWindow(kWinHandle, {panel, toolbar, button, siblingButton});
+
+    // 1. Initial hover lands on smallest containing sub-element (button)
+    ok &= expect(session.updateHoverWindow({150, 75}), "Hover button");
+    ok &= expect(session.hoveredWindowRect() == button, "Initial hover must select button");
+
+    // 2. Tab steps upward: button -> toolbar -> panel -> winRect -> wrap to button
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == toolbar,
+                 "Tab 1 must step to toolbar");
+
+    // Small cursor tremor inside the exact same containing stack preserves cycled level (toolbar)
+    ok &= expect(!session.updateHoverWindow({154, 77}) && session.hoveredWindowRect() == toolbar,
+                 "Hand tremor inside same stack must preserve Tab-cycled toolbar");
+
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == panel,
+                 "Tab 2 must step to panel");
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == winRect,
+                 "Tab 3 must step to top-level window");
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == button,
+                 "Tab 4 must wrap back to button");
+
+    // 3. Moving to a different containing stack resets cycle index cleanly to 0
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == toolbar,
+                 "Step to toolbar before moving to sibling button");
+    ok &= expect(session.updateHoverWindow({320, 75}) && session.hoveredWindowRect() == siblingButton,
+                 "Moving to sibling button must reset cycle index to 0 (siblingButton)");
+
+    // 4. Fresh async sub-elements arriving for the hovered window reset cycle index to 0
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == toolbar,
+                 "Step to toolbar before async refresh");
+    session.setSubElementsForWindow(kWinHandle, {panel, toolbar, button, siblingButton});
+    ok &= expect(session.updateHoverWindow({320, 75}) && session.hoveredWindowRect() == siblingButton,
+                 "Async sub-element arrival must reset cycle index to 0");
+
+    // 5. Single-rect stack returns false from cycleHoverHierarchy()
+    ok &= expect(session.updateHoverWindow({1000, 900}) && session.hoveredWindowRect() == winRect,
+                 "Hover single-rect area of window");
+    ok &= expect(!session.cycleHoverHierarchy() && session.hoveredWindowRect() == winRect,
+                 "Single-rect stack must return false on Tab cycle");
+
+    // 6. Clicking while cycled to toolbar locks toolbar cleanly into Adjusting
+    ok &= expect(session.updateHoverWindow({150, 75}), "Hover button");
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == toolbar,
+                 "Cycle to toolbar");
+    session.beginDrag({150, 75}, 10, 8);
+    session.endDrag();
+    ok &= expect(session.state() == CaptureState::Adjusting && session.selection() == toolbar,
+                 "Click after Tab cycle must lock toolbar rect into Adjusting");
+
+    // 7. History mode suppresses both Tier 1 and Tier 2 hover + Tab cycling
+    session.clearSelection();
+    ok &= expect(session.updateHoverWindow({150, 75}) && session.hoveredWindowRect() == button,
+                 "Hover resumes after clearSelection");
+    session.setWindowHoverEnabled(false);
+    ok &= expect(!session.hoveredWindowRect().has_value() &&
+                     !session.hoveredTopLevelWindow().has_value(),
+                 "History mode clears hover rect and top-level window");
+    ok &= expect(!session.updateHoverWindow({150, 75}) && !session.cycleHoverHierarchy(),
+                 "History mode suppresses hover updates and Tab cycling");
+
+    // 8. finishSession() clears cached sub-elements cleanly
+    session.finishSession();
+    ok &= expect(!session.hasSubElementsForWindow(kWinHandle) &&
+                     session.windowCandidates().empty() &&
+                     !session.hoveredTopLevelWindow().has_value(),
+                 "finishSession must clear all Tier 1 and Tier 2 caches");
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -345,11 +544,14 @@ int main(int argc, char* argv[]) {
     allPassed &= testExtendedAppSettingsSchema();
     allPassed &= testWindowAutoDetectHoverAndDesktopFallback();
     allPassed &= testWindowClickToLockVsDragOverrideAndCancel();
+    allPassed &= testSubElementSanitization();
+    allPassed &= testSubElementZOrderIsolationAndSmallestArea();
+    allPassed &= testHoverHierarchyTabCyclingAndReset();
 
     if (!allPassed) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All CaptureSession and M2 AppSettings tests passed.\n";
+    std::cout << "All CaptureSession, SubElement, and M2 AppSettings tests passed.\n";
     return EXIT_SUCCESS;
 }

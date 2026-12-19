@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -50,6 +51,124 @@ enum class MosaicShape {
     Rect,
 };
 
+enum class LineHeadStyle {
+    Arrow,
+    None,
+};
+
+enum class LineStrokeStyle {
+    Solid,
+    Dashed,
+};
+
+enum class ArrowLinePreset {
+    SolidArrow,
+    DashedArrow,
+    SolidLine,
+    DashedLine,
+};
+
+[[nodiscard]] constexpr LineHeadStyle headStyleForPreset(ArrowLinePreset preset) noexcept {
+    switch (preset) {
+    case ArrowLinePreset::SolidArrow:
+    case ArrowLinePreset::DashedArrow:
+        return LineHeadStyle::Arrow;
+    case ArrowLinePreset::SolidLine:
+    case ArrowLinePreset::DashedLine:
+        return LineHeadStyle::None;
+    }
+    return LineHeadStyle::Arrow;
+}
+
+[[nodiscard]] constexpr LineStrokeStyle strokeStyleForPreset(ArrowLinePreset preset) noexcept {
+    switch (preset) {
+    case ArrowLinePreset::SolidArrow:
+    case ArrowLinePreset::SolidLine:
+        return LineStrokeStyle::Solid;
+    case ArrowLinePreset::DashedArrow:
+    case ArrowLinePreset::DashedLine:
+        return LineStrokeStyle::Dashed;
+    }
+    return LineStrokeStyle::Solid;
+}
+
+[[nodiscard]] constexpr ArrowLinePreset arrowLinePresetFromStyles(
+    LineHeadStyle head,
+    LineStrokeStyle stroke) noexcept {
+    if (head == LineHeadStyle::None) {
+        return stroke == LineStrokeStyle::Dashed ? ArrowLinePreset::DashedLine
+                                                 : ArrowLinePreset::SolidLine;
+    }
+    return stroke == LineStrokeStyle::Dashed ? ArrowLinePreset::DashedArrow
+                                             : ArrowLinePreset::SolidArrow;
+}
+
+[[nodiscard]] constexpr std::string_view arrowLinePresetToKey(ArrowLinePreset preset) noexcept {
+    switch (preset) {
+    case ArrowLinePreset::SolidArrow:
+        return "solid_arrow";
+    case ArrowLinePreset::DashedArrow:
+        return "dashed_arrow";
+    case ArrowLinePreset::SolidLine:
+        return "solid_line";
+    case ArrowLinePreset::DashedLine:
+        return "dashed_line";
+    }
+    return "solid_arrow";
+}
+
+[[nodiscard]] constexpr std::string_view arrowLinePresetDisplayName(
+    ArrowLinePreset preset) noexcept {
+    switch (preset) {
+    case ArrowLinePreset::SolidArrow:
+        return "Solid Arrow";
+    case ArrowLinePreset::DashedArrow:
+        return "Dashed Arrow";
+    case ArrowLinePreset::SolidLine:
+        return "Solid Line";
+    case ArrowLinePreset::DashedLine:
+        return "Dashed Line";
+    }
+    return "Solid Arrow";
+}
+
+[[nodiscard]] constexpr ArrowLinePreset arrowLinePresetFromKey(std::string_view key) noexcept {
+    const auto isWs = [](char ch) noexcept {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+    while (!key.empty() && isWs(key.front())) {
+        key.remove_prefix(1);
+    }
+    while (!key.empty() && isWs(key.back())) {
+        key.remove_suffix(1);
+    }
+
+    const auto eqAscii = [](std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + ('a' - 'A')) : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] + ('a' - 'A')) : b[i];
+            if (ca != cb) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (eqAscii(key, "dashed_arrow")) {
+        return ArrowLinePreset::DashedArrow;
+    }
+    if (eqAscii(key, "solid_line")) {
+        return ArrowLinePreset::SolidLine;
+    }
+    if (eqAscii(key, "dashed_line")) {
+        return ArrowLinePreset::DashedLine;
+    }
+    return ArrowLinePreset::SolidArrow;
+}
+
 // All annotation coordinates and stroke/font/block sizes are stored in global physical pixels
 // so preview and exported Copy/Save output are 100% pixel-locked across mixed-DPI monitors.
 
@@ -66,6 +185,8 @@ struct ArrowAnnotation {
     PhysicalPoint end;
     RgbaColor color;
     int strokeWidthPx = 3;
+    LineHeadStyle headStyle = LineHeadStyle::Arrow;
+    LineStrokeStyle strokeStyle = LineStrokeStyle::Solid;
 
     [[nodiscard]] constexpr bool operator==(const ArrowAnnotation&) const noexcept = default;
 };
@@ -188,15 +309,18 @@ using AnnotationItem =
                 };
             } else if constexpr (std::is_same_v<T, ArrowAnnotation>) {
                 const PhysicalRect base = PhysicalRect::fromPoints(shape.start, shape.end);
-                const double dx = static_cast<double>(shape.end.x - shape.start.x);
-                const double dy = static_cast<double>(shape.end.y - shape.start.y);
-                const double len = std::hypot(dx, dy);
-                const double headLen = std::clamp(
-                    static_cast<double>(std::max(1, shape.strokeWidthPx)) * 4.2,
-                    12.0,
-                    std::max(12.0, len * 0.65));
-                const int pad =
-                    static_cast<int>(std::ceil(headLen * 0.6)) + std::max(1, shape.strokeWidthPx) + 6;
+                const int stroke = std::max(1, shape.strokeWidthPx);
+                int pad = (stroke + 1) / 2 + 6;
+                if (shape.headStyle == LineHeadStyle::Arrow) {
+                    const double dx = static_cast<double>(shape.end.x - shape.start.x);
+                    const double dy = static_cast<double>(shape.end.y - shape.start.y);
+                    const double len = std::hypot(dx, dy);
+                    const double headLen = std::clamp(
+                        static_cast<double>(stroke) * 4.2,
+                        12.0,
+                        std::max(12.0, len * 0.65));
+                    pad = static_cast<int>(std::ceil(headLen * 0.6)) + stroke + 6;
+                }
                 return {
                     base.x - pad,
                     base.y - pad,

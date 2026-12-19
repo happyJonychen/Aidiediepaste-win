@@ -40,6 +40,7 @@ signals:
     void redoRequested();
     void pinRequested();
     void copyRequested();
+    void copyAsFileRequested();
     void saveRequested();
     void cancelRequested();
 

@@ -13,6 +13,7 @@ public:
     ~WinClipboardService() override = default;
 
     [[nodiscard]] ClipboardResult copyImage(const QImage& image) override;
+    [[nodiscard]] ClipboardResult copyFilePath(const std::string& utf8FilePath) override;
     [[nodiscard]] ClipboardReadResult readImage() override;
 };
 

@@ -75,27 +75,27 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
     };
 
     boxButton_ = addToolButton(ToolbarIconKind::Box,
-                               QStringLiteral("画框"),
-                               QStringLiteral("画框"),
+                               QStringLiteral("Box"),
+                               QStringLiteral("Box"),
                                core::AnnotationTool::Box);
     arrowButton_ = addToolButton(ToolbarIconKind::Arrow,
-                                 QStringLiteral("箭头"),
-                                 QStringLiteral("箭头"),
+                                 QStringLiteral("Arrow / Line"),
+                                 QStringLiteral("Arrow / Line"),
                                  core::AnnotationTool::Arrow);
     textButton_ = addToolButton(ToolbarIconKind::Text,
-                                QStringLiteral("文字"),
-                                QStringLiteral("文字"),
+                                QStringLiteral("Text"),
+                                QStringLiteral("Text"),
                                 core::AnnotationTool::Text);
     mosaicButton_ = addToolButton(ToolbarIconKind::Mosaic,
-                                  QStringLiteral("马赛克"),
-                                  QStringLiteral("马赛克"),
+                                  QStringLiteral("Mosaic"),
+                                  QStringLiteral("Mosaic"),
                                   core::AnnotationTool::Mosaic);
 
     mainLayout->addWidget(new ToolbarDivider(this));
 
     undoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Undo,
-                                                       QStringLiteral("撤销"),
-                                                       QStringLiteral("撤销 (Ctrl+Z)"),
+                                                       QStringLiteral("Undo"),
+                                                       QStringLiteral("Undo (Ctrl+Z)"),
                                                        ToolbarButtonRole::Normal,
                                                        this));
     undoButton_->setEnabled(false);
@@ -103,8 +103,8 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
     mainLayout->addWidget(undoButton_);
 
     redoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Redo,
-                                                       QStringLiteral("重做"),
-                                                       QStringLiteral("重做 (Ctrl+Y)"),
+                                                       QStringLiteral("Redo"),
+                                                       QStringLiteral("Redo (Ctrl+Y)"),
                                                        ToolbarButtonRole::Normal,
                                                        this));
     redoButton_->setEnabled(false);
@@ -120,24 +120,33 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
     mainLayout->addLayout(extensionLayout_);
 
     auto* pinButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Pin,
-                                                           QStringLiteral("贴图到屏幕"),
-                                                           QStringLiteral("贴图到屏幕 (Ctrl+T)"),
+                                                           QStringLiteral("Pin to Screen"),
+                                                           QStringLiteral("Pin to Screen (Ctrl+T)"),
                                                            ToolbarButtonRole::Normal,
                                                            this));
     connect(pinButton, &QAbstractButton::clicked, this, &CaptureActionBar::pinRequested);
     extensionLayout_->addWidget(pinButton);
 
     auto* saveButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Save,
-                                                            QStringLiteral("保存到文件"),
-                                                            QStringLiteral("保存到文件 (Ctrl+S)"),
+                                                            QStringLiteral("Save to File"),
+                                                            QStringLiteral("Save to File (Ctrl+S)"),
                                                             ToolbarButtonRole::Normal,
                                                             this));
     connect(saveButton, &QAbstractButton::clicked, this, &CaptureActionBar::saveRequested);
     mainLayout->addWidget(saveButton);
 
+    auto* copyAsFileButton =
+        registerButton(new ToolbarIconButton(ToolbarIconKind::CopyAsFile,
+                                             QStringLiteral("Copy as File"),
+                                             QStringLiteral("Copy as File (Ctrl+Shift+C)"),
+                                             ToolbarButtonRole::Normal,
+                                             this));
+    connect(copyAsFileButton, &QAbstractButton::clicked, this, &CaptureActionBar::copyAsFileRequested);
+    mainLayout->addWidget(copyAsFileButton);
+
     auto* cancelButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Cancel,
-                                                              QStringLiteral("取消截图"),
-                                                              QStringLiteral("取消截图 (Esc)"),
+                                                              QStringLiteral("Cancel Capture"),
+                                                              QStringLiteral("Cancel Capture (Esc)"),
                                                               ToolbarButtonRole::Danger,
                                                               this));
     connect(cancelButton, &QAbstractButton::clicked, this, &CaptureActionBar::cancelRequested);
@@ -145,8 +154,8 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
 
     auto* copyButton =
         registerButton(new ToolbarIconButton(ToolbarIconKind::Copy,
-                                             QStringLiteral("复制到剪贴板"),
-                                             QStringLiteral("复制到剪贴板 (Ctrl+C / Enter)"),
+                                             QStringLiteral("Copy to Clipboard"),
+                                             QStringLiteral("Copy to Clipboard (Ctrl+C / Enter)"),
                                              ToolbarButtonRole::PrimaryConfirm,
                                              this));
     connect(copyButton, &QAbstractButton::clicked, this, &CaptureActionBar::copyRequested);

@@ -2,6 +2,7 @@
 
 #include "core/config/AppSettings.h"
 #include "core/version/AppInfo.h"
+#include "platform/IStartupManager.h"
 #include "ui/AboutDialog.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/SettingsDialog.h"
@@ -31,11 +32,13 @@ QString formatMenuLabel(const QString& baseText, const std::string& hotkey) {
 
 TrayController::TrayController(core::AppSettings& settings,
                                HotkeyCoordinator& hotkeyCoordinator,
+                               platform::IStartupManager& startupManager,
                                std::function<bool()> isCaptureActiveFn,
                                QObject* parent)
     : QObject(parent),
       settings_(settings),
       hotkeyCoordinator_(hotkeyCoordinator),
+      startupManager_(startupManager),
       isCaptureActiveFn_(std::move(isCaptureActiveFn)),
       trayIcon_(this) {}
 
@@ -193,7 +196,7 @@ void TrayController::onSettingsTriggered() {
     }
 
     if (!settingsDialog_) {
-        settingsDialog_ = new SettingsDialog(settings_, hotkeyCoordinator_);
+        settingsDialog_ = new SettingsDialog(settings_, hotkeyCoordinator_, startupManager_);
         settingsDialog_->setAttribute(Qt::WA_DeleteOnClose, true);
     }
     settingsDialog_->show();

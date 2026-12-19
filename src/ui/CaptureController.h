@@ -4,8 +4,10 @@
 #include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/annotation/CommandStack.h"
+#include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
 #include "platform/IScreenCapturer.h"
+#include "ui/CaptureHistoryStorage.h"
 
 #include <QColor>
 #include <QImage>
@@ -14,7 +16,9 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 class QScreen;
@@ -25,6 +29,7 @@ class AppSettings;
 
 namespace aidiediepaste::platform {
 class IClipboardService;
+class ISubElementDetector;
 class IWindowDetector;
 }
 
@@ -46,6 +51,7 @@ public:
     CaptureController(core::AppSettings& settings,
                       platform::IScreenCapturer& capturer,
                       platform::IWindowDetector& windowDetector,
+                      platform::ISubElementDetector& subElementDetector,
                       platform::IClipboardService& clipboard,
                       QObject* parent = nullptr);
     ~CaptureController() override;
@@ -66,6 +72,12 @@ public:
     // Waits for any in-flight async PNG/JPEG disk save jobs during application shutdown.
     void waitForPendingSaves();
 
+    // Delayed startup cleanup of orphaned history folders from crashed prior runs.
+    void scheduleOrphanHistoryCleanup();
+
+    // Removes this run's ephemeral %TEMP% history folder (call after QThreadPool::waitForDone()).
+    void cleanupHistoryStorage();
+
 signals:
     void statusNotification(const QString& title, const QString& message, bool isError);
     void pinImageReady(const QImage& image,
@@ -81,6 +93,11 @@ private:
         TrayMenu,
     };
 
+    struct SessionSlotDraft {
+        core::PhysicalRect selection;
+        std::vector<core::AnnotationItem> annotations;
+    };
+
     void beginCaptureNow(Clock::time_point triggerTime, TriggerSource source);
     void loadAnnotationPreferences();
     void syncSelectionAndHoverToOverlays();
@@ -92,6 +109,13 @@ private:
     [[nodiscard]] core::AnnotationTool effectiveStyleTool() const noexcept;
     void updateActionBarPosition();
     void updateUndoRedoUi();
+    void updateHistoryBadgeToOverlays();
+    void navigateHistoryOlder();
+    void navigateHistoryNewer();
+    [[nodiscard]] bool switchToHistorySlot(std::uint64_t targetEntryId);
+    void recordOrUpdateHistoryBeforeEndSession();
+    void cancelPendingSubElementScan();
+    void requestSubElementsForHoveredWindowIfNeeded();
     void refreshHoverCursors(core::PhysicalPoint globalPos);
     [[nodiscard]] int annotationHitMarginPhysical(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] int annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept;
@@ -105,6 +129,7 @@ private:
     [[nodiscard]] CaptureOverlayWidget* overlayContaining(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] bool hasActiveInlineText() const noexcept;
     [[nodiscard]] bool isEventFromInlineText(const QObject* watched) const noexcept;
+    [[nodiscard]] bool isEventFromOverlay(const QObject* watched) const noexcept;
 
     void setActiveTool(core::AnnotationTool tool);
     void beginReEditText(std::size_t index, CaptureOverlayWidget* fallbackOverlay);
@@ -114,9 +139,11 @@ private:
     void cancelActiveAnnotationEdit();
     void clearSelectedAnnotation(bool updateUi = true);
     void deleteSelectedAnnotation();
-    void applyStyleToSelectedAnnotation(const std::optional<QColor>& newColor,
-                                        std::optional<int> newStrokeLogical,
-                                        std::optional<int> newFontLogical);
+    void applyStyleToSelectedAnnotation(
+        const std::optional<QColor>& newColor,
+        std::optional<int> newStrokeLogical,
+        std::optional<int> newFontLogical,
+        std::optional<core::ArrowLinePreset> newArrowPreset = std::nullopt);
     void validateSelectionAfterHistoryChange();
     void performUndo();
     void performRedo();
@@ -130,6 +157,7 @@ private:
     void onFirstOverlayPainted();
 
     void commitCopy();
+    void commitCopyAsFile();
     void commitSave();
     void commitPin();
     void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
@@ -137,6 +165,7 @@ private:
     core::AppSettings& settings_;
     platform::IScreenCapturer& capturer_;
     platform::IWindowDetector& windowDetector_;
+    platform::ISubElementDetector& subElementDetector_;
     platform::IClipboardService& clipboard_;
 
     core::CaptureSession session_;
@@ -146,6 +175,7 @@ private:
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
     QColor annotationColor_{0xEF, 0x44, 0x44};
     int strokeWidthLogical_ = 4;
+    core::ArrowLinePreset arrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
     int fontSizeLogical_ = 18;
     int mosaicBlockSizePx_ = 12;
     int mosaicBrushWidthLogical_ = 28;
@@ -166,10 +196,21 @@ private:
     std::optional<core::AnnotationItem> editingOriginalItem_;
 
     std::vector<platform::CapturedMonitor> capturedMonitors_;
+    std::vector<QImage> liveCapturedImages_;
     std::vector<QPointer<CaptureOverlayWidget>> overlays_;
     QPointer<ActionTooltip> tooltip_;
     QPointer<CaptureActionBar> actionBar_;
     QPointer<AnnotationStyleBar> styleBar_;
+
+    // Run-scoped disk-backed capture history (metadata & editable vector annotations only in RAM)
+    core::CaptureHistoryStore historyStore_;
+    CaptureHistoryStorage historyStorage_;
+    core::CaptureHistoryNavigator historyNav_;
+    std::unordered_map<std::uint64_t, SessionSlotDraft> sessionDrafts_;
+
+    // Per-session Tier 2 async sub-element scan tracking
+    std::uint64_t subElementSessionGen_ = 0;
+    std::uintptr_t inFlightSubElementWindow_ = 0;
 
     bool trayDelayPending_ = false;
     bool appFilterInstalled_ = false;

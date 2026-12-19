@@ -8,7 +8,7 @@ namespace aidiediepaste::platform {
 // Called once at capture entry before overlays are shown; zero polling during mouseMoveEvent.
 class WinWindowDetector final : public IWindowDetector {
 public:
-    [[nodiscard]] std::vector<core::PhysicalRect> snapshotVisibleWindows(
+    [[nodiscard]] std::vector<core::WindowCandidate> snapshotVisibleWindows(
         std::span<const core::MonitorDescriptor> monitors) override;
 };
 

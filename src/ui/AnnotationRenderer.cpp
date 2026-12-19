@@ -72,6 +72,30 @@ void renderArrow(QPainter& painter,
     const qreal ny = ux;
 
     const qreal stroke = static_cast<qreal>(arrow.strokeWidthPx);
+    const QColor color = toQColor(arrow.color);
+    const bool isDashed = (arrow.strokeStyle == core::LineStrokeStyle::Dashed);
+
+    QPen shaftPen(color,
+                  stroke,
+                  isDashed ? Qt::CustomDashLine : Qt::SolidLine,
+                  isDashed ? Qt::FlatCap : Qt::RoundCap,
+                  Qt::RoundJoin);
+    if (isDashed) {
+        // Dash units scale with strokeWidthPx (already DPR-scaled physical pixels) for 100% WYSIWYG.
+        shaftPen.setDashPattern({4.0, 3.0});
+    }
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (arrow.headStyle == core::LineHeadStyle::None) {
+        painter.setPen(shaftPen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawLine(p1, p2);
+        painter.restore();
+        return;
+    }
+
     const qreal headLen = std::clamp(stroke * 4.2, 12.0, len * 0.65);
     const qreal headHalfW = headLen * 0.44;
     const qreal neckOffset = headLen * 0.78;
@@ -81,17 +105,12 @@ void renderArrow(QPainter& painter,
     const QPointF leftWing(baseCenter.x() + nx * headHalfW, baseCenter.y() + ny * headHalfW);
     const QPointF rightWing(baseCenter.x() - nx * headHalfW, baseCenter.y() - ny * headHalfW);
 
-    const QColor color = toQColor(arrow.color);
-
-    painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-
     if (len > neckOffset) {
-        QPen shaftPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(shaftPen);
         painter.drawLine(p1, shaftEnd);
     }
 
+    // Always fill arrowhead solid with Qt::NoPen so dashed arrows never have dashed head outlines.
     QPolygonF head;
     head << p2 << leftWing << shaftEnd << rightWing;
     painter.setPen(Qt::NoPen);
