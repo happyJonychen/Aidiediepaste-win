@@ -5,6 +5,8 @@
 #include <QImage>
 #include <QRgb>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -73,7 +75,7 @@ bool writeFileBytes(const std::filesystem::path& path, const QByteArray& bytes) 
     return static_cast<bool>(out);
 }
 
-bool imagesMatchPixelForPixel(const QImage& a, const QImage& b) {
+bool imagesMatchExact(const QImage& a, const QImage& b) {
     if (a.size() != b.size() || a.isNull() || b.isNull()) {
         return false;
     }
@@ -88,6 +90,70 @@ bool imagesMatchPixelForPixel(const QImage& a, const QImage& b) {
             }
         }
     }
+    return true;
+}
+
+// Cross-CPU-ISA visual parity check for checked-in raster assets rendered on another x64 CPU.
+// Compares in premultiplied RGBA so +/-1 LSB SIMD blend rounding (AVX2/AVX-512 vs SSE2/SSE4)
+// on low-alpha anti-aliased corners is not amplified by straight-alpha un-premultiplication.
+bool imagesMatchCrossIsa(const QImage& actual, const QImage& expected, const char* label, int sz) {
+    if (actual.size() != expected.size() || actual.isNull() || expected.isNull()) {
+        std::cerr << "FAIL: Image size mismatch for size=" << sz << " in " << label << '\n';
+        return false;
+    }
+
+    // Outer corners must remain strictly transparent on every CPU ISA.
+    const QImage actualStraight = actual.convertToFormat(QImage::Format_ARGB32);
+    if (qAlpha(actualStraight.pixel(0, 0)) != 0 ||
+        qAlpha(actualStraight.pixel(sz - 1, 0)) != 0 ||
+        qAlpha(actualStraight.pixel(0, sz - 1)) != 0 ||
+        qAlpha(actualStraight.pixel(sz - 1, sz - 1)) != 0) {
+        std::cerr << "FAIL: Non-transparent outer corner for size=" << sz << " in " << label << '\n';
+        return false;
+    }
+
+    const QImage pa = actual.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const QImage pe = expected.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    int maxDelta = 0;
+    int worstX = 0;
+    int worstY = 0;
+    std::uint64_t totalChannelDiff = 0;
+    const std::uint64_t totalChannels =
+        static_cast<std::uint64_t>(pa.width()) * static_cast<std::uint64_t>(pa.height()) * 4u;
+
+    for (int y = 0; y < pa.height(); ++y) {
+        const auto* rowA = reinterpret_cast<const QRgb*>(pa.constScanLine(y));
+        const auto* rowE = reinterpret_cast<const QRgb*>(pe.constScanLine(y));
+        for (int x = 0; x < pa.width(); ++x) {
+            const QRgb ca = rowA[x];
+            const QRgb ce = rowE[x];
+            const int dr = std::abs(qRed(ca) - qRed(ce));
+            const int dg = std::abs(qGreen(ca) - qGreen(ce));
+            const int db = std::abs(qBlue(ca) - qBlue(ce));
+            const int da = std::abs(qAlpha(ca) - qAlpha(ce));
+            totalChannelDiff += static_cast<std::uint64_t>(dr + dg + db + da);
+            const int pixelMax = std::max({dr, dg, db, da});
+            if (pixelMax > maxDelta) {
+                maxDelta = pixelMax;
+                worstX = x;
+                worstY = y;
+            }
+        }
+    }
+
+    const double meanDelta =
+        static_cast<double>(totalChannelDiff) / static_cast<double>(std::max<std::uint64_t>(1u, totalChannels));
+
+    constexpr int kMaxAllowedPremulChannelDelta = 4;
+    constexpr double kMaxAllowedMeanChannelDelta = 0.25;
+    if (maxDelta > kMaxAllowedPremulChannelDelta || meanDelta > kMaxAllowedMeanChannelDelta) {
+        std::cerr << "FAIL: Visual parity drift for size=" << sz << " in " << label
+                  << " (maxPremulDelta=" << maxDelta << " at (" << worstX << "," << worstY
+                  << "), meanDelta=" << meanDelta << ")\n";
+        return false;
+    }
+
     return true;
 }
 
@@ -146,7 +212,7 @@ bool testRenderSanity() {
     return ok;
 }
 
-bool verifyIcoBytes(const QByteArray& ico, const char* label) {
+bool verifyIcoBytes(const QByteArray& ico, const char* label, bool strictExact) {
     bool ok = true;
     if (!expect(ico.size() >= 6, "ICO file must be at least 6 bytes")) {
         return false;
@@ -217,12 +283,14 @@ bool verifyIcoBytes(const QByteArray& ico, const char* label) {
                 return false;
             }
 
-            // Verify bottom-up straight BGRA pixels & bottom-up DWORD-aligned 1-bpp AND mask
+            // Decode bottom-up straight BGRA pixels & verify bottom-up DWORD-aligned 1-bpp AND mask
+            QImage decodedDib(sz, sz, QImage::Format_ARGB32);
             const qsizetype xorBase = 40;
             const qsizetype andBase = 40 + static_cast<qsizetype>(sz) * sz * 4;
             for (int y = 0; y < sz; ++y) {
                 const int dibRow = sz - 1 - y;
                 const auto* expRow = reinterpret_cast<const QRgb*>(expected.constScanLine(y));
+                auto* decRow = reinterpret_cast<QRgb*>(decodedDib.scanLine(y));
                 const qsizetype xorRowOff = xorBase + static_cast<qsizetype>(dibRow) * sz * 4;
                 const qsizetype andRowOff =
                     andBase + static_cast<qsizetype>(dibRow) * static_cast<qsizetype>(andRowBytes);
@@ -233,8 +301,10 @@ bool verifyIcoBytes(const QByteArray& ico, const char* label) {
                     const auto g = static_cast<std::uint8_t>(payload[pxOff + 1]);
                     const auto r = static_cast<std::uint8_t>(payload[pxOff + 2]);
                     const auto a = static_cast<std::uint8_t>(payload[pxOff + 3]);
+                    const QRgb dibPx = qRgba(r, g, b, a);
+                    decRow[x] = dibPx;
 
-                    if (qRgba(r, g, b, a) != expRow[x]) {
+                    if (strictExact && dibPx != expRow[x]) {
                         std::cerr << "FAIL: DIB pixel mismatch at (" << x << "," << y
                                   << ") for size=" << sz << " in " << label << '\n';
                         return false;
@@ -243,7 +313,8 @@ bool verifyIcoBytes(const QByteArray& ico, const char* label) {
                     const auto maskByte =
                         static_cast<std::uint8_t>(payload[andRowOff + (x >> 3)]);
                     const bool maskBit = (maskByte & (0x80u >> (x & 7))) != 0u;
-                    const bool expectedMaskBit = (qAlpha(expRow[x]) == 0);
+                    const bool expectedMaskBit =
+                        strictExact ? (qAlpha(expRow[x]) == 0) : (a == 0u);
                     if (maskBit != expectedMaskBit) {
                         std::cerr << "FAIL: AND mask mismatch at (" << x << "," << y
                                   << ") for size=" << sz << " in " << label << '\n';
@@ -251,14 +322,22 @@ bool verifyIcoBytes(const QByteArray& ico, const char* label) {
                     }
                 }
             }
+
+            if (!strictExact && !imagesMatchCrossIsa(decodedDib, expected, label, sz)) {
+                return false;
+            }
         } else {
             static constexpr unsigned char kPngSig[8] = {
                 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
             ok &= expect(payload.size() > 8 && std::memcmp(payload.constData(), kPngSig, 8) == 0,
                          "Large ICO frame (>= 64 px) must carry a valid PNG signature");
             const QImage decoded = QImage::fromData(payload, "PNG");
-            ok &= expect(imagesMatchPixelForPixel(decoded, expected),
-                         "Decoded PNG ICO frame must match renderAppIconImage() pixel-for-pixel");
+            if (strictExact) {
+                ok &= expect(imagesMatchExact(decoded, expected),
+                             "Decoded PNG ICO frame must match renderAppIconImage() pixel-for-pixel");
+            } else {
+                ok &= imagesMatchCrossIsa(decoded, expected, label, sz);
+            }
             if (!ok) {
                 std::cerr << "  PNG frame mismatch for size=" << sz << " in " << label << '\n';
                 return false;
@@ -271,7 +350,7 @@ bool verifyIcoBytes(const QByteArray& ico, const char* label) {
 
 int regenerateAssets(const std::filesystem::path& icoPath, const std::filesystem::path& pngPath) {
     const QByteArray icoBytes = encodeWindowsIco();
-    if (!verifyIcoBytes(icoBytes, "regenerated ICO")) {
+    if (!verifyIcoBytes(icoBytes, "regenerated ICO", true)) {
         return EXIT_FAILURE;
     }
     if (!writeFileBytes(icoPath, icoBytes)) {
@@ -313,7 +392,7 @@ int main(int argc, char* argv[]) {
     ok &= testRenderSanity();
 
     const QByteArray memIco = encodeWindowsIco();
-    ok &= verifyIcoBytes(memIco, "in-memory encodeWindowsIco()");
+    ok &= verifyIcoBytes(memIco, "in-memory encodeWindowsIco()", true);
 
 #ifdef AIDIEDIEPASTE_SOURCE_DIR
     const std::filesystem::path repoRoot(AIDIEDIEPASTE_SOURCE_DIR);
@@ -321,7 +400,7 @@ int main(int argc, char* argv[]) {
     QByteArray diskIco;
     if (expect(readFileBytes(checkedInIco, diskIco),
                "Checked-in resources/icons/Aidiediepaste.ico must exist and be readable")) {
-        ok &= verifyIcoBytes(diskIco, "checked-in resources/icons/Aidiediepaste.ico");
+        ok &= verifyIcoBytes(diskIco, "checked-in resources/icons/Aidiediepaste.ico", false);
     } else {
         ok = false;
     }
@@ -333,8 +412,8 @@ int main(int argc, char* argv[]) {
                "Checked-in docs/assets/aidiediepaste-icon.png must exist and be readable")) {
         const QImage decodedPng = QImage::fromData(diskPng, "PNG");
         const QImage expected256 = renderAppIconImage(256).convertToFormat(QImage::Format_ARGB32);
-        ok &= expect(imagesMatchPixelForPixel(decodedPng, expected256),
-                     "Checked-in 256x256 PNG must match renderAppIconImage(256) pixel-for-pixel");
+        ok &= imagesMatchCrossIsa(
+            decodedPng, expected256, "checked-in docs/assets/aidiediepaste-icon.png", 256);
     } else {
         ok = false;
     }
