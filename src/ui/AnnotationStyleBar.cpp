@@ -3,6 +3,7 @@
 #include "core/capture/FloatingUiPlacement.h"
 #include "ui/ActionTooltip.h"
 #include "ui/CaptureToolbarTheme.h"
+#include "ui/LocalizationManager.h"
 
 #include <QAbstractButton>
 #include <QEnterEvent>
@@ -35,7 +36,7 @@ constexpr int kOptionHeight = 22;
 constexpr int kPresetTriggerWidth = 46;
 constexpr int kPopupRowHeight = 28;
 constexpr int kPopupPadding = 4;
-constexpr int kPopupWidth = 152;
+constexpr int kPopupMinWidth = 128;
 constexpr int kPopupGap = 4;
 
 constexpr std::array<core::ArrowLinePreset, 4> kArrowLinePresets = {{
@@ -45,13 +46,26 @@ constexpr std::array<core::ArrowLinePreset, 4> kArrowLinePresets = {{
     core::ArrowLinePreset::DashedLine,
 }};
 
-QString presetDisplayQString(core::ArrowLinePreset preset) {
-    const std::string_view name = core::arrowLinePresetDisplayName(preset);
-    return QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
+core::TextKey presetTextKey(core::ArrowLinePreset preset) noexcept {
+    switch (preset) {
+    case core::ArrowLinePreset::SolidArrow:
+        return core::TextKey::PresetSolidArrow;
+    case core::ArrowLinePreset::DashedArrow:
+        return core::TextKey::PresetDashedArrow;
+    case core::ArrowLinePreset::SolidLine:
+        return core::TextKey::PresetSolidLine;
+    case core::ArrowLinePreset::DashedLine:
+        return core::TextKey::PresetDashedLine;
+    }
+    return core::TextKey::PresetSolidArrow;
 }
 
-QString presetTooltipText(core::ArrowLinePreset preset) {
-    return QStringLiteral("Line Style: %1").arg(presetDisplayQString(preset));
+QString presetDisplayQString(core::ArrowLinePreset preset, const LocalizationManager& loc) {
+    return loc.tr(presetTextKey(preset));
+}
+
+QString presetTooltipText(core::ArrowLinePreset preset, const LocalizationManager& loc) {
+    return loc.tr(core::TextKey::StyleLineStyleTooltip).arg(presetDisplayQString(preset, loc));
 }
 
 void drawPresetPreview(QPainter& painter,
@@ -103,22 +117,27 @@ void drawPresetPreview(QPainter& painter,
 
 class ArrowPresetTriggerButton final : public QAbstractButton {
 public:
-    explicit ArrowPresetTriggerButton(QWidget* parent = nullptr)
-        : QAbstractButton(parent) {
+    ArrowPresetTriggerButton(const LocalizationManager& localization, QWidget* parent = nullptr)
+        : QAbstractButton(parent),
+          localization_(localization) {
         setFocusPolicy(Qt::NoFocus);
         setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_Hover, true);
         setAutoFillBackground(false);
         setFixedSize(kPresetTriggerWidth, kOptionHeight);
-        setAccessibleName(presetTooltipText(preset_));
+        setAccessibleName(presetTooltipText(preset_, localization_));
     }
 
     void setPreset(core::ArrowLinePreset preset) {
         if (preset_ != preset) {
             preset_ = preset;
-            setAccessibleName(presetTooltipText(preset_));
+            setAccessibleName(presetTooltipText(preset_, localization_));
             update();
         }
+    }
+
+    void refreshAccessibleName() {
+        setAccessibleName(presetTooltipText(preset_, localization_));
     }
 
     void setPopupOpen(bool open) {
@@ -201,6 +220,7 @@ protected:
     }
 
 private:
+    const LocalizationManager& localization_;
     core::ArrowLinePreset preset_ = core::ArrowLinePreset::SolidArrow;
     bool popupOpen_ = false;
     bool hovered_ = false;
@@ -210,8 +230,9 @@ class ArrowPresetPopup final : public QWidget {
 public:
     using SelectCallback = std::function<void(core::ArrowLinePreset)>;
 
-    explicit ArrowPresetPopup(SelectCallback onSelect)
+    ArrowPresetPopup(const LocalizationManager& localization, SelectCallback onSelect)
         : QWidget(nullptr),
+          localization_(localization),
           onSelect_(std::move(onSelect)) {
         setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
                        Qt::WindowDoesNotAcceptFocus);
@@ -233,8 +254,15 @@ public:
     }
 
     [[nodiscard]] QSize sizeHint() const override {
+        const QFontMetrics fm(toolbar_theme::uiFont(12, QFont::DemiBold));
+        int maxTextW = 0;
+        for (const auto preset : kArrowLinePresets) {
+            maxTextW = std::max(maxTextW,
+                                fm.horizontalAdvance(presetDisplayQString(preset, localization_)));
+        }
+        const int w = std::max(kPopupMinWidth, kPopupPadding * 2 + 8 + 28 + 8 + maxTextW + 14);
         const int h = kPopupPadding * 2 + static_cast<int>(kArrowLinePresets.size()) * kPopupRowHeight;
-        return {kPopupWidth, h};
+        return {w, h};
     }
 
 protected:
@@ -279,7 +307,8 @@ protected:
                                   rowRect.height());
             painter.setFont(toolbar_theme::uiFont(12, weight));
             painter.setPen(fg);
-            painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, presetDisplayQString(preset));
+            painter.drawText(
+                textRect, Qt::AlignVCenter | Qt::AlignLeft, presetDisplayQString(preset, localization_));
         }
     }
 
@@ -354,6 +383,7 @@ private:
         return -1;
     }
 
+    const LocalizationManager& localization_;
     SelectCallback onSelect_;
     core::ArrowLinePreset selectedPreset_ = core::ArrowLinePreset::SolidArrow;
     int hoveredIndex_ = -1;
@@ -368,6 +398,14 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setAutoFillBackground(false);
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    }
+
+    void setText(const QString& text) {
+        if (text_ != text) {
+            text_ = text;
+            updateGeometry();
+            update();
+        }
     }
 
     [[nodiscard]] QSize sizeHint() const override {
@@ -485,6 +523,15 @@ public:
         }
     }
 
+    void setLabel(const QString& label) {
+        if (label_ != label) {
+            label_ = label;
+            setAccessibleName(label_);
+            updateGeometry();
+            update();
+        }
+    }
+
     [[nodiscard]] QSize sizeHint() const override {
         const QFontMetrics fm(toolbar_theme::uiFont(kStyleOptionFontPx, QFont::DemiBold));
         const int w = std::max(24, fm.horizontalAdvance(label_) + 12);
@@ -560,8 +607,11 @@ QWidget* makeTransparentGroup(QWidget* parent) {
 
 } // namespace
 
-AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
+AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
+                                       ActionTooltip* tooltip,
+                                       QWidget* parent)
     : QWidget(parent),
+      localization_(localization),
       tooltip_(tooltip) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
                    Qt::WindowDoesNotAcceptFocus);
@@ -581,14 +631,14 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     presetLayout->setContentsMargins(0, 0, 0, 0);
     presetLayout->setSpacing(4);
 
-    auto* presetTrigger = new ArrowPresetTriggerButton(arrowPresetGroup_);
+    auto* presetTrigger = new ArrowPresetTriggerButton(localization_, arrowPresetGroup_);
     arrowPresetTrigger_ = presetTrigger;
     connect(presetTrigger, &QAbstractButton::clicked, this, &AnnotationStyleBar::togglePresetPopup);
-    registerTooltipTarget(presetTrigger, presetTooltipText(selectedArrowLinePreset_));
+    registerTooltipTarget(presetTrigger, presetTooltipText(selectedArrowLinePreset_, localization_));
     presetLayout->addWidget(presetTrigger);
     root->addWidget(arrowPresetGroup_);
 
-    presetPopup_ = new ArrowPresetPopup([this](core::ArrowLinePreset chosen) {
+    presetPopup_ = new ArrowPresetPopup(localization_, [this](core::ArrowLinePreset chosen) {
         selectedArrowLinePreset_ = chosen;
         updateOptionStates();
         closePresetPopup();
@@ -604,19 +654,19 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
 
     struct SwatchSpec {
         QColor color;
-        const char* name;
+        core::TextKey nameKey;
     };
     const std::array<SwatchSpec, 7> kColors = {{
-        {QColor(0xEF, 0x44, 0x44), "Red"},
-        {QColor(0xF5, 0x9E, 0x0B), "Orange"},
-        {QColor(0xEA, 0xB3, 0x08), "Yellow"},
-        {QColor(0x22, 0xC5, 0x5E), "Green"},
-        {QColor(0x3B, 0x82, 0xF6), "Blue"},
-        {QColor(0xFF, 0xFF, 0xFF), "White"},
-        {QColor(0x0F, 0x17, 0x2A), "Black"},
+        {QColor(0xEF, 0x44, 0x44), core::TextKey::ColorRed},
+        {QColor(0xF5, 0x9E, 0x0B), core::TextKey::ColorOrange},
+        {QColor(0xEA, 0xB3, 0x08), core::TextKey::ColorYellow},
+        {QColor(0x22, 0xC5, 0x5E), core::TextKey::ColorGreen},
+        {QColor(0x3B, 0x82, 0xF6), core::TextKey::ColorBlue},
+        {QColor(0xFF, 0xFF, 0xFF), core::TextKey::ColorWhite},
+        {QColor(0x0F, 0x17, 0x2A), core::TextKey::ColorBlack},
     }};
     for (const auto& spec : kColors) {
-        const QString name = QString::fromLatin1(spec.name);
+        const QString name = localization_.tr(spec.nameKey);
         const QString tip = QStringLiteral("%1 (%2)").arg(name, spec.color.name().toUpper());
         auto* swatch = new StyleSwatchButton(spec.color, name, colorGroup_);
         connect(swatch, &QAbstractButton::clicked, this, [this, c = spec.color]() {
@@ -626,7 +676,7 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
         });
         registerTooltipTarget(swatch, tip);
         colorLayout->addWidget(swatch);
-        colorSwatches_.push_back({spec.color, swatch});
+        colorSwatches_.push_back({spec.color, spec.nameKey, swatch});
     }
     root->addWidget(colorGroup_);
 
@@ -635,7 +685,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     auto* strokeLayout = new QHBoxLayout(strokeGroup_);
     strokeLayout->setContentsMargins(0, 0, 0, 0);
     strokeLayout->setSpacing(4);
-    strokeLayout->addWidget(new StyleSectionLabel(QStringLiteral("Size"), strokeGroup_));
+    sizeSectionLabel_ =
+        new StyleSectionLabel(localization_.tr(core::TextKey::StyleSectionSize), strokeGroup_);
+    strokeLayout->addWidget(sizeSectionLabel_);
 
     const std::array<std::pair<int, const char*>, 3> kStrokes = {
         std::pair{2, "S"},
@@ -649,7 +701,7 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit strokeWidthSelected(px);
         });
-        const QString tip = QStringLiteral("Stroke Width: %1 px").arg(px);
+        const QString tip = localization_.tr(core::TextKey::StyleStrokeWidthTooltip).arg(px);
         btn->setAccessibleName(tip);
         registerTooltipTarget(btn, tip);
         strokeLayout->addWidget(btn);
@@ -662,7 +714,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     auto* fontLayout = new QHBoxLayout(fontGroup_);
     fontLayout->setContentsMargins(0, 0, 0, 0);
     fontLayout->setSpacing(4);
-    fontLayout->addWidget(new StyleSectionLabel(QStringLiteral("Font"), fontGroup_));
+    fontSectionLabel_ =
+        new StyleSectionLabel(localization_.tr(core::TextKey::StyleSectionFont), fontGroup_);
+    fontLayout->addWidget(fontSectionLabel_);
 
     const std::array<int, 4> kFonts = {14, 18, 24, 34};
     for (const int sz : kFonts) {
@@ -672,7 +726,7 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit fontSizeSelected(sz);
         });
-        const QString tip = QStringLiteral("Font Size: %1 px").arg(sz);
+        const QString tip = localization_.tr(core::TextKey::StyleFontSizeTooltip).arg(sz);
         btn->setAccessibleName(tip);
         registerTooltipTarget(btn, tip);
         fontLayout->addWidget(btn);
@@ -686,7 +740,8 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     shapeLayout->setContentsMargins(0, 0, 0, 0);
     shapeLayout->setSpacing(4);
 
-    brushModeBtn_ = new StyleOptionButton(QStringLiteral("Brush"), mosaicShapeGroup_);
+    brushModeBtn_ = new StyleOptionButton(
+        localization_.tr(core::TextKey::StyleMosaicBrush), mosaicShapeGroup_);
     connect(brushModeBtn_, &QAbstractButton::clicked, this, [this]() {
         selectedMosaicShape_ = core::MosaicShape::Brush;
         mosaicBrushGroup_->setVisible(activeTool_ == core::AnnotationTool::Mosaic);
@@ -694,12 +749,13 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
         adjustSize();
         emit mosaicShapeSelected(core::MosaicShape::Brush);
     });
-    const QString brushTip = QStringLiteral("Mosaic Brush");
+    const QString brushTip = localization_.tr(core::TextKey::StyleMosaicBrushTooltip);
     brushModeBtn_->setAccessibleName(brushTip);
     registerTooltipTarget(brushModeBtn_, brushTip);
     shapeLayout->addWidget(brushModeBtn_);
 
-    rectModeBtn_ = new StyleOptionButton(QStringLiteral("Rect"), mosaicShapeGroup_);
+    rectModeBtn_ = new StyleOptionButton(
+        localization_.tr(core::TextKey::StyleMosaicRect), mosaicShapeGroup_);
     connect(rectModeBtn_, &QAbstractButton::clicked, this, [this]() {
         selectedMosaicShape_ = core::MosaicShape::Rect;
         mosaicBrushGroup_->setVisible(false);
@@ -707,7 +763,7 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
         adjustSize();
         emit mosaicShapeSelected(core::MosaicShape::Rect);
     });
-    const QString rectTip = QStringLiteral("Mosaic Rectangle");
+    const QString rectTip = localization_.tr(core::TextKey::StyleMosaicRectTooltip);
     rectModeBtn_->setAccessibleName(rectTip);
     registerTooltipTarget(rectModeBtn_, rectTip);
     shapeLayout->addWidget(rectModeBtn_);
@@ -718,7 +774,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     auto* blockLayout = new QHBoxLayout(mosaicBlockGroup_);
     blockLayout->setContentsMargins(0, 0, 0, 0);
     blockLayout->setSpacing(4);
-    blockLayout->addWidget(new StyleSectionLabel(QStringLiteral("Block"), mosaicBlockGroup_));
+    blockSectionLabel_ =
+        new StyleSectionLabel(localization_.tr(core::TextKey::StyleSectionBlock), mosaicBlockGroup_);
+    blockLayout->addWidget(blockSectionLabel_);
 
     const std::array<int, 4> kBlocks = {8, 12, 18, 24};
     for (const int b : kBlocks) {
@@ -728,7 +786,7 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit mosaicBlockSizeSelected(b);
         });
-        const QString tip = QStringLiteral("Block Size: %1 px").arg(b);
+        const QString tip = localization_.tr(core::TextKey::StyleBlockSizeTooltip).arg(b);
         btn->setAccessibleName(tip);
         registerTooltipTarget(btn, tip);
         blockLayout->addWidget(btn);
@@ -741,7 +799,9 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
     auto* brushLayout = new QHBoxLayout(mosaicBrushGroup_);
     brushLayout->setContentsMargins(0, 0, 0, 0);
     brushLayout->setSpacing(4);
-    brushLayout->addWidget(new StyleSectionLabel(QStringLiteral("Width"), mosaicBrushGroup_));
+    brushWidthSectionLabel_ =
+        new StyleSectionLabel(localization_.tr(core::TextKey::StyleSectionWidth), mosaicBrushGroup_);
+    brushLayout->addWidget(brushWidthSectionLabel_);
 
     const std::array<std::pair<int, const char*>, 3> kBrushWidths = {
         std::pair{16, "S"},
@@ -755,13 +815,18 @@ AnnotationStyleBar::AnnotationStyleBar(ActionTooltip* tooltip, QWidget* parent)
             updateOptionStates();
             emit mosaicBrushWidthSelected(bw);
         });
-        const QString tip = QStringLiteral("Brush Width: %1 px").arg(bw);
+        const QString tip = localization_.tr(core::TextKey::StyleBrushWidthTooltip).arg(bw);
         btn->setAccessibleName(tip);
         registerTooltipTarget(btn, tip);
         brushLayout->addWidget(btn);
         brushButtons_.push_back({bw, btn});
     }
     root->addWidget(mosaicBrushGroup_);
+
+    connect(&localization_,
+            &LocalizationManager::languageChanged,
+            this,
+            &AnnotationStyleBar::retranslateUi);
 
     updateSwatchStates();
     updateOptionStates();
@@ -1017,12 +1082,96 @@ void AnnotationStyleBar::updateOptionStates() {
 
     if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
         trigger->setPreset(selectedArrowLinePreset_);
-        updateTooltipText(trigger, presetTooltipText(selectedArrowLinePreset_));
+        trigger->refreshAccessibleName();
+        updateTooltipText(trigger, presetTooltipText(selectedArrowLinePreset_, localization_));
     }
     if (presetPopup_) {
         static_cast<ArrowPresetPopup*>(presetPopup_.data())
             ->setSelectedPreset(selectedArrowLinePreset_);
     }
+}
+
+void AnnotationStyleBar::retranslateUi() {
+    closePresetPopup();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    if (auto* lbl = static_cast<StyleSectionLabel*>(sizeSectionLabel_)) {
+        lbl->setText(localization_.tr(core::TextKey::StyleSectionSize));
+    }
+    if (auto* lbl = static_cast<StyleSectionLabel*>(fontSectionLabel_)) {
+        lbl->setText(localization_.tr(core::TextKey::StyleSectionFont));
+    }
+    if (auto* lbl = static_cast<StyleSectionLabel*>(blockSectionLabel_)) {
+        lbl->setText(localization_.tr(core::TextKey::StyleSectionBlock));
+    }
+    if (auto* lbl = static_cast<StyleSectionLabel*>(brushWidthSectionLabel_)) {
+        lbl->setText(localization_.tr(core::TextKey::StyleSectionWidth));
+    }
+
+    for (const auto& entry : colorSwatches_) {
+        if (entry.button != nullptr) {
+            const QString name = localization_.tr(entry.nameKey);
+            const QString tip = QStringLiteral("%1 (%2)").arg(name, entry.color.name().toUpper());
+            entry.button->setAccessibleName(name);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+    for (const auto& entry : strokeButtons_) {
+        if (entry.button != nullptr) {
+            const QString tip =
+                localization_.tr(core::TextKey::StyleStrokeWidthTooltip).arg(entry.value);
+            entry.button->setAccessibleName(tip);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+    for (const auto& entry : fontButtons_) {
+        if (entry.button != nullptr) {
+            const QString tip =
+                localization_.tr(core::TextKey::StyleFontSizeTooltip).arg(entry.value);
+            entry.button->setAccessibleName(tip);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+    if (auto* btn = static_cast<StyleOptionButton*>(brushModeBtn_)) {
+        btn->setLabel(localization_.tr(core::TextKey::StyleMosaicBrush));
+        const QString tip = localization_.tr(core::TextKey::StyleMosaicBrushTooltip);
+        btn->setAccessibleName(tip);
+        updateTooltipText(btn, tip);
+    }
+    if (auto* btn = static_cast<StyleOptionButton*>(rectModeBtn_)) {
+        btn->setLabel(localization_.tr(core::TextKey::StyleMosaicRect));
+        const QString tip = localization_.tr(core::TextKey::StyleMosaicRectTooltip);
+        btn->setAccessibleName(tip);
+        updateTooltipText(btn, tip);
+    }
+    for (const auto& entry : blockButtons_) {
+        if (entry.button != nullptr) {
+            const QString tip =
+                localization_.tr(core::TextKey::StyleBlockSizeTooltip).arg(entry.value);
+            entry.button->setAccessibleName(tip);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+    for (const auto& entry : brushButtons_) {
+        if (entry.button != nullptr) {
+            const QString tip =
+                localization_.tr(core::TextKey::StyleBrushWidthTooltip).arg(entry.value);
+            entry.button->setAccessibleName(tip);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+
+    updateOptionStates();
+    if (presetPopup_) {
+        presetPopup_->resize(presetPopup_->sizeHint());
+        presetPopup_->update();
+    }
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
+    adjustSize();
 }
 
 void AnnotationStyleBar::paintEvent(QPaintEvent* /*event*/) {

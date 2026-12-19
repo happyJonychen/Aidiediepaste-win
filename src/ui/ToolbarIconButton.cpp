@@ -230,6 +230,31 @@ void ToolbarIconButton::drawIcon(QPainter& painter,
         break;
     }
 
+    case ToolbarIconKind::Ocr: {
+        QPen ocrPen(fg, 1.45 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(ocrPen);
+        // Four scan-frame corner brackets framing three crisp horizontal text bars
+        // (distinct from the Text tool's 'T' and clipboard Copy icon).
+        // Top-left bracket
+        painter.drawLine(pt(2.2, 5.2), pt(2.2, 2.2));
+        painter.drawLine(pt(2.2, 2.2), pt(5.2, 2.2));
+        // Top-right bracket
+        painter.drawLine(pt(10.8, 2.2), pt(13.8, 2.2));
+        painter.drawLine(pt(13.8, 2.2), pt(13.8, 5.2));
+        // Bottom-left bracket
+        painter.drawLine(pt(2.2, 10.8), pt(2.2, 13.8));
+        painter.drawLine(pt(2.2, 13.8), pt(5.2, 13.8));
+        // Bottom-right bracket
+        painter.drawLine(pt(10.8, 13.8), pt(13.8, 13.8));
+        painter.drawLine(pt(13.8, 13.8), pt(13.8, 10.8));
+
+        // Three centered text bars inside the viewfinder
+        painter.drawLine(pt(5.0, 5.8), pt(11.0, 5.8));
+        painter.drawLine(pt(5.0, 8.0), pt(11.0, 8.0));
+        painter.drawLine(pt(5.0, 10.2), pt(9.0, 10.2));
+        break;
+    }
+
     case ToolbarIconKind::Save: {
         QPen savePen(fg, 1.45 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(savePen);

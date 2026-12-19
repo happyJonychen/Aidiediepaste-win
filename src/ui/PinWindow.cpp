@@ -5,6 +5,7 @@
 #include "platform/IPinWindowHelper.h"
 #include "ui/ClipboardFileHelper.h"
 #include "ui/ImageSaveHelper.h"
+#include "ui/LocalizationManager.h"
 
 #include <QAction>
 #include <QContextMenuEvent>
@@ -63,12 +64,14 @@ PinWindow::PinWindow(QImage image,
                      const QPoint& initialTopLeftLogical,
                      QScreen* targetScreen,
                      core::AppSettings& settings,
+                     LocalizationManager& localization,
                      platform::IClipboardService& clipboard,
                      platform::IPinWindowHelper& pinHelper,
                      QWidget* parent)
     : QWidget(parent),
       image_(std::move(image)),
       settings_(settings),
+      localization_(localization),
       clipboard_(clipboard),
       pinHelper_(pinHelper),
       scale_(core::clampPinScale(initialScale)) {
@@ -93,9 +96,15 @@ PinWindow::PinWindow(QImage image,
 
     hudTimer_.setSingleShot(true);
     connect(&hudTimer_, &QTimer::timeout, this, [this]() {
+        activeHudKind_ = HudKind::None;
         hudText_.clear();
         update();
     });
+
+    connect(&localization_,
+            &LocalizationManager::languageChanged,
+            this,
+            &PinWindow::retranslateActiveHud);
 
     const double dpr = (targetScreen != nullptr && targetScreen->devicePixelRatio() > 0.1)
                            ? targetScreen->devicePixelRatio()
@@ -307,27 +316,35 @@ void PinWindow::keyPressEvent(QKeyEvent* event) {
         event->accept();
         return;
     }
+    if (event->key() == Qt::Key_O && cleanMods == Qt::ControlModifier) {
+        emit ocrRequested(image_);
+        event->accept();
+        return;
+    }
     QWidget::keyPressEvent(event);
 }
 
 void PinWindow::contextMenuEvent(QContextMenuEvent* event) {
     QMenu menu(this);
 
-    auto* copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"));
+    auto* copyAct = menu.addAction(localization_.tr(core::TextKey::PinMenuCopy));
     connect(copyAct, &QAction::triggered, this, &PinWindow::copyToClipboard);
 
-    auto* copyAsFileAct = menu.addAction(QStringLiteral("Copy as File (Ctrl+Shift+C)"));
+    auto* copyAsFileAct = menu.addAction(localization_.tr(core::TextKey::PinMenuCopyAsFile));
     connect(copyAsFileAct, &QAction::triggered, this, &PinWindow::copyAsFile);
 
-    auto* saveAct = menu.addAction(QStringLiteral("Save As... (Ctrl+S)"));
+    auto* ocrAct = menu.addAction(localization_.tr(core::TextKey::PinMenuOcr));
+    connect(ocrAct, &QAction::triggered, this, [this]() { emit ocrRequested(image_); });
+
+    auto* saveAct = menu.addAction(localization_.tr(core::TextKey::PinMenuSaveAs));
     connect(saveAct, &QAction::triggered, this, &PinWindow::saveToFile);
 
     menu.addSeparator();
 
-    auto* resetAct = menu.addAction(QStringLiteral("Reset Size (100%)"));
+    auto* resetAct = menu.addAction(localization_.tr(core::TextKey::PinMenuResetSize));
     connect(resetAct, &QAction::triggered, this, [this]() { applyScale(1.0); });
 
-    auto* opacityMenu = menu.addMenu(QStringLiteral("Opacity"));
+    auto* opacityMenu = menu.addMenu(localization_.tr(core::TextKey::PinMenuOpacity));
     constexpr std::array<int, 5> kOpacities = {100, 85, 70, 50, 30};
     for (const int pct : kOpacities) {
         auto* opAct = opacityMenu->addAction(QStringLiteral("%1%").arg(pct));
@@ -340,7 +357,7 @@ void PinWindow::contextMenuEvent(QContextMenuEvent* event) {
 
     menu.addSeparator();
 
-    auto* closeAct = menu.addAction(QStringLiteral("Close (Esc)"));
+    auto* closeAct = menu.addAction(localization_.tr(core::TextKey::PinMenuClose));
     connect(closeAct, &QAction::triggered, this, &QWidget::close);
 
     menu.exec(event->globalPos());
@@ -379,19 +396,42 @@ void PinWindow::applyScale(double newScale, std::optional<QPointF> anchorLocalPo
         setGeometry(QRect(topLeft, newSize));
     }
 
-    showHudMessage(QStringLiteral("%1%").arg(static_cast<int>(std::lround(scale_ * 100.0))));
+    showHudMessage(HudKind::Zoom,
+                   QStringLiteral("%1%").arg(static_cast<int>(std::lround(scale_ * 100.0))));
 }
 
 void PinWindow::applyOpacity(double newOpacity) {
     opacity_ = core::clampPinOpacity(newOpacity);
     setWindowOpacity(opacity_);
     showHudMessage(
-        QStringLiteral("Opacity %1%").arg(static_cast<int>(std::lround(opacity_ * 100.0))));
+        HudKind::Opacity,
+        localization_.tr(core::TextKey::PinHudOpacity)
+            .arg(static_cast<int>(std::lround(opacity_ * 100.0))));
 }
 
-void PinWindow::showHudMessage(const QString& text) {
+void PinWindow::showHudMessage(HudKind kind, const QString& text) {
+    activeHudKind_ = kind;
     hudText_ = text;
     hudTimer_.start(kHudDurationMs);
+    update();
+}
+
+void PinWindow::retranslateActiveHud() {
+    switch (activeHudKind_) {
+    case HudKind::None:
+    case HudKind::Zoom:
+        return;
+    case HudKind::Opacity:
+        hudText_ = localization_.tr(core::TextKey::PinHudOpacity)
+                       .arg(static_cast<int>(std::lround(opacity_ * 100.0)));
+        break;
+    case HudKind::Copied:
+        hudText_ = localization_.tr(core::TextKey::PinHudCopied);
+        break;
+    case HudKind::CopiedAsFile:
+        hudText_ = localization_.tr(core::TextKey::PinHudCopiedAsFile);
+        break;
+    }
     update();
 }
 
@@ -399,11 +439,11 @@ void PinWindow::copyToClipboard() {
     (void)ClipboardFileHelper::advanceClipboardGeneration();
     const auto res = clipboard_.copyImage(image_);
     if (res.ok) {
-        showHudMessage(QStringLiteral("Copied"));
+        showHudMessage(HudKind::Copied, localization_.tr(core::TextKey::PinHudCopied));
     } else {
         emit statusNotification(
-            QStringLiteral("Aidiediepaste — Clipboard Error"),
-            QString::fromStdString(res.errorMessage),
+            localization_.tr(core::TextKey::NotifyClipboardErrorTitle),
+            localization_.formatClipboardError(res.errorKind, res.errorMessage),
             true);
     }
 }
@@ -412,6 +452,7 @@ void PinWindow::copyAsFile() {
     const std::uint64_t generation = ClipboardFileHelper::advanceClipboardGeneration();
     ClipboardFileHelper::stagePngForClipboardAsync(
         image_,
+        localization_.resolvedLanguage(),
         this,
         [this, generation](bool ok, const QString& pathOrError) {
             if (generation != ClipboardFileHelper::currentClipboardGeneration()) {
@@ -419,18 +460,19 @@ void PinWindow::copyAsFile() {
             }
             if (!ok) {
                 emit statusNotification(
-                    QStringLiteral("Aidiediepaste — Copy as File Failed"),
+                    localization_.tr(core::TextKey::NotifyCopyAsFileFailedTitle),
                     pathOrError,
                     true);
                 return;
             }
             const auto res = clipboard_.copyFilePath(pathOrError.toStdString());
             if (res.ok) {
-                showHudMessage(QStringLiteral("Copied as File"));
+                showHudMessage(HudKind::CopiedAsFile,
+                               localization_.tr(core::TextKey::PinHudCopiedAsFile));
             } else {
                 emit statusNotification(
-                    QStringLiteral("Aidiediepaste — Clipboard Error"),
-                    QString::fromStdString(res.errorMessage),
+                    localization_.tr(core::TextKey::NotifyClipboardErrorTitle),
+                    localization_.formatClipboardError(res.errorKind, res.errorMessage),
                     true);
             }
         });
@@ -440,6 +482,7 @@ void PinWindow::saveToFile() {
     ImageSaveHelper::promptAndSaveAsync(
         image_,
         settings_,
+        localization_,
         this,
         [this](const QString& title, const QString& msg) {
             emit statusNotification(title, msg, true);

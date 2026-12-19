@@ -21,6 +21,8 @@ class IPinWindowHelper;
 
 namespace aidiediepaste::ui {
 
+class LocalizationManager;
+
 // Frameless always-on-top floating window displaying a single cropped QImage.
 // Never retains full-screen capture buffers; deletes itself cleanly on close.
 class PinWindow final : public QWidget {
@@ -32,6 +34,7 @@ public:
               const QPoint& initialTopLeftLogical,
               QScreen* targetScreen,
               core::AppSettings& settings,
+              LocalizationManager& localization,
               platform::IClipboardService& clipboard,
               platform::IPinWindowHelper& pinHelper,
               QWidget* parent = nullptr);
@@ -41,6 +44,7 @@ public:
 
 signals:
     void statusNotification(const QString& title, const QString& message, bool isError);
+    void ocrRequested(const QImage& image);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -56,11 +60,20 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
+    enum class HudKind {
+        None,
+        Zoom,
+        Opacity,
+        Copied,
+        CopiedAsFile,
+    };
+
     [[nodiscard]] double currentScreenDpr() const noexcept;
     [[nodiscard]] QSize computeWindowLogicalSize(double scale, double dpr) const noexcept;
     void applyScale(double newScale, std::optional<QPointF> anchorLocalPos = std::nullopt);
     void applyOpacity(double newOpacity);
-    void showHudMessage(const QString& text);
+    void showHudMessage(HudKind kind, const QString& text);
+    void retranslateActiveHud();
     void onScreenChanged(QScreen* newScreen);
 
     void copyToClipboard();
@@ -72,6 +85,7 @@ private:
     bool translucent_ = false;
 
     core::AppSettings& settings_;
+    LocalizationManager& localization_;
     platform::IClipboardService& clipboard_;
     platform::IPinWindowHelper& pinHelper_;
 
@@ -85,6 +99,7 @@ private:
     bool adjustingForDpr_ = false;
     bool screenSignalConnected_ = false;
 
+    HudKind activeHudKind_ = HudKind::None;
     QString hudText_;
     QTimer hudTimer_;
 };

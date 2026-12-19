@@ -1,5 +1,8 @@
 #include "core/config/AppSettings.h"
 
+#include <QMetaType>
+#include <QStringList>
+
 #include <algorithm>
 
 namespace aidiediepaste::core {
@@ -7,9 +10,13 @@ namespace {
 
 constexpr int kCurrentSchemaVersion = 1;
 constexpr auto kSchemaVersionKey = "schema_version";
+// Unprefixed key writes under [General] in QSettings::IniFormat (matching schema_version).
+constexpr auto kLanguageKey = "language";
 constexpr auto kCaptureHotkeyKey = "Hotkeys/capture";
 constexpr auto kPinClipboardHotkeyKey = "Hotkeys/pin_clipboard";
 constexpr auto kTogglePinsHotkeyKey = "Hotkeys/toggle_pins";
+constexpr auto kHistoryPrevShortcutKey = "Hotkeys/history_prev";
+constexpr auto kHistoryNextShortcutKey = "Hotkeys/history_next";
 constexpr auto kLastSaveDirKey = "Capture/last_save_dir";
 constexpr auto kLastSaveFormatKey = "Capture/last_save_format";
 
@@ -20,6 +27,17 @@ constexpr auto kAnnotationMosaicBlockSizeKey = "Annotation/mosaic_block_size";
 constexpr auto kAnnotationMosaicBrushWidthKey = "Annotation/mosaic_brush_width";
 constexpr auto kAnnotationMosaicShapeKey = "Annotation/mosaic_shape";
 constexpr auto kAnnotationArrowLinePresetKey = "Annotation/arrow_line_preset";
+constexpr auto kOcrLanguageKey = "Ocr/language";
+
+// QSettings::IniFormat splits unquoted commas into QStringList; rejoin so both
+// Qt-quoted `history_prev=","` and hand-edited `history_prev=,` preserve `,`.
+QString readIniStringPreservingComma(const QSettings& settings, const QString& key) {
+    const QVariant raw = settings.value(key);
+    if (raw.metaType().id() == QMetaType::QStringList) {
+        return raw.toStringList().join(QLatin1Char(',')).trimmed();
+    }
+    return raw.toString().trimmed();
+}
 
 } // namespace
 
@@ -30,6 +48,11 @@ AppSettings::AppSettings(ConfigLocation location)
     bool modified = false;
     if (!settings_.contains(QString::fromLatin1(kSchemaVersionKey))) {
         settings_.setValue(QString::fromLatin1(kSchemaVersionKey), kCurrentSchemaVersion);
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kLanguageKey))) {
+        settings_.setValue(QString::fromLatin1(kLanguageKey),
+                           QString::fromLatin1(kDefaultLanguageKey));
         modified = true;
     }
     if (!settings_.contains(QString::fromLatin1(kCaptureHotkeyKey))) {
@@ -47,6 +70,21 @@ AppSettings::AppSettings(ConfigLocation location)
                            QString::fromLatin1(kDefaultTogglePinsHotkey));
         modified = true;
     }
+    if (!settings_.contains(QString::fromLatin1(kHistoryPrevShortcutKey))) {
+        settings_.setValue(QString::fromLatin1(kHistoryPrevShortcutKey),
+                           QString::fromLatin1(kDefaultHistoryPrevShortcut));
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kHistoryNextShortcutKey))) {
+        settings_.setValue(QString::fromLatin1(kHistoryNextShortcutKey),
+                           QString::fromLatin1(kDefaultHistoryNextShortcut));
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kOcrLanguageKey))) {
+        settings_.setValue(QString::fromLatin1(kOcrLanguageKey),
+                           QString::fromLatin1(kDefaultOcrLanguageTag));
+        modified = true;
+    }
     if (modified) {
         settings_.sync();
     }
@@ -61,6 +99,21 @@ void AppSettings::setValue(const QString& key, const QVariant& value) {
 }
 
 void AppSettings::sync() {
+    settings_.sync();
+}
+
+LanguagePreference AppSettings::uiLanguage() const {
+    const QString key = QString::fromLatin1(kLanguageKey);
+    if (!settings_.contains(key)) {
+        return LanguagePreference::Auto;
+    }
+    return languagePreferenceFromKey(settings_.value(key).toString().toStdString());
+}
+
+void AppSettings::setUiLanguage(LanguagePreference preference) {
+    const std::string_view keyVal = languagePreferenceToKey(preference);
+    settings_.setValue(QString::fromLatin1(kLanguageKey),
+                       QString::fromLatin1(keyVal.data(), static_cast<qsizetype>(keyVal.size())));
     settings_.sync();
 }
 
@@ -121,6 +174,47 @@ void AppSettings::setHotkeyBindings(const HotkeyBindingSet& bindings) {
                        QString::fromStdString(bindings.pinClipboard).trimmed());
     settings_.setValue(QString::fromLatin1(kTogglePinsHotkeyKey),
                        QString::fromStdString(bindings.togglePins).trimmed());
+    settings_.sync();
+}
+
+QString AppSettings::historyPrevShortcut() const {
+    const QString key = QString::fromLatin1(kHistoryPrevShortcutKey);
+    if (!settings_.contains(key)) {
+        return QString::fromLatin1(kDefaultHistoryPrevShortcut);
+    }
+    return readIniStringPreservingComma(settings_, key);
+}
+
+void AppSettings::setHistoryPrevShortcut(const QString& shortcut) {
+    settings_.setValue(QString::fromLatin1(kHistoryPrevShortcutKey), shortcut.trimmed());
+    settings_.sync();
+}
+
+QString AppSettings::historyNextShortcut() const {
+    const QString key = QString::fromLatin1(kHistoryNextShortcutKey);
+    if (!settings_.contains(key)) {
+        return QString::fromLatin1(kDefaultHistoryNextShortcut);
+    }
+    return readIniStringPreservingComma(settings_, key);
+}
+
+void AppSettings::setHistoryNextShortcut(const QString& shortcut) {
+    settings_.setValue(QString::fromLatin1(kHistoryNextShortcutKey), shortcut.trimmed());
+    settings_.sync();
+}
+
+CaptureShortcutSet AppSettings::captureShortcuts() const {
+    return {
+        .historyPrev = historyPrevShortcut().toStdString(),
+        .historyNext = historyNextShortcut().toStdString(),
+    };
+}
+
+void AppSettings::setCaptureShortcuts(const CaptureShortcutSet& shortcuts) {
+    settings_.setValue(QString::fromLatin1(kHistoryPrevShortcutKey),
+                       QString::fromStdString(shortcuts.historyPrev).trimmed());
+    settings_.setValue(QString::fromLatin1(kHistoryNextShortcutKey),
+                       QString::fromStdString(shortcuts.historyNext).trimmed());
     settings_.sync();
 }
 
@@ -241,6 +335,24 @@ void AppSettings::setAnnotationArrowLinePreset(ArrowLinePreset preset) {
     const std::string_view key = arrowLinePresetToKey(preset);
     settings_.setValue(QString::fromLatin1(kAnnotationArrowLinePresetKey),
                        QString::fromLatin1(key.data(), static_cast<qsizetype>(key.size())));
+    settings_.sync();
+}
+
+std::string AppSettings::ocrLanguageTag() const {
+    const QString key = QString::fromLatin1(kOcrLanguageKey);
+    if (!settings_.contains(key)) {
+        return std::string(kDefaultOcrLanguageTag);
+    }
+    const QString raw = settings_.value(key).toString().trimmed();
+    return raw.isEmpty() ? std::string(kDefaultOcrLanguageTag) : raw.toStdString();
+}
+
+void AppSettings::setOcrLanguageTag(std::string_view tag) {
+    const QString trimmed =
+        QString::fromUtf8(tag.data(), static_cast<qsizetype>(tag.size())).trimmed();
+    settings_.setValue(
+        QString::fromLatin1(kOcrLanguageKey),
+        trimmed.isEmpty() ? QString::fromLatin1(kDefaultOcrLanguageTag) : trimmed);
     settings_.sync();
 }
 

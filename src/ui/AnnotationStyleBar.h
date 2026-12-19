@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annotation/AnnotationTypes.h"
+#include "core/i18n/TranslationCatalog.h"
 
 #include <QColor>
 #include <QPointer>
@@ -16,6 +17,7 @@ class QScreen;
 namespace aidiediepaste::ui {
 
 class ActionTooltip;
+class LocalizationManager;
 
 // Floating style sub-bar shown alongside CaptureActionBar when an annotation tool is active.
 // Uses the same theme-independent fixed-light QPainter surface and never steals keyboard focus
@@ -24,7 +26,9 @@ class AnnotationStyleBar final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit AnnotationStyleBar(ActionTooltip* tooltip = nullptr, QWidget* parent = nullptr);
+    AnnotationStyleBar(LocalizationManager& localization,
+                       ActionTooltip* tooltip = nullptr,
+                       QWidget* parent = nullptr);
     ~AnnotationStyleBar() override;
 
     void setActionTooltip(ActionTooltip* tooltip) noexcept { tooltip_ = tooltip; }
@@ -65,6 +69,7 @@ protected:
 private:
     struct SwatchEntry {
         QColor color;
+        core::TextKey nameKey = core::TextKey::ColorRed;
         QAbstractButton* button = nullptr;
     };
     struct IntButtonEntry {
@@ -84,7 +89,9 @@ private:
     void openPresetPopup();
     void updateSwatchStates();
     void updateOptionStates();
+    void retranslateUi();
 
+    LocalizationManager& localization_;
     QPointer<ActionTooltip> tooltip_;
     QPointer<QScreen> lastTargetScreen_;
     QRect lastMonitorLogicalBounds_;
@@ -105,6 +112,11 @@ private:
     QWidget* mosaicShapeGroup_ = nullptr;
     QWidget* mosaicBlockGroup_ = nullptr;
     QWidget* mosaicBrushGroup_ = nullptr;
+
+    QWidget* sizeSectionLabel_ = nullptr;
+    QWidget* fontSectionLabel_ = nullptr;
+    QWidget* blockSectionLabel_ = nullptr;
+    QWidget* brushWidthSectionLabel_ = nullptr;
 
     QAbstractButton* arrowPresetTrigger_ = nullptr;
     QPointer<QWidget> presetPopup_;

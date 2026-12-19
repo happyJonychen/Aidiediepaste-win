@@ -6,6 +6,7 @@
 #include "core/annotation/CommandStack.h"
 #include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
+#include "core/hotkeys/HotkeyBinding.h"
 #include "platform/IScreenCapturer.h"
 #include "ui/CaptureHistoryStorage.h"
 
@@ -39,6 +40,7 @@ class ActionTooltip;
 class AnnotationStyleBar;
 class CaptureActionBar;
 class CaptureOverlayWidget;
+class LocalizationManager;
 
 // Orchestrates capture sessions: screen grab -> per-monitor overlays -> V1 annotations
 // (Box / Arrow / Text / Mosaic + Undo/Redo) -> Copy/Save/Cancel -> immediate memory cleanup.
@@ -49,6 +51,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     CaptureController(core::AppSettings& settings,
+                      LocalizationManager& localization,
                       platform::IScreenCapturer& capturer,
                       platform::IWindowDetector& windowDetector,
                       platform::ISubElementDetector& subElementDetector,
@@ -78,11 +81,15 @@ public:
     // Removes this run's ephemeral %TEMP% history folder (call after QThreadPool::waitForDone()).
     void cleanupHistoryStorage();
 
+    // Applies updated in-capture history shortcuts live (without restarting or Win32 registration).
+    void setCaptureShortcuts(const core::CaptureShortcutSet& shortcuts);
+
 signals:
     void statusNotification(const QString& title, const QString& message, bool isError);
     void pinImageReady(const QImage& image,
                        const QRect& selectionLogicalDesktop,
                        QScreen* targetScreen);
+    void ocrImageReady(const QImage& image);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -100,6 +107,7 @@ private:
 
     void beginCaptureNow(Clock::time_point triggerTime, TriggerSource source);
     void loadAnnotationPreferences();
+    void loadCaptureShortcuts();
     void syncSelectionAndHoverToOverlays();
     void syncOverlays();
     void syncCommittedAnnotationsToOverlays();
@@ -121,14 +129,14 @@ private:
     [[nodiscard]] int annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] CaptureOverlayWidget* badgeOwnerForRect(
         core::PhysicalRect activeRect) const noexcept;
-    [[nodiscard]] QImage composeCroppedSelection() const;
+    [[nodiscard]] QImage composeCroppedSelection(bool includeAnnotations = true) const;
 
     [[nodiscard]] core::PhysicalPoint clampToSelection(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] double activeDprAt(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] core::RgbaColor activeRgbaColor() const noexcept;
     [[nodiscard]] CaptureOverlayWidget* overlayContaining(core::PhysicalPoint pt) const noexcept;
+    [[nodiscard]] CaptureOverlayWidget* activeInlineTextOverlay() const noexcept;
     [[nodiscard]] bool hasActiveInlineText() const noexcept;
-    [[nodiscard]] bool isEventFromInlineText(const QObject* watched) const noexcept;
     [[nodiscard]] bool isEventFromOverlay(const QObject* watched) const noexcept;
 
     void setActiveTool(core::AnnotationTool tool);
@@ -160,9 +168,11 @@ private:
     void commitCopyAsFile();
     void commitSave();
     void commitPin();
+    void commitOcr();
     void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
 
     core::AppSettings& settings_;
+    LocalizationManager& localization_;
     platform::IScreenCapturer& capturer_;
     platform::IWindowDetector& windowDetector_;
     platform::ISubElementDetector& subElementDetector_;
@@ -208,12 +218,18 @@ private:
     core::CaptureHistoryNavigator historyNav_;
     std::unordered_map<std::uint64_t, SessionSlotDraft> sessionDrafts_;
 
+    // In-capture local history navigation shortcuts (never registered via Win32 RegisterHotKey)
+    core::CaptureShortcutSet captureShortcuts_;
+    core::ParsedHotkey historyPrevShortcut_;
+    core::ParsedHotkey historyNextShortcut_;
+
     // Per-session Tier 2 async sub-element scan tracking
     std::uint64_t subElementSessionGen_ = 0;
     std::uintptr_t inFlightSubElementWindow_ = 0;
 
     bool trayDelayPending_ = false;
     bool appFilterInstalled_ = false;
+    bool forwardingToInlineText_ = false;
     bool firstPaintLogged_ = false;
     TriggerSource triggerSource_ = TriggerSource::Hotkey;
     Clock::time_point triggerTime_{};

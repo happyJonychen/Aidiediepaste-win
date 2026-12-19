@@ -99,20 +99,25 @@ QPoint InlineTextEditor::textOriginInParent() const {
 }
 
 void InlineTextEditor::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_Escape) {
+    const int key = event->key();
+    const Qt::KeyboardModifiers cleanMods =
+        event->modifiers() &
+        (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+
+    if (key == Qt::Key_Escape) {
         event->accept();
         emit cancelRequested();
         return;
     }
 
-    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
-        (event->modifiers() & Qt::ControlModifier)) {
+    if ((key == Qt::Key_Return || key == Qt::Key_Enter) && cleanMods == Qt::ControlModifier) {
         event->accept();
         emit commitRequested();
         return;
     }
 
-    // Standard editing keys (Enter newline, Ctrl+C/V/X/A/Z/Y, IME keys) stay in QPlainTextEdit.
+    // Plain Enter/Return, numpad Key_Enter, Shift+Enter, Ctrl+C/V/X/A/Z/Y, Backspace/Delete,
+    // punctuation, and CJK IME keys stay strictly inside QPlainTextEdit.
     QPlainTextEdit::keyPressEvent(event);
 }
 

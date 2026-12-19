@@ -1,6 +1,12 @@
-# Aidiediepaste
+<p align="center">
+  <img src="docs/assets/aidiediepaste-icon.png" alt="Aidiediepaste Logo" width="96" height="96">
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">Aidiediepaste</h1>
+
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
 An ultra-fast, lightweight, open-source, commercially usable screenshot and screen-pinning utility for **Windows 10 (1903+) / Windows 11 (x64)**.
 
@@ -13,18 +19,25 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 - **Smart Multi-Monitor Capture, Two-Tier Auto-Detection & Capture History**:
   - Per-monitor `PerMonitorV2` mixed-DPI capture overlays with frozen screen preview, 8-way resize handles, physical pixel dimensions (`W × H`), dual-format clipboard output (alpha-preserving `"PNG"` + `CF_DIBV5`), and off-GUI-thread PNG/JPEG saving.
   - **Two-Tier Window & Sub-Element Auto-Detection**: Instant DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) top-level window snapping at capture entry paired with bounded background UI Automation (`IUIAutomation`) sub-element detection (Chrome/Edge, VS Code, File Explorer, Windows Settings, Taskbar), `Tab` to cycle upward through ancestor containers/windows, bare-desktop monitor fallback, and graceful non-admin UIPI fallback on elevated windows — single-click to lock, or press and drag to override with a freeform region.
-  - **Capture History (`,` / `.`)**: Browse recent completed captures during an active capture session and continue editing their selection and vector annotations (disk-backed ephemeral `%TEMP%` cache, automatically cleaned on exit, keeping idle RAM `≤ 35 MB`).
+  - **Capture History (`,` / `.`, customizable in Settings)**: Browse recent completed captures during an active capture session and continue editing their selection and vector annotations (disk-backed ephemeral `%TEMP%` cache, automatically cleaned on exit, keeping idle RAM `≤ 35 MB`). Rebind or clear Previous/Next history shortcuts under **Capture Shortcuts (In-Capture Only)** in `Settings...` without registering them system-wide.
   - **Copy Image as File (`Ctrl+Shift+C`)**: Stage a PNG into `%TEMP%` off the GUI thread and copy via `CF_HDROP` so screenshots (and pinned images) paste directly into File Explorer folders or file-accepting apps.
-  - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capture toolbar and style sub-bar with custom vector icons and English hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
+  - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capture toolbar and style sub-bar with custom vector icons and localized hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
+- **Offline Text Recognition / OCR (Beta)**:
+  - Extract text offline via **`Ctrl+O`** or the toolbar OCR icon during capture (and via `Ctrl+O` or right-click on any pinned image), powered by built-in `Windows.Media.Ocr` with **0 MB** extra bundle size, CJK-aware line joining, and an editable result dialog with live Windows OCR language switching.
+  - *Beta note*: Recognition currently relies on Windows' built-in OCR engine and accuracy is still limited on complex backgrounds, small or low-contrast text, and stylized fonts.
 - **Non-Destructive Vector Annotations, Post-Draw Editing & Undo/Redo**:
   - **Box** (hollow rectangle), **Arrow / Plain Line** (single compact light dropdown for `Solid Arrow`, `Dashed Arrow`, `Solid Line`, and `Dashed Line`), **Text** (multiline inline editor with CJK IME support), and **Mosaic** (lazy offscreen pixelation cache supporting both Brush and Rectangle modes).
   - **Interactive Post-Draw Editing** for committed **Box**, **Arrow / Line**, and **Text** annotations: click to select, drag to move, resize via 8 Box handles or 2 Arrow/Line endpoint handles, double-click Text to re-edit inline, restyle live (including switching Arrow/Line presets) from the style bar, and remove with `Delete` / `Backspace`.
   - Command-pattern **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) across draw, move, resize, re-edit, restyle, and delete operations with 100% WYSIWYG parity between preview, clipboard, copied files, saved files, and pinned windows.
 - **Pin to Screen**:
   - Pin directly from a capture (`Ctrl+T`) or from the Windows clipboard (`F3`, preserving PNG alpha transparency).
-  - Always-on-top (`WS_EX_TOPMOST`) without cluttering the taskbar or `Alt+Tab` (`WS_EX_TOOLWINDOW`), smooth mixed-DPI dragging, mouse-wheel zoom (`< 100%` smooth anti-aliased, `100%` crisp 1:1 physical pixels, `> 100%` pixel-crisp nearest-neighbor), `Ctrl + Mouse Wheel` opacity control, `Ctrl+Shift+C` Copy as File, and `Shift+F3` Show/Hide All Pins.
-- **Customizable Global Hotkeys & Optional Non-Admin Startup**:
-  - Live rebinding in `Settings...` without restarting, explicit click-to-record hotkey fields (opening Settings never disables global hotkeys), automatic conflict detection & rollback, and support for `F1`–`F24`, `PrintScreen`, `Delete`, and modifier combinations.
+  - Always-on-top (`WS_EX_TOPMOST`) without cluttering the taskbar or `Alt+Tab` (`WS_EX_TOOLWINDOW`), smooth mixed-DPI dragging, mouse-wheel zoom (`< 100%` smooth anti-aliased, `100%` crisp 1:1 physical pixels, `> 100%` pixel-crisp nearest-neighbor), `Ctrl + Mouse Wheel` opacity control, `Ctrl+O` offline OCR (Beta), `Ctrl+Shift+C` Copy as File, and `Shift+F3` Show/Hide All Pins.
+- **Bilingual UI (English & Simplified Chinese)**:
+  - Defaults to `Auto` (automatically follows Windows UI display language) and switches live between **English** and **简体中文** in `Settings...` without restarting.
+- **New Geometric Origami "A" Brand Icon**:
+  - Crisp, unified multi-resolution vector brand icon across File Explorer, Taskbar, System Tray (Light & Dark Mode), `About`, and all dialogs.
+- **Customizable Shortcuts & Optional Non-Admin Startup**:
+  - Live rebinding in `Settings...` without restarting for both **Global Hotkeys** (`F1`–`F24`, `PrintScreen`, `Delete`, modifier combos) and **In-Capture History Shortcuts** (never globally hijacked), with explicit click-to-record fields (opening Settings never disables global hotkeys) and automatic conflict detection & rollback.
   - **Optional Non-Admin Launch at Startup**: Opt-in per-user `HKCU\...\Run` toggle in `Settings...` (OFF by default; zero admin/UAC required and zero Registry writes unless explicitly enabled).
 - **Zero-Install Portable**: Unzip anywhere and run — bundles audited Qt 6.12.1 DLLs and App-Local MSVC CRT DLLs so no Visual C++ Redistributable or admin privileges are needed. Settings are stored at `<exe_dir>/config/settings.ini` (with an automatic, user-notified fallback to `%LOCALAPPDATA%\Aidiediepaste\config\settings.ini` when run from a read-only folder).
 
@@ -63,9 +76,10 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 | :--- | :--- | :--- |
 | Capture (Selecting) | Hover + Click / Press & Drag | Auto-detect and lock hovered sub-element or window / Override with freeform region |
 | Capture (Selecting) | `Tab` | Cycle detected sub-element / ancestor container / window hierarchy |
-| Capture | `,` / `.` | Previous / Next capture history entry (with full selection & annotation re-editing) |
+| Capture | `,` / `.` *(customizable in Settings)* | Previous / Next capture history entry (in-capture only, with full selection & annotation re-editing) |
 | Capture | `Enter` / `Ctrl+C` / Double-click empty area | Copy selection to clipboard and end capture |
 | Capture | `Ctrl+Shift+C` | Copy selection as PNG file (`CF_HDROP`) for File Explorer or file-accepting apps |
+| Capture | `Ctrl+O` | Recognize text offline / OCR *(Beta)* from the selected region |
 | Capture | `Ctrl+S` | Save selection as PNG or JPEG |
 | Capture | `Ctrl+T` | Pin selection directly onto the screen |
 | Capture | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo annotation |
@@ -73,7 +87,7 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 | Capture (Text) | Double-click Text / `Enter` / `Ctrl+Enter` / `Esc` | Re-edit inline / Newline / Commit text / Cancel text edit only |
 | Capture | Right-click / `Esc` | Progressive back-out (edit/text → deselect → tool → clear selection → cancel) |
 | Pin Window | Mouse Wheel / `Ctrl + Wheel` | Zoom (`10%–800%`) / Adjust opacity (`15%–100%`) |
-| Pin Window | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+S` | Copy pinned image / Copy as PNG file (`CF_HDROP`) / Save As PNG or JPEG |
+| Pin Window | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+O` / `Ctrl+S` | Copy pinned image / Copy as PNG file (`CF_HDROP`) / Recognize text (OCR — Beta) / Save As PNG or JPEG |
 | Pin Window | Double-click / `Esc` | Close pinned window |
 
 ---

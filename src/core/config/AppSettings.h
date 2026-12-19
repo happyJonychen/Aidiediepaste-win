@@ -3,6 +3,7 @@
 #include "core/annotation/AnnotationTypes.h"
 #include "core/config/PortableConfig.h"
 #include "core/hotkeys/HotkeyBinding.h"
+#include "core/i18n/AppLanguage.h"
 
 #include <QSettings>
 #include <QString>
@@ -21,6 +22,10 @@ public:
     void setValue(const QString& key, const QVariant& value);
     void sync();
 
+    // UI language preference (persisted under [General]/language, default "auto").
+    [[nodiscard]] LanguagePreference uiLanguage() const;
+    void setUiLanguage(LanguagePreference preference);
+
     // Typed global hotkey preferences (persisted under [Hotkeys]).
     // Empty string represents an intentionally cleared/unbound hotkey.
     [[nodiscard]] QString captureHotkey() const;
@@ -35,6 +40,17 @@ public:
 
     [[nodiscard]] HotkeyBindingSet hotkeyBindings() const;
     void setHotkeyBindings(const HotkeyBindingSet& bindings);
+
+    // Typed in-capture shortcut preferences (persisted under [Hotkeys], NEVER registered globally).
+    // Empty string represents an intentionally cleared/disabled shortcut.
+    [[nodiscard]] QString historyPrevShortcut() const;
+    void setHistoryPrevShortcut(const QString& shortcut);
+
+    [[nodiscard]] QString historyNextShortcut() const;
+    void setHistoryNextShortcut(const QString& shortcut);
+
+    [[nodiscard]] CaptureShortcutSet captureShortcuts() const;
+    void setCaptureShortcuts(const CaptureShortcutSet& shortcuts);
 
     // Typed save preferences (persisted under [Capture]).
     [[nodiscard]] QString lastSaveDirectory() const;
@@ -65,10 +81,18 @@ public:
     [[nodiscard]] ArrowLinePreset annotationArrowLinePreset() const;
     void setAnnotationArrowLinePreset(ArrowLinePreset preset);
 
+    // Typed OCR preferences (persisted under [Ocr]/language, default "auto").
+    [[nodiscard]] std::string ocrLanguageTag() const;
+    void setOcrLanguageTag(std::string_view tag);
+
+    static inline constexpr auto kDefaultLanguageKey = "auto";
+    static inline constexpr auto kDefaultOcrLanguageTag = "auto";
     static inline constexpr auto kDefaultCaptureHotkey = "F1";
     static inline constexpr auto kFallbackCaptureHotkey = "Ctrl+Shift+A";
     static inline constexpr auto kDefaultPinClipboardHotkey = "F3";
     static inline constexpr auto kDefaultTogglePinsHotkey = "Shift+F3";
+    static inline constexpr auto kDefaultHistoryPrevShortcut = ",";
+    static inline constexpr auto kDefaultHistoryNextShortcut = ".";
     static inline constexpr auto kDefaultAnnotationColor = "#EF4444";
 
 private:

@@ -6,6 +6,7 @@ add_library(aidiediepaste_platform STATIC
     IStartupManager.h
     ISubElementDetector.h
     IWindowDetector.h
+    IOcrService.h
     windows/SingleInstanceGuard.h
     windows/SingleInstanceGuard.cpp
     windows/WinHotkeyManager.h
@@ -22,6 +23,8 @@ add_library(aidiediepaste_platform STATIC
     windows/WinSubElementDetector.cpp
     windows/WinWindowDetector.h
     windows/WinWindowDetector.cpp
+    windows/WinOcrService.h
+    windows/WinOcrService.cpp
 )
 
 target_include_directories(aidiediepaste_platform
@@ -40,6 +43,7 @@ target_link_libraries(aidiediepaste_platform
         gdi32
         ole32
         oleaut32
+        runtimeobject
         uiautomationcore
         user32
 )

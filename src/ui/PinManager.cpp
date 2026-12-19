@@ -2,6 +2,7 @@
 
 #include "core/pin/PinTransform.h"
 #include "platform/IClipboardService.h"
+#include "ui/LocalizationManager.h"
 #include "ui/PinWindow.h"
 
 #include <QCursor>
@@ -16,11 +17,13 @@ constexpr int kPinBorderPx = 1;
 }
 
 PinManager::PinManager(core::AppSettings& settings,
+                       LocalizationManager& localization,
                        platform::IClipboardService& clipboard,
                        platform::IPinWindowHelper& pinHelper,
                        QObject* parent)
     : QObject(parent),
       settings_(settings),
+      localization_(localization),
       clipboard_(clipboard),
       pinHelper_(pinHelper) {}
 
@@ -55,8 +58,14 @@ void PinManager::pinFromCapture(QImage image,
     // Offset by -1px so the pinned image content aligns pixel-for-pixel with the capture selection.
     const QPoint topLeft(placement.bounds.x - kPinBorderPx, placement.bounds.y - kPinBorderPx);
 
-    auto* pin = new PinWindow(
-        std::move(image), placement.initialScale, topLeft, screen, settings_, clipboard_, pinHelper_);
+    auto* pin = new PinWindow(std::move(image),
+                              placement.initialScale,
+                              topLeft,
+                              screen,
+                              settings_,
+                              localization_,
+                              clipboard_,
+                              pinHelper_);
     registerPinWindow(pin);
     pin->show();
     pin->raise();
@@ -71,8 +80,8 @@ void PinManager::pinFromClipboard() {
     auto read = clipboard_.readImage();
     if (!read.ok || read.image.isNull()) {
         emit statusNotification(
-            QStringLiteral("Aidiediepaste — Pin from Clipboard"),
-            QStringLiteral("No image found in the clipboard."),
+            localization_.tr(core::TextKey::PinClipboardTitle),
+            localization_.tr(core::TextKey::ClipboardErrNoImage),
             false);
         return;
     }
@@ -100,6 +109,7 @@ void PinManager::pinFromClipboard() {
                               topLeft,
                               screen,
                               settings_,
+                              localization_,
                               clipboard_,
                               pinHelper_);
     registerPinWindow(pin);
@@ -179,6 +189,7 @@ void PinManager::registerPinWindow(PinWindow* pin) {
     pins_.push_back(pin);
 
     connect(pin, &PinWindow::statusNotification, this, &PinManager::statusNotification);
+    connect(pin, &PinWindow::ocrRequested, this, &PinManager::ocrImageReady);
     connect(pin, &QObject::destroyed, this, [this]() {
         pruneClosedPins();
         if (pins_.empty()) {

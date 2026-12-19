@@ -13,6 +13,7 @@ enum class ToolbarIconKind {
     Undo,
     Redo,
     Pin,
+    Ocr,
     Save,
     CopyAsFile,
     Cancel,
@@ -40,6 +41,10 @@ public:
 
     [[nodiscard]] const QString& hoverTooltip() const noexcept { return hoverTooltip_; }
     [[nodiscard]] ToolbarIconKind iconKind() const noexcept { return kind_; }
+    void setLabels(const QString& accessibleName, const QString& hoverTooltip) {
+        setAccessibleName(accessibleName);
+        hoverTooltip_ = hoverTooltip;
+    }
 
     [[nodiscard]] QSize sizeHint() const override;
 

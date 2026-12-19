@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annotation/AnnotationTypes.h"
+#include "core/i18n/TranslationCatalog.h"
 
 #include <QHBoxLayout>
 #include <QPointer>
@@ -14,6 +15,7 @@ class QScreen;
 namespace aidiediepaste::ui {
 
 class ActionTooltip;
+class LocalizationManager;
 class ToolbarIconButton;
 
 // Floating compact pure icon-only action toolbar positioned near the active selection rectangle.
@@ -22,7 +24,9 @@ class CaptureActionBar final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit CaptureActionBar(ActionTooltip* tooltip = nullptr, QWidget* parent = nullptr);
+    CaptureActionBar(LocalizationManager& localization,
+                     ActionTooltip* tooltip = nullptr,
+                     QWidget* parent = nullptr);
 
     void setActionTooltip(ActionTooltip* tooltip) noexcept { tooltip_ = tooltip; }
     [[nodiscard]] QHBoxLayout* extensionLayout() noexcept { return extensionLayout_; }
@@ -39,6 +43,7 @@ signals:
     void undoRequested();
     void redoRequested();
     void pinRequested();
+    void ocrRequested();
     void copyRequested();
     void copyAsFileRequested();
     void saveRequested();
@@ -52,10 +57,18 @@ protected:
     void moveEvent(QMoveEvent* event) override;
 
 private:
+    struct LocalizedButtonEntry {
+        ToolbarIconButton* button = nullptr;
+        core::TextKey accessibleNameKey = core::TextKey::ActionUnknown;
+        core::TextKey tooltipKey = core::TextKey::ActionUnknown;
+    };
+
     [[nodiscard]] ToolbarIconButton* buttonAtLocalPos(const QPoint& pos) const;
     void onToolButtonClicked(core::AnnotationTool clickedTool);
     void syncToolButtonStates();
+    void retranslateUi();
 
+    LocalizationManager& localization_;
     QPointer<ActionTooltip> tooltip_;
     QHBoxLayout* extensionLayout_ = nullptr;
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
@@ -67,6 +80,7 @@ private:
     ToolbarIconButton* undoButton_ = nullptr;
     ToolbarIconButton* redoButton_ = nullptr;
     std::vector<ToolbarIconButton*> trackedButtons_;
+    std::vector<LocalizedButtonEntry> localizedButtons_;
 };
 
 } // namespace aidiediepaste::ui

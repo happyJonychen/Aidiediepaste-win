@@ -94,6 +94,54 @@ target_link_libraries(test_capture_history
 
 add_test(NAME capture_history_tests COMMAND test_capture_history)
 
+add_executable(test_i18n
+    test_i18n.cpp
+)
+
+target_link_libraries(test_i18n
+    PRIVATE
+        aidiediepaste_core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME i18n_tests COMMAND test_i18n)
+
+add_executable(test_ocr
+    test_ocr.cpp
+)
+
+target_link_libraries(test_ocr
+    PRIVATE
+        aidiediepaste_core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME ocr_tests COMMAND test_ocr)
+
+add_executable(test_app_icon
+    test_app_icon.cpp
+    "${CMAKE_SOURCE_DIR}/src/ui/AppIcon.cpp"
+)
+
+target_include_directories(test_app_icon
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+)
+
+target_compile_definitions(test_app_icon
+    PRIVATE
+        AIDIEDIEPASTE_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+
+target_link_libraries(test_app_icon
+    PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME app_icon_tests COMMAND test_app_icon)
+
 # Ensure Qt6Core runtime DLL is discoverable when running CTest from build dir.
 set_tests_properties(
     portable_config_tests
@@ -104,6 +152,9 @@ set_tests_properties(
     startup_command_tests
     temp_file_cleanup_tests
     capture_history_tests
+    i18n_tests
+    ocr_tests
+    app_icon_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )

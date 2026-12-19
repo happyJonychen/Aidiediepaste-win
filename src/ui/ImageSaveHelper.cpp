@@ -1,6 +1,7 @@
 #include "ui/ImageSaveHelper.h"
 
 #include "core/config/AppSettings.h"
+#include "ui/LocalizationManager.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -20,12 +21,14 @@ constexpr int kJpegSaveQuality = 92;
 
 void ImageSaveHelper::promptAndSaveAsync(QImage image,
                                          core::AppSettings& settings,
+                                         const LocalizationManager& localization,
                                          QObject* contextReceiver,
                                          FailureCallback onFailure) {
+    const core::ResolvedLanguage lang = localization.resolvedLanguage();
     if (image.isNull()) {
         if (onFailure) {
             onFailure(QStringLiteral("Aidiediepaste"),
-                      QStringLiteral("Cannot save an empty image."));
+                      localization.tr(core::TextKey::SaveErrEmptyImage));
         }
         return;
     }
@@ -39,8 +42,8 @@ void ImageSaveHelper::promptAndSaveAsync(QImage image,
     }
 
     const QString lastFmt = settings.lastSaveFormat();
-    const QString pngFilter = QStringLiteral("PNG Image (*.png)");
-    const QString jpgFilter = QStringLiteral("JPEG Image (*.jpg *.jpeg)");
+    const QString pngFilter = localization.tr(core::TextKey::SaveFilterPng);
+    const QString jpgFilter = localization.tr(core::TextKey::SaveFilterJpeg);
     QString selectedFilter = (lastFmt == QStringLiteral("jpg")) ? jpgFilter : pngFilter;
     const QString defaultExt =
         (lastFmt == QStringLiteral("jpg")) ? QStringLiteral("jpg") : QStringLiteral("png");
@@ -53,7 +56,7 @@ void ImageSaveHelper::promptAndSaveAsync(QImage image,
 
     const QString chosenPath = QFileDialog::getSaveFileName(
         nullptr,
-        QStringLiteral("Save Screenshot"),
+        localization.tr(core::TextKey::SaveDialogTitle),
         initialPath,
         QStringLiteral("%1;;%2").arg(pngFilter, jpgFilter),
         &selectedFilter);
@@ -79,7 +82,7 @@ void ImageSaveHelper::promptAndSaveAsync(QImage image,
 
     QPointer<QObject> guard(contextReceiver);
     QThreadPool::globalInstance()->start(
-        [guard, img = std::move(image), finalPath, isJpeg, onFailure = std::move(onFailure)]() mutable {
+        [guard, lang, img = std::move(image), finalPath, isJpeg, onFailure = std::move(onFailure)]() mutable {
             QImage output = std::move(img);
             if (isJpeg) {
                 QImage opaque(output.size(), QImage::Format_RGB32);
@@ -95,13 +98,14 @@ void ImageSaveHelper::promptAndSaveAsync(QImage image,
             if (!saved && onFailure && QCoreApplication::instance() != nullptr) {
                 QMetaObject::invokeMethod(
                     QCoreApplication::instance(),
-                    [guard, finalPath, onFailure]() {
+                    [guard, lang, finalPath, onFailure]() {
                         if (!guard) {
                             return;
                         }
-                        onFailure(QStringLiteral("Aidiediepaste — Save Failed"),
-                                  QStringLiteral("Could not save image to:\n%1")
-                                      .arg(QDir::toNativeSeparators(finalPath)));
+                        onFailure(
+                            LocalizationManager::trFor(core::TextKey::NotifySaveFailedTitle, lang),
+                            LocalizationManager::trFor(core::TextKey::SaveErrWriteFailed, lang)
+                                .arg(QDir::toNativeSeparators(finalPath)));
                     },
                     Qt::QueuedConnection);
             }

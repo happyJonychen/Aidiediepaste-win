@@ -1,5 +1,6 @@
 #include "core/annotation/AnnotationDocument.h"
 #include "core/capture/CaptureHistory.h"
+#include "core/capture/CaptureKeyRouting.h"
 #include "core/capture/CaptureSession.h"
 
 #include <algorithm>
@@ -313,6 +314,159 @@ bool testOrphanHistoryDirSelectionAndPidParsing() {
     return ok;
 }
 
+bool testInlineTextKeyRoutingInvariants() {
+    bool ok = true;
+
+    // 1. Regression gate: when InlineTextEditor is active, Qt 6 Pass 1 hits QWidgetWindow*
+    //    (InlineTextHostWindow) BEFORE focusWidget() (InlineTextWidget).
+    //    NEVER route Enter, Ctrl+Enter, Esc, or text keys to HandleCaptureShortcuts!
+    const auto hostWindowEnterFocused = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = true,
+        .target = CaptureKeyEventTarget::InlineTextHostWindow,
+        .isEscape = false,
+        .isReturnOrEnter = true,
+        .isCtrlOnly = false,
+    });
+    ok &= expect(hostWindowEnterFocused == CaptureKeyRouteDecision::PassToWidget,
+                 "Pass-1 QWidgetWindow Enter while InlineTextEditor has focus must PassToWidget");
+
+    const auto hostWindowCtrlEnter = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = true,
+        .target = CaptureKeyEventTarget::InlineTextHostWindow,
+        .isEscape = false,
+        .isReturnOrEnter = true,
+        .isCtrlOnly = true,
+    });
+    ok &= expect(hostWindowCtrlEnter == CaptureKeyRouteDecision::PassToWidget,
+                 "Pass-1 QWidgetWindow Ctrl+Enter while InlineTextEditor has focus must PassToWidget");
+
+    // 2. Focus drift recovery: if focus drifted off InlineTextEditor (e.g. after style bar click),
+    //    Pass-1 QWidgetWindow restores focus to InlineTextEditor and passes the key straight to it.
+    const auto hostWindowEnterDrifted = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::InlineTextHostWindow,
+        .isEscape = false,
+        .isReturnOrEnter = true,
+        .isCtrlOnly = false,
+    });
+    ok &= expect(hostWindowEnterDrifted == CaptureKeyRouteDecision::RestoreFocusAndPassToWindow,
+                 "Pass-1 QWidgetWindow Enter with drifted focus must RestoreFocusAndPassToWindow");
+
+    // 3. Pass-2 InlineTextWidget always passes natively to InlineTextEditor::keyPressEvent.
+    for (const bool isEsc : {false, true}) {
+        for (const bool isRet : {false, true}) {
+            for (const bool isCtrl : {false, true}) {
+                const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                    .hasActiveInlineText = true,
+                    .inlineTextHasFocus = true,
+                    .target = CaptureKeyEventTarget::InlineTextWidget,
+                    .isEscape = isEsc,
+                    .isReturnOrEnter = isRet,
+                    .isCtrlOnly = isCtrl,
+                });
+                ok &= expect(d == CaptureKeyRouteDecision::PassToWidget,
+                             "Pass-2 InlineTextWidget must always PassToWidget");
+            }
+        }
+    }
+
+    // 4. Pass-3 propagated ignored keys on hosting CaptureOverlayWidget (e.g. Ctrl+S / Ctrl+T / Ctrl+O)
+    //    must be consumed cleanly without triggering any capture action.
+    const auto propagatedToOverlay = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = true,
+        .target = CaptureKeyEventTarget::InlineTextHostOverlay,
+        .isEscape = false,
+        .isReturnOrEnter = true,
+        .isCtrlOnly = false,
+    });
+    ok &= expect(propagatedToOverlay == CaptureKeyRouteDecision::ConsumeWithoutAction,
+                 "Pass-3 key propagated to hosting overlay must ConsumeWithoutAction");
+
+    // 5. Secondary monitor overlay/window while InlineTextEditor is open on another monitor:
+    //    Esc cancels only inline text; Ctrl+Enter commits only inline text; other keys restore focus & forward.
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = true,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = true,
+                     .isReturnOrEnter = false,
+                     .isCtrlOnly = false,
+                 }) == CaptureKeyRouteDecision::CancelInlineText,
+                 "Esc on secondary overlay while editing text must CancelInlineText");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = true,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = true,
+                 }) == CaptureKeyRouteDecision::CommitInlineText,
+                 "Ctrl+Enter on secondary overlay while editing text must CommitInlineText");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = true,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                 }) == CaptureKeyRouteDecision::RestoreFocusAndForwardToEditor,
+                 "Plain Enter on secondary overlay while editing text must RestoreFocusAndForwardToEditor");
+
+    // 6. Exhaustive invariant: HandleCaptureShortcuts is NEVER returned while hasActiveInlineText == true.
+    for (const auto target : {CaptureKeyEventTarget::InlineTextWidget,
+                              CaptureKeyEventTarget::InlineTextHostWindow,
+                              CaptureKeyEventTarget::InlineTextHostOverlay,
+                              CaptureKeyEventTarget::OtherCaptureObject}) {
+        for (const bool focused : {false, true}) {
+            for (const bool isEsc : {false, true}) {
+                for (const bool isRet : {false, true}) {
+                    for (const bool isCtrl : {false, true}) {
+                        const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                            .hasActiveInlineText = true,
+                            .inlineTextHasFocus = focused,
+                            .target = target,
+                            .isEscape = isEsc,
+                            .isReturnOrEnter = isRet,
+                            .isCtrlOnly = isCtrl,
+                        });
+                        ok &= expect(d != CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                                     "Capture shortcuts must NEVER run while InlineTextEditor is active");
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. When InlineTextEditor is closed, capture-level shortcuts handle keys normally.
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                 }) == CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Closed InlineTextEditor must route to HandleCaptureShortcuts");
+
+    // 8. shouldCommitCopyOnEnter invariants
+    ok &= expect(shouldCommitCopyOnEnter(false, true, true, false),
+                 "Unmodified Enter in Adjusting with closed editor must commit copy");
+    ok &= expect(!shouldCommitCopyOnEnter(true, true, true, false),
+                 "Enter with active InlineTextEditor must NEVER commit copy");
+    ok &= expect(!shouldCommitCopyOnEnter(false, true, true, true),
+                 "Modified Enter (e.g. Ctrl+Enter / Shift+Enter) must NOT commit copy");
+    ok &= expect(!shouldCommitCopyOnEnter(false, false, true, false),
+                 "Enter without Adjusting selection must NOT commit copy");
+    ok &= expect(!shouldCommitCopyOnEnter(false, true, false, false),
+                 "Non-Enter key must NOT trigger Enter commit copy");
+
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +476,7 @@ int main() {
     allPassed &= testTopologyCompatibilityChecks();
     allPassed &= testInPlaceUpdateAndSessionDocumentHooks();
     allPassed &= testOrphanHistoryDirSelectionAndPidParsing();
+    allPassed &= testInlineTextKeyRoutingInvariants();
 
     if (!allPassed) {
         return EXIT_FAILURE;

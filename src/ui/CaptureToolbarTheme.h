@@ -71,7 +71,8 @@ inline constexpr int kTooltipFontPx = 12;
 }
 
 [[nodiscard]] inline QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal) {
-    QFont font(QStringLiteral("Segoe UI"));
+    QFont font;
+    font.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI")});
     font.setPixelSize(pixelSize);
     font.setWeight(weight);
     return font;

@@ -20,6 +20,7 @@ class IPinWindowHelper;
 
 namespace aidiediepaste::ui {
 
+class LocalizationManager;
 class PinWindow;
 
 // Tracks all live floating PinWindow instances, supporting Pin from Capture,
@@ -29,6 +30,7 @@ class PinManager final : public QObject {
 
 public:
     PinManager(core::AppSettings& settings,
+               LocalizationManager& localization,
                platform::IClipboardService& clipboard,
                platform::IPinWindowHelper& pinHelper,
                QObject* parent = nullptr);
@@ -47,6 +49,7 @@ public:
 signals:
     void pinStateChanged(int liveCount, bool allHidden);
     void statusNotification(const QString& title, const QString& message, bool isError);
+    void ocrImageReady(const QImage& image);
 
 private:
     void pruneClosedPins();
@@ -54,6 +57,7 @@ private:
     void registerPinWindow(PinWindow* pin);
 
     core::AppSettings& settings_;
+    LocalizationManager& localization_;
     platform::IClipboardService& clipboard_;
     platform::IPinWindowHelper& pinHelper_;
 

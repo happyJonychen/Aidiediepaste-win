@@ -2,6 +2,7 @@
 
 #include "ui/ActionTooltip.h"
 #include "ui/CaptureToolbarTheme.h"
+#include "ui/LocalizationManager.h"
 #include "ui/ToolbarIconButton.h"
 
 #include <QEvent>
@@ -37,8 +38,11 @@ protected:
 
 } // namespace
 
-CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
+CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
+                                   ActionTooltip* tooltip,
+                                   QWidget* parent)
     : QWidget(parent),
+      localization_(localization),
       tooltip_(tooltip) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
                    Qt::WindowDoesNotAcceptFocus);
@@ -55,58 +59,57 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
                                    toolbar_theme::kBarMarginV);
     mainLayout->setSpacing(toolbar_theme::kBarSpacing);
 
-    const auto registerButton = [this](ToolbarIconButton* btn) -> ToolbarIconButton* {
+    const auto registerButton = [this](ToolbarIconButton* btn,
+                                       core::TextKey nameKey,
+                                       core::TextKey tipKey) -> ToolbarIconButton* {
         btn->installEventFilter(this);
         trackedButtons_.push_back(btn);
+        localizedButtons_.push_back({btn, nameKey, tipKey});
         return btn;
     };
 
     const auto addToolButton = [this, mainLayout, &registerButton](
                                    ToolbarIconKind kind,
-                                   const QString& accessibleName,
-                                   const QString& hoverTooltip,
+                                   core::TextKey labelKey,
                                    core::AnnotationTool tool) -> ToolbarIconButton* {
-        auto* btn = new ToolbarIconButton(
-            kind, accessibleName, hoverTooltip, ToolbarButtonRole::Normal, this);
+        const QString text = localization_.tr(labelKey);
+        auto* btn = new ToolbarIconButton(kind, text, text, ToolbarButtonRole::Normal, this);
         btn->setCheckable(true);
         connect(btn, &QAbstractButton::clicked, this, [this, tool]() { onToolButtonClicked(tool); });
         mainLayout->addWidget(btn);
-        return registerButton(btn);
+        return registerButton(btn, labelKey, labelKey);
     };
 
-    boxButton_ = addToolButton(ToolbarIconKind::Box,
-                               QStringLiteral("Box"),
-                               QStringLiteral("Box"),
-                               core::AnnotationTool::Box);
-    arrowButton_ = addToolButton(ToolbarIconKind::Arrow,
-                                 QStringLiteral("Arrow / Line"),
-                                 QStringLiteral("Arrow / Line"),
-                                 core::AnnotationTool::Arrow);
-    textButton_ = addToolButton(ToolbarIconKind::Text,
-                                QStringLiteral("Text"),
-                                QStringLiteral("Text"),
-                                core::AnnotationTool::Text);
-    mosaicButton_ = addToolButton(ToolbarIconKind::Mosaic,
-                                  QStringLiteral("Mosaic"),
-                                  QStringLiteral("Mosaic"),
-                                  core::AnnotationTool::Mosaic);
+    boxButton_ = addToolButton(ToolbarIconKind::Box, core::TextKey::ToolBox, core::AnnotationTool::Box);
+    arrowButton_ = addToolButton(
+        ToolbarIconKind::Arrow, core::TextKey::ToolArrowLine, core::AnnotationTool::Arrow);
+    textButton_ =
+        addToolButton(ToolbarIconKind::Text, core::TextKey::ToolText, core::AnnotationTool::Text);
+    mosaicButton_ = addToolButton(
+        ToolbarIconKind::Mosaic, core::TextKey::ToolMosaic, core::AnnotationTool::Mosaic);
 
     mainLayout->addWidget(new ToolbarDivider(this));
 
-    undoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Undo,
-                                                       QStringLiteral("Undo"),
-                                                       QStringLiteral("Undo (Ctrl+Z)"),
-                                                       ToolbarButtonRole::Normal,
-                                                       this));
+    undoButton_ = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Undo,
+                              localization_.tr(core::TextKey::ToolUndoName),
+                              localization_.tr(core::TextKey::ToolUndoTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolUndoName,
+        core::TextKey::ToolUndoTooltip);
     undoButton_->setEnabled(false);
     connect(undoButton_, &QAbstractButton::clicked, this, &CaptureActionBar::undoRequested);
     mainLayout->addWidget(undoButton_);
 
-    redoButton_ = registerButton(new ToolbarIconButton(ToolbarIconKind::Redo,
-                                                       QStringLiteral("Redo"),
-                                                       QStringLiteral("Redo (Ctrl+Y)"),
-                                                       ToolbarButtonRole::Normal,
-                                                       this));
+    redoButton_ = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Redo,
+                              localization_.tr(core::TextKey::ToolRedoName),
+                              localization_.tr(core::TextKey::ToolRedoTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolRedoName,
+        core::TextKey::ToolRedoTooltip);
     redoButton_->setEnabled(false);
     connect(redoButton_, &QAbstractButton::clicked, this, &CaptureActionBar::redoRequested);
     mainLayout->addWidget(redoButton_);
@@ -119,49 +122,90 @@ CaptureActionBar::CaptureActionBar(ActionTooltip* tooltip, QWidget* parent)
     extensionLayout_->setSpacing(toolbar_theme::kBarSpacing);
     mainLayout->addLayout(extensionLayout_);
 
-    auto* pinButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Pin,
-                                                           QStringLiteral("Pin to Screen"),
-                                                           QStringLiteral("Pin to Screen (Ctrl+T)"),
-                                                           ToolbarButtonRole::Normal,
-                                                           this));
+    auto* pinButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Pin,
+                              localization_.tr(core::TextKey::ToolPinName),
+                              localization_.tr(core::TextKey::ToolPinTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolPinName,
+        core::TextKey::ToolPinTooltip);
     connect(pinButton, &QAbstractButton::clicked, this, &CaptureActionBar::pinRequested);
     extensionLayout_->addWidget(pinButton);
 
-    auto* saveButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Save,
-                                                            QStringLiteral("Save to File"),
-                                                            QStringLiteral("Save to File (Ctrl+S)"),
-                                                            ToolbarButtonRole::Normal,
-                                                            this));
+    auto* ocrButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Ocr,
+                              localization_.tr(core::TextKey::ToolOcrName),
+                              localization_.tr(core::TextKey::ToolOcrTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolOcrName,
+        core::TextKey::ToolOcrTooltip);
+    connect(ocrButton, &QAbstractButton::clicked, this, &CaptureActionBar::ocrRequested);
+    extensionLayout_->addWidget(ocrButton);
+
+    auto* saveButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Save,
+                              localization_.tr(core::TextKey::ToolSaveName),
+                              localization_.tr(core::TextKey::ToolSaveTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolSaveName,
+        core::TextKey::ToolSaveTooltip);
     connect(saveButton, &QAbstractButton::clicked, this, &CaptureActionBar::saveRequested);
     mainLayout->addWidget(saveButton);
 
-    auto* copyAsFileButton =
-        registerButton(new ToolbarIconButton(ToolbarIconKind::CopyAsFile,
-                                             QStringLiteral("Copy as File"),
-                                             QStringLiteral("Copy as File (Ctrl+Shift+C)"),
-                                             ToolbarButtonRole::Normal,
-                                             this));
+    auto* copyAsFileButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::CopyAsFile,
+                              localization_.tr(core::TextKey::ToolCopyAsFileName),
+                              localization_.tr(core::TextKey::ToolCopyAsFileTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolCopyAsFileName,
+        core::TextKey::ToolCopyAsFileTooltip);
     connect(copyAsFileButton, &QAbstractButton::clicked, this, &CaptureActionBar::copyAsFileRequested);
     mainLayout->addWidget(copyAsFileButton);
 
-    auto* cancelButton = registerButton(new ToolbarIconButton(ToolbarIconKind::Cancel,
-                                                              QStringLiteral("Cancel Capture"),
-                                                              QStringLiteral("Cancel Capture (Esc)"),
-                                                              ToolbarButtonRole::Danger,
-                                                              this));
+    auto* cancelButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Cancel,
+                              localization_.tr(core::TextKey::ToolCancelName),
+                              localization_.tr(core::TextKey::ToolCancelTooltip),
+                              ToolbarButtonRole::Danger,
+                              this),
+        core::TextKey::ToolCancelName,
+        core::TextKey::ToolCancelTooltip);
     connect(cancelButton, &QAbstractButton::clicked, this, &CaptureActionBar::cancelRequested);
     mainLayout->addWidget(cancelButton);
 
-    auto* copyButton =
-        registerButton(new ToolbarIconButton(ToolbarIconKind::Copy,
-                                             QStringLiteral("Copy to Clipboard"),
-                                             QStringLiteral("Copy to Clipboard (Ctrl+C / Enter)"),
-                                             ToolbarButtonRole::PrimaryConfirm,
-                                             this));
+    auto* copyButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::Copy,
+                              localization_.tr(core::TextKey::ToolCopyName),
+                              localization_.tr(core::TextKey::ToolCopyTooltip),
+                              ToolbarButtonRole::PrimaryConfirm,
+                              this),
+        core::TextKey::ToolCopyName,
+        core::TextKey::ToolCopyTooltip);
     connect(copyButton, &QAbstractButton::clicked, this, &CaptureActionBar::copyRequested);
     mainLayout->addWidget(copyButton);
 
+    connect(&localization_,
+            &LocalizationManager::languageChanged,
+            this,
+            &CaptureActionBar::retranslateUi);
+
     adjustSize();
+}
+
+void CaptureActionBar::retranslateUi() {
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    for (const auto& entry : localizedButtons_) {
+        if (entry.button != nullptr) {
+            entry.button->setLabels(localization_.tr(entry.accessibleNameKey),
+                                    localization_.tr(entry.tooltipKey));
+        }
+    }
 }
 
 void CaptureActionBar::setActiveTool(core::AnnotationTool tool) {

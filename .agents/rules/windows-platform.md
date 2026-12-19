@@ -49,3 +49,8 @@ All Win32, DXGI, WGC, and DWM headers and calls MUST remain isolated inside `src
 - Every feature MUST work cleanly under a standard, non-administrator Windows user account with `<requestedExecutionLevel level="asInvoker" uiAccess="false"/>` in the manifest—never require UAC elevation or administrator privileges.
 - Never write to `HKLM`, `Program Files`, `%SystemRoot%`, or other admin-protected paths; confine temporary/fallback data to user-writable locations (`%TEMP%`, `%LOCALAPPDATA%`, or writable `<exe_dir>/config/`).
 - Treat Win32/COM/UIA `ERROR_ACCESS_DENIED` / `E_ACCESSDENIED` errors from elevated (Admin) target windows under UIPI as normal runtime conditions with clean fallback, never crashes or error-dialog spam.
+
+## 9. Offline Built-In Windows OCR (`IOcrService`)
+- Use Windows 10/11 built-in `Windows.Media.Ocr` WinRT APIs via standard Windows SDK headers (`<windows.media.ocr.h>`, `<windows.graphics.imaging.h>`, `<roapi.h>`, linking OS-native `runtimeobject`—never bundling extra runtime DLLs or heavy ML models).
+- Execute OCR recognition strictly off the GUI thread (e.g., MTA worker / `QThreadPool` with `RoInitialize(RO_INIT_MULTITHREADED)` and clean RAII `RoUninitialize`), releasing `SoftwareBitmap` and `OcrEngine` immediately when recognition finishes so idle tray memory remains unaffected.
+- Query `OcrEngine::AvailableRecognizerLanguages` dynamically and handle missing Windows OCR language packs gracefully with a clear user-facing message rather than crashing.

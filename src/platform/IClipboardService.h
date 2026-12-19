@@ -6,14 +6,32 @@
 
 namespace aidiediepaste::platform {
 
+enum class ClipboardErrorKind {
+    None,
+    EmptyImage,
+    NormalizeFailed,
+    PngEncodeFailed,
+    ClipboardLocked,
+    EmptyClipboardFailed,
+    WriteImageFailed,
+    InvalidFilePath,
+    PathEncodingFailed,
+    AllocateBufferFailed,
+    LockBufferFailed,
+    WriteFileDropFailed,
+    NoImageInClipboard,
+};
+
 struct ClipboardResult {
     bool ok = false;
+    ClipboardErrorKind errorKind = ClipboardErrorKind::None;
     std::string errorMessage;
 };
 
 struct ClipboardReadResult {
     bool ok = false;
     QImage image;
+    ClipboardErrorKind errorKind = ClipboardErrorKind::None;
     std::string errorMessage;
 };
 

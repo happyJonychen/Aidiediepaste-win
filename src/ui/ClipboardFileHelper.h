@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/i18n/AppLanguage.h"
+
 #include <QImage>
 #include <QObject>
 #include <QString>
@@ -29,6 +31,7 @@ public:
     // temp files off the GUI thread, then posts the result back to the GUI thread guarded by
     // `contextReceiver`.
     static void stagePngForClipboardAsync(QImage image,
+                                          core::ResolvedLanguage lang,
                                           QObject* contextReceiver,
                                           CompletionCallback onFinished);
 };

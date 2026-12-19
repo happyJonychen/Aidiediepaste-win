@@ -1,6 +1,7 @@
 #include "ui/HotkeyCoordinator.h"
 
 #include "core/config/AppSettings.h"
+#include "ui/LocalizationManager.h"
 
 #include <QStringList>
 
@@ -9,6 +10,7 @@
 namespace aidiediepaste::ui {
 
 HotkeyCoordinator::HotkeyCoordinator(core::AppSettings& settings,
+                                     LocalizationManager& localization,
                                      platform::IHotkeyManager& hotkeyManager,
                                      TriggerCallback onCapture,
                                      TriggerCallback onPinClipboard,
@@ -16,6 +18,7 @@ HotkeyCoordinator::HotkeyCoordinator(core::AppSettings& settings,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
+      localization_(localization),
       hotkeyManager_(hotkeyManager),
       onCapture_(std::move(onCapture)),
       onPinClipboard_(std::move(onPinClipboard)),
@@ -60,36 +63,46 @@ void HotkeyCoordinator::registerBindingSetBestEffort(const core::HotkeyBindingSe
 
 QString HotkeyCoordinator::registerStartupHotkeys() {
     const core::HotkeyBindingSet configured = settings_.hotkeyBindings();
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
     activeBindings_ = {};
     QStringList warnings;
+
+    const auto localizedRegError = [this](const platform::HotkeyRegistrationResult& reg,
+                                          const std::string& shortcut) -> QString {
+        if (reg.conflict) {
+            return localization_.tr(core::TextKey::HotkeyErrGlobalConflict)
+                .arg(QString::fromStdString(shortcut));
+        }
+        return QString::fromUtf8(
+            reg.errorMessage.data(), static_cast<qsizetype>(reg.errorMessage.size()));
+    };
 
     // 1. Capture Screen (preserve non-destructive runtime fallback F1 -> Ctrl+Shift+A on default conflict)
     if (!configured.capture.empty()) {
         const auto reg = registerAction(core::HotkeyAction::CaptureScreen, configured.capture);
         if (reg.ok) {
             activeBindings_.capture =
-                core::parseAndNormalizeHotkey(configured.capture).canonicalText;
+                core::parseAndNormalizeHotkey(configured.capture, lang).canonicalText;
         } else if (reg.conflict && !settings_.hasExplicitCaptureHotkey()) {
             const std::string fallbackKey = core::AppSettings::kFallbackCaptureHotkey;
             const auto fallbackReg =
                 registerAction(core::HotkeyAction::CaptureScreen, fallbackKey);
             if (fallbackReg.ok) {
                 activeBindings_.capture = fallbackKey;
-                warnings << QStringLiteral(
-                                "Default Capture hotkey %1 is in use; using %2 for this session "
-                                "(settings.ini was not modified).")
+                warnings << localization_.tr(core::TextKey::HotkeyWarnCaptureFallback)
                                 .arg(QString::fromStdString(configured.capture),
                                      QString::fromStdString(fallbackKey));
             } else {
-                warnings << QStringLiteral("Capture Screen: could not register %1 or %2 (%3).")
+                warnings << localization_.tr(core::TextKey::HotkeyWarnCaptureBothFailed)
                                 .arg(QString::fromStdString(configured.capture),
                                      QString::fromStdString(fallbackKey),
-                                     QString::fromStdString(fallbackReg.errorMessage));
+                                     localizedRegError(fallbackReg, fallbackKey));
             }
         } else {
-            warnings << QStringLiteral("Capture Screen (%1): %2")
-                            .arg(QString::fromStdString(configured.capture),
-                                 QString::fromStdString(reg.errorMessage));
+            warnings << QStringLiteral("%1 (%2): %3")
+                            .arg(localization_.tr(core::TextKey::ActionCaptureScreen),
+                                 QString::fromStdString(configured.capture),
+                                 localizedRegError(reg, configured.capture));
         }
     }
 
@@ -99,11 +112,12 @@ QString HotkeyCoordinator::registerStartupHotkeys() {
             registerAction(core::HotkeyAction::PinClipboard, configured.pinClipboard);
         if (reg.ok) {
             activeBindings_.pinClipboard =
-                core::parseAndNormalizeHotkey(configured.pinClipboard).canonicalText;
+                core::parseAndNormalizeHotkey(configured.pinClipboard, lang).canonicalText;
         } else {
-            warnings << QStringLiteral("Pin from Clipboard (%1): %2")
-                            .arg(QString::fromStdString(configured.pinClipboard),
-                                 QString::fromStdString(reg.errorMessage));
+            warnings << QStringLiteral("%1 (%2): %3")
+                            .arg(localization_.tr(core::TextKey::ActionPinClipboard),
+                                 QString::fromStdString(configured.pinClipboard),
+                                 localizedRegError(reg, configured.pinClipboard));
         }
     }
 
@@ -113,11 +127,12 @@ QString HotkeyCoordinator::registerStartupHotkeys() {
             registerAction(core::HotkeyAction::ToggleAllPins, configured.togglePins);
         if (reg.ok) {
             activeBindings_.togglePins =
-                core::parseAndNormalizeHotkey(configured.togglePins).canonicalText;
+                core::parseAndNormalizeHotkey(configured.togglePins, lang).canonicalText;
         } else {
-            warnings << QStringLiteral("Show / Hide All Pins (%1): %2")
-                            .arg(QString::fromStdString(configured.togglePins),
-                                 QString::fromStdString(reg.errorMessage));
+            warnings << QStringLiteral("%1 (%2): %3")
+                            .arg(localization_.tr(core::TextKey::ActionToggleAllPins),
+                                 QString::fromStdString(configured.togglePins),
+                                 localizedRegError(reg, configured.togglePins));
         }
     }
 
@@ -142,7 +157,8 @@ void HotkeyCoordinator::resumeHotkeys() {
 }
 
 HotkeyApplyResult HotkeyCoordinator::applyHotkeys(const core::HotkeyBindingSet& newBindings) {
-    const auto validation = core::validateHotkeySet(newBindings);
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
+    const auto validation = core::validateHotkeySet(newBindings, lang);
     if (!validation.ok) {
         return {.ok = false, .errorMessage = validation.errorMessage};
     }
@@ -171,10 +187,15 @@ HotkeyApplyResult HotkeyCoordinator::applyHotkeys(const core::HotkeyBindingSet& 
                 registerBindingSetBestEffort(previousBindings);
             }
             activeBindings_ = previousBindings;
+            const std::string detail = reg.conflict
+                ? localization_.tr(core::TextKey::HotkeyErrGlobalConflict)
+                      .arg(QString::fromStdString(shortcut))
+                      .toStdString()
+                : reg.errorMessage;
             return {
                 .ok = false,
-                .errorMessage = std::string(core::hotkeyActionDisplayName(action)) + ": " +
-                                reg.errorMessage,
+                .errorMessage = std::string(core::hotkeyActionDisplayName(action, lang)) + ": " +
+                                detail,
             };
         }
     }

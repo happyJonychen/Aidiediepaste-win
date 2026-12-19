@@ -4,9 +4,11 @@
 #include "platform/IStartupManager.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/HotkeyInputWidget.h"
+#include "ui/LocalizationManager.h"
 
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -25,16 +27,17 @@
 namespace aidiediepaste::ui {
 
 SettingsDialog::SettingsDialog(core::AppSettings& settings,
+                               LocalizationManager& localization,
                                HotkeyCoordinator& hotkeyCoordinator,
                                platform::IStartupManager& startupManager,
                                QWidget* parent)
     : QDialog(parent),
       settings_(settings),
+      localization_(localization),
       hotkeyCoordinator_(hotkeyCoordinator),
       startupManager_(startupManager) {
-    setWindowTitle(QStringLiteral("Aidiediepaste Settings"));
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    setMinimumWidth(500);
+    setMinimumWidth(520);
 
     connect(this, &QDialog::finished, this, [this](int /*result*/) {
         cancelAllRecording();
@@ -45,19 +48,17 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
     root->setContentsMargins(18, 16, 18, 14);
     root->setSpacing(12);
 
-    // 1. Global Hotkeys Group
-    auto* hotkeysGroup = new QGroupBox(QStringLiteral("Global Hotkeys"), this);
-    auto* form = new QFormLayout(hotkeysGroup);
-    form->setSpacing(8);
-
-    const auto makeRow = [this, hotkeysGroup](HotkeyInputWidget*& inputOut,
-                                              const QString& initialValue) -> QWidget* {
-        auto* rowWidget = new QWidget(hotkeysGroup);
+    const auto makeRow = [this](QWidget* parentGroup,
+                                HotkeyInputMode mode,
+                                HotkeyInputWidget*& inputOut,
+                                const QString& initialValue,
+                                core::TextKey actionNameKey) -> QWidget* {
+        auto* rowWidget = new QWidget(parentGroup);
         auto* rowLayout = new QHBoxLayout(rowWidget);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(6);
 
-        inputOut = new HotkeyInputWidget(rowWidget);
+        inputOut = new HotkeyInputWidget(localization_, mode, rowWidget);
         inputOut->setHotkeyText(initialValue);
         connect(inputOut, &HotkeyInputWidget::hotkeyChanged, this, [this](const QString&) {
             validateDraftLive();
@@ -68,99 +69,163 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
                 [this, input = inputOut](bool recording) {
                     onHotkeyRecordingChanged(input, recording);
                 });
+        connect(inputOut,
+                &HotkeyInputWidget::invalidShortcutAttempted,
+                this,
+                [this, actionNameKey](const QString& message) {
+                    validateDraftLive();
+                    showStatus(QStringLiteral("%1: %2")
+                                   .arg(localization_.tr(actionNameKey), message),
+                               true);
+                });
         rowLayout->addWidget(inputOut, 1);
 
-        auto* clearBtn = new QPushButton(QStringLiteral("Clear"), rowWidget);
-        clearBtn->setFixedWidth(56);
+        auto* clearBtn = new QPushButton(rowWidget);
+        clearBtn->setMinimumWidth(56);
         clearBtn->setFocusPolicy(Qt::ClickFocus);
         connect(clearBtn, &QPushButton::clicked, inputOut, &HotkeyInputWidget::clearHotkey);
+        clearButtons_.push_back(clearBtn);
         rowLayout->addWidget(clearBtn);
         return rowWidget;
     };
 
-    form->addRow(QStringLiteral("Capture Screen:"),
-                 makeRow(captureInput_, settings_.captureHotkey()));
-    form->addRow(QStringLiteral("Pin from Clipboard:"),
-                 makeRow(pinClipboardInput_, settings_.pinClipboardHotkey()));
-    form->addRow(QStringLiteral("Show / Hide All Pins:"),
-                 makeRow(togglePinsInput_, settings_.togglePinsHotkey()));
+    // 1. Global Hotkeys Group
+    hotkeysGroup_ = new QGroupBox(this);
+    auto* form = new QFormLayout(hotkeysGroup_);
+    form->setSpacing(8);
+
+    captureRowLabel_ = new QLabel(hotkeysGroup_);
+    form->addRow(captureRowLabel_,
+                 makeRow(hotkeysGroup_,
+                         HotkeyInputMode::Global,
+                         captureInput_,
+                         settings_.captureHotkey(),
+                         core::TextKey::ActionCaptureScreen));
+
+    pinClipboardRowLabel_ = new QLabel(hotkeysGroup_);
+    form->addRow(pinClipboardRowLabel_,
+                 makeRow(hotkeysGroup_,
+                         HotkeyInputMode::Global,
+                         pinClipboardInput_,
+                         settings_.pinClipboardHotkey(),
+                         core::TextKey::ActionPinClipboard));
+
+    togglePinsRowLabel_ = new QLabel(hotkeysGroup_);
+    form->addRow(togglePinsRowLabel_,
+                 makeRow(hotkeysGroup_,
+                         HotkeyInputMode::Global,
+                         togglePinsInput_,
+                         settings_.togglePinsHotkey(),
+                         core::TextKey::ActionToggleAllPins));
 
     initialUiBindings_ = currentUiBindings();
 
-    auto* hintLabel = new QLabel(
-        QStringLiteral("Click a field to record a shortcut (e.g. F1, F3, Shift+F3, "
-                       "Ctrl+Shift+A, PrintScreen). Press Esc to cancel recording, or "
-                       "Backspace / Clear to unbind."),
-        hotkeysGroup);
-    hintLabel->setWordWrap(true);
-    hintLabel->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px;"));
-    form->addRow(hintLabel);
+    globalHintLabel_ = new QLabel(hotkeysGroup_);
+    globalHintLabel_->setWordWrap(true);
+    globalHintLabel_->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px;"));
+    form->addRow(globalHintLabel_);
 
-    statusLabel_ = new QLabel(hotkeysGroup);
+    root->addWidget(hotkeysGroup_);
+
+    // 2. Capture Shortcuts (In-Capture Only) Group — strictly local, never registered globally
+    captureShortcutsGroup_ = new QGroupBox(this);
+    auto* captureForm = new QFormLayout(captureShortcutsGroup_);
+    captureForm->setSpacing(8);
+
+    historyPrevRowLabel_ = new QLabel(captureShortcutsGroup_);
+    captureForm->addRow(historyPrevRowLabel_,
+                        makeRow(captureShortcutsGroup_,
+                                HotkeyInputMode::InCapture,
+                                historyPrevInput_,
+                                settings_.historyPrevShortcut(),
+                                core::TextKey::ActionHistoryPrev));
+
+    historyNextRowLabel_ = new QLabel(captureShortcutsGroup_);
+    captureForm->addRow(historyNextRowLabel_,
+                        makeRow(captureShortcutsGroup_,
+                                HotkeyInputMode::InCapture,
+                                historyNextInput_,
+                                settings_.historyNextShortcut(),
+                                core::TextKey::ActionHistoryNext));
+
+    initialUiCaptureShortcuts_ = currentUiCaptureShortcuts();
+
+    captureHintLabel_ = new QLabel(captureShortcutsGroup_);
+    captureHintLabel_->setWordWrap(true);
+    captureHintLabel_->setStyleSheet(QStringLiteral("color: #64748B; font-size: 11px;"));
+    captureForm->addRow(captureHintLabel_);
+
+    root->addWidget(captureShortcutsGroup_);
+
+    statusLabel_ = new QLabel(this);
     statusLabel_->setWordWrap(true);
     statusLabel_->hide();
-    form->addRow(statusLabel_);
+    root->addWidget(statusLabel_);
 
-    root->addWidget(hotkeysGroup);
+    // 3. General Group (UI Language + opt-in per-user Launch at Startup)
+    generalGroup_ = new QGroupBox(this);
+    auto* generalLayout = new QVBoxLayout(generalGroup_);
+    generalLayout->setSpacing(8);
 
-    // 2. General / Startup Group (opt-in, strictly per-user non-admin HKCU\...\Run)
-    auto* generalGroup = new QGroupBox(QStringLiteral("General"), this);
-    auto* generalLayout = new QVBoxLayout(generalGroup);
-    generalLayout->setSpacing(6);
+    auto* langRow = new QHBoxLayout();
+    langRow->setContentsMargins(0, 0, 0, 0);
+    langRow->setSpacing(8);
+    languageLabel_ = new QLabel(generalGroup_);
+    languageCombo_ = new QComboBox(generalGroup_);
+    languageCombo_->addItem(QString(), static_cast<int>(core::LanguagePreference::Auto));
+    languageCombo_->addItem(localization_.tr(core::TextKey::LanguageOptionEnglish),
+                            static_cast<int>(core::LanguagePreference::English));
+    languageCombo_->addItem(localization_.tr(core::TextKey::LanguageOptionChinese),
+                            static_cast<int>(core::LanguagePreference::SimplifiedChinese));
+    initialLanguagePref_ = settings_.uiLanguage();
+    const int langIdx = languageCombo_->findData(static_cast<int>(initialLanguagePref_));
+    languageCombo_->setCurrentIndex(langIdx >= 0 ? langIdx : 0);
+    langRow->addWidget(languageLabel_);
+    langRow->addWidget(languageCombo_, 1);
+    generalLayout->addLayout(langRow);
 
-    startupCheckBox_ = new QCheckBox(
-        QStringLiteral("Launch Aidiediepaste at Windows startup (current user)"), generalGroup);
+    startupCheckBox_ = new QCheckBox(generalGroup_);
     generalLayout->addWidget(startupCheckBox_);
 
-    startupNoteLabel_ = new QLabel(generalGroup);
+    startupNoteLabel_ = new QLabel(generalGroup_);
     startupNoteLabel_->setWordWrap(true);
     startupNoteLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     startupNoteLabel_->hide();
     generalLayout->addWidget(startupNoteLabel_);
 
-    root->addWidget(generalGroup);
+    root->addWidget(generalGroup_);
 
-    // 3. Portable Configuration Group
-    auto* configGroup = new QGroupBox(QStringLiteral("Portable Configuration"), this);
-    auto* cfgLayout = new QVBoxLayout(configGroup);
+    // 4. Portable Configuration Group
+    configGroup_ = new QGroupBox(this);
+    auto* cfgLayout = new QVBoxLayout(configGroup_);
     cfgLayout->setSpacing(6);
 
-    const auto& loc = settings_.location();
-    const QString modeText = loc.usingFallback
-        ? QStringLiteral("Fallback (Read-Only App Folder)")
-        : QStringLiteral("Portable (Application Folder)");
-    const QString iniPath =
-        QDir::toNativeSeparators(QString::fromStdWString(loc.settingsFile.wstring()));
-
-    auto* cfgInfo = new QLabel(
-        QStringLiteral("<b>Storage Mode:</b> %1<br><b>Settings File:</b> <code>%2</code>")
-            .arg(modeText, iniPath.toHtmlEscaped()),
-        configGroup);
-    cfgInfo->setWordWrap(true);
-    cfgInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    cfgLayout->addWidget(cfgInfo);
+    cfgInfoLabel_ = new QLabel(configGroup_);
+    cfgInfoLabel_->setWordWrap(true);
+    cfgInfoLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cfgLayout->addWidget(cfgInfoLabel_);
 
     auto* openCfgRow = new QHBoxLayout();
-    auto* openCfgBtn = new QPushButton(QStringLiteral("Open Config Folder"), configGroup);
-    connect(openCfgBtn, &QPushButton::clicked, this, &SettingsDialog::openConfigFolder);
-    openCfgRow->addWidget(openCfgBtn);
+    openCfgButton_ = new QPushButton(configGroup_);
+    connect(openCfgButton_, &QPushButton::clicked, this, &SettingsDialog::openConfigFolder);
+    openCfgRow->addWidget(openCfgButton_);
     openCfgRow->addStretch(1);
     cfgLayout->addLayout(openCfgRow);
 
-    root->addWidget(configGroup);
+    root->addWidget(configGroup_);
 
-    // 4. Bottom Action Buttons
+    // 5. Bottom Action Buttons
     auto* btnRow = new QHBoxLayout();
-    auto* resetBtn = new QPushButton(QStringLiteral("Reset Default Hotkeys"), this);
-    connect(resetBtn, &QPushButton::clicked, this, &SettingsDialog::resetDefaults);
-    btnRow->addWidget(resetBtn);
+    resetButton_ = new QPushButton(this);
+    connect(resetButton_, &QPushButton::clicked, this, &SettingsDialog::resetDefaults);
+    btnRow->addWidget(resetButton_);
     btnRow->addStretch(1);
 
-    applyButton_ = new QPushButton(QStringLiteral("Apply"), this);
+    applyButton_ = new QPushButton(this);
     connect(applyButton_, &QPushButton::clicked, this, [this]() { (void)applyChanges(); });
     btnRow->addWidget(applyButton_);
 
-    okButton_ = new QPushButton(QStringLiteral("OK"), this);
+    okButton_ = new QPushButton(this);
     okButton_->setDefault(true);
     connect(okButton_, &QPushButton::clicked, this, [this]() {
         if (applyChanges()) {
@@ -169,14 +234,19 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
     });
     btnRow->addWidget(okButton_);
 
-    auto* cancelBtn = new QPushButton(QStringLiteral("Cancel"), this);
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    btnRow->addWidget(cancelBtn);
+    cancelButton_ = new QPushButton(this);
+    connect(cancelButton_, &QPushButton::clicked, this, &QDialog::reject);
+    btnRow->addWidget(cancelButton_);
 
     root->addLayout(btnRow);
 
+    connect(&localization_,
+            &LocalizationManager::languageChanged,
+            this,
+            &SettingsDialog::retranslateUi);
+
     refreshStartupUi();
-    validateDraftLive();
+    retranslateUi();
 
     // Ensure initial focus lands on a non-recording control rather than a HotkeyInputWidget.
     okButton_->setFocus();
@@ -221,6 +291,16 @@ void SettingsDialog::closeEvent(QCloseEvent* event) {
     QDialog::closeEvent(event);
 }
 
+std::array<HotkeyInputWidget*, 5> SettingsDialog::allHotkeyInputs() const noexcept {
+    return {
+        captureInput_,
+        pinClipboardInput_,
+        togglePinsInput_,
+        historyPrevInput_,
+        historyNextInput_,
+    };
+}
+
 core::HotkeyBindingSet SettingsDialog::currentUiBindings() const {
     return {
         .capture = captureInput_->hotkeyText().toStdString(),
@@ -229,23 +309,37 @@ core::HotkeyBindingSet SettingsDialog::currentUiBindings() const {
     };
 }
 
+core::CaptureShortcutSet SettingsDialog::currentUiCaptureShortcuts() const {
+    return {
+        .historyPrev = historyPrevInput_->hotkeyText().toStdString(),
+        .historyNext = historyNextInput_->hotkeyText().toStdString(),
+    };
+}
+
+core::LanguagePreference SettingsDialog::selectedLanguagePreference() const {
+    if (languageCombo_ == nullptr) {
+        return core::LanguagePreference::Auto;
+    }
+    return static_cast<core::LanguagePreference>(languageCombo_->currentData().toInt());
+}
+
 bool SettingsDialog::isAnyHotkeyRecording() const noexcept {
-    return (captureInput_ != nullptr && captureInput_->isRecording()) ||
-           (pinClipboardInput_ != nullptr && pinClipboardInput_->isRecording()) ||
-           (togglePinsInput_ != nullptr && togglePinsInput_->isRecording());
+    for (HotkeyInputWidget* input : allHotkeyInputs()) {
+        if (input != nullptr && input->isRecording()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void SettingsDialog::onHotkeyRecordingChanged(HotkeyInputWidget* source, bool recording) {
     if (recording) {
-        if (captureInput_ != nullptr && captureInput_ != source) {
-            captureInput_->cancelRecording();
+        for (HotkeyInputWidget* input : allHotkeyInputs()) {
+            if (input != nullptr && input != source) {
+                input->cancelRecording();
+            }
         }
-        if (pinClipboardInput_ != nullptr && pinClipboardInput_ != source) {
-            pinClipboardInput_->cancelRecording();
-        }
-        if (togglePinsInput_ != nullptr && togglePinsInput_ != source) {
-            togglePinsInput_->cancelRecording();
-        }
+        validateDraftLive();
     }
     syncHotkeySuspension();
 }
@@ -259,23 +353,23 @@ void SettingsDialog::syncHotkeySuspension() {
 }
 
 void SettingsDialog::cancelAllRecording() {
-    if (captureInput_ != nullptr) {
-        captureInput_->cancelRecording();
-    }
-    if (pinClipboardInput_ != nullptr) {
-        pinClipboardInput_->cancelRecording();
-    }
-    if (togglePinsInput_ != nullptr) {
-        togglePinsInput_->cancelRecording();
+    for (HotkeyInputWidget* input : allHotkeyInputs()) {
+        if (input != nullptr) {
+            input->cancelRecording();
+        }
     }
     syncHotkeySuspension();
 }
 
 void SettingsDialog::refreshStartupUi() {
-    const platform::StartupQueryResult query = startupManager_.queryStatus();
-    initialStartupChecked_ = (query.status == platform::StartupStatus::EnabledCurrentPath);
+    lastStartupQuery_ = startupManager_.queryStatus();
+    initialStartupChecked_ =
+        (lastStartupQuery_.status == platform::StartupStatus::EnabledCurrentPath);
     startupCheckBox_->setChecked(initialStartupChecked_);
+    updateStartupNoteUi();
+}
 
+void SettingsDialog::updateStartupNoteUi() {
     const bool darkBg = palette().color(QPalette::Window).lightness() < 128;
     const QString warnStyle = darkBg
         ? QStringLiteral("color: #FBBF24; font-size: 11px;")
@@ -284,23 +378,26 @@ void SettingsDialog::refreshStartupUi() {
         ? QStringLiteral("color: #F87171; font-size: 11px;")
         : QStringLiteral("color: #DC2626; font-size: 11px;");
 
-    if (!query.errorMessage.empty()) {
+    if (lastStartupQuery_.errorKind != platform::StartupErrorKind::None ||
+        !lastStartupQuery_.errorMessage.empty()) {
         startupNoteLabel_->setStyleSheet(errStyle);
-        startupNoteLabel_->setText(QString::fromUtf8(query.errorMessage));
+        startupNoteLabel_->setText(localization_.formatStartupError(
+            lastStartupQuery_.errorKind,
+            lastStartupQuery_.systemErrorDetail,
+            lastStartupQuery_.errorMessage));
         startupNoteLabel_->show();
         return;
     }
 
-    if (query.status == platform::StartupStatus::EnabledDifferentPath) {
-        const QString nativeRegisteredPath =
-            QDir::toNativeSeparators(QString::fromUtf8(query.registeredPath));
-        QString note = QStringLiteral(
-                           "Startup currently points to a different location:\n%1\n"
-                           "Check the box above and click Apply to update it to this folder.")
-                           .arg(nativeRegisteredPath);
-        if (query.disabledByTaskManager) {
-            note += QStringLiteral(
-                "\nNote: Currently disabled in Windows Task Manager → Startup apps.");
+    if (lastStartupQuery_.status == platform::StartupStatus::EnabledDifferentPath) {
+        const QString displayPath = lastStartupQuery_.registeredPathNonString
+            ? localization_.tr(core::TextKey::SettingsStartupNonStringValue)
+            : QDir::toNativeSeparators(QString::fromUtf8(lastStartupQuery_.registeredPath));
+        QString note =
+            localization_.tr(core::TextKey::SettingsStartupDifferentPath).arg(displayPath);
+        if (lastStartupQuery_.disabledByTaskManager) {
+            note += QLatin1Char('\n') +
+                    localization_.tr(core::TextKey::SettingsStartupDisabledTaskManager);
         }
         startupNoteLabel_->setStyleSheet(warnStyle);
         startupNoteLabel_->setText(note);
@@ -308,11 +405,11 @@ void SettingsDialog::refreshStartupUi() {
         return;
     }
 
-    if (query.status == platform::StartupStatus::EnabledCurrentPath &&
-        query.disabledByTaskManager) {
+    if (lastStartupQuery_.status == platform::StartupStatus::EnabledCurrentPath &&
+        lastStartupQuery_.disabledByTaskManager) {
         startupNoteLabel_->setStyleSheet(warnStyle);
-        startupNoteLabel_->setText(QStringLiteral(
-            "Note: Currently disabled in Windows Task Manager → Startup apps."));
+        startupNoteLabel_->setText(
+            localization_.tr(core::TextKey::SettingsStartupDisabledTaskManager));
         startupNoteLabel_->show();
         return;
     }
@@ -320,32 +417,125 @@ void SettingsDialog::refreshStartupUi() {
     startupNoteLabel_->hide();
 }
 
+void SettingsDialog::retranslateUi() {
+    setWindowTitle(localization_.tr(core::TextKey::SettingsWindowTitle));
+
+    hotkeysGroup_->setTitle(localization_.tr(core::TextKey::SettingsGroupGlobalHotkeys));
+    captureShortcutsGroup_->setTitle(
+        localization_.tr(core::TextKey::SettingsGroupCaptureShortcuts));
+    generalGroup_->setTitle(localization_.tr(core::TextKey::SettingsGroupGeneral));
+    configGroup_->setTitle(localization_.tr(core::TextKey::SettingsGroupPortableConfig));
+
+    captureRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelCaptureScreen));
+    pinClipboardRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelPinClipboard));
+    togglePinsRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelTogglePins));
+    historyPrevRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelHistoryPrev));
+    historyNextRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelHistoryNext));
+
+    globalHintLabel_->setText(localization_.tr(core::TextKey::SettingsHintGlobalHotkeys));
+    captureHintLabel_->setText(localization_.tr(core::TextKey::SettingsHintCaptureShortcuts));
+
+    const QString clearText = localization_.tr(core::TextKey::SettingsButtonClear);
+    for (QPushButton* btn : clearButtons_) {
+        if (btn != nullptr) {
+            btn->setText(clearText);
+        }
+    }
+
+    languageLabel_->setText(localization_.tr(core::TextKey::SettingsLabelLanguage));
+    // Index 0 ("Auto") updates with active language; English & Chinese always keep native names.
+    languageCombo_->setItemText(0, localization_.tr(core::TextKey::LanguageOptionAuto));
+
+    startupCheckBox_->setText(localization_.tr(core::TextKey::SettingsCheckboxStartup));
+    updateStartupNoteUi();
+
+    const auto& loc = settings_.location();
+    const QString modeText = loc.usingFallback
+        ? localization_.tr(core::TextKey::ConfigModeFallback)
+        : localization_.tr(core::TextKey::ConfigModePortable);
+    const QString iniPath =
+        QDir::toNativeSeparators(QString::fromStdWString(loc.settingsFile.wstring()));
+    cfgInfoLabel_->setText(localization_.tr(core::TextKey::SettingsConfigInfoHtml)
+                               .arg(modeText, iniPath.toHtmlEscaped()));
+
+    openCfgButton_->setText(localization_.tr(core::TextKey::SettingsButtonOpenConfigFolder));
+    resetButton_->setText(localization_.tr(core::TextKey::SettingsButtonResetDefaultHotkeys));
+    applyButton_->setText(localization_.tr(core::TextKey::QtButtonApply));
+    okButton_->setText(localization_.tr(core::TextKey::QtButtonOk));
+    cancelButton_->setText(localization_.tr(core::TextKey::QtButtonCancel));
+
+    validateDraftLive();
+}
+
 void SettingsDialog::validateDraftLive() {
-    const auto validation = core::validateHotkeySet(currentUiBindings());
-    if (!validation.ok) {
-        showStatus(QString::fromStdString(validation.errorMessage), true);
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
+    const auto globalValidation = core::validateHotkeySet(currentUiBindings(), lang);
+    if (!globalValidation.ok) {
+        showStatus(QString::fromUtf8(globalValidation.errorMessage.data(),
+                                     static_cast<qsizetype>(globalValidation.errorMessage.size())),
+                   true);
         applyButton_->setEnabled(false);
         okButton_->setEnabled(false);
-    } else {
-        statusLabel_->hide();
-        applyButton_->setEnabled(true);
-        okButton_->setEnabled(true);
+        return;
     }
+
+    const auto captureValidation =
+        core::validateCaptureShortcutSet(currentUiCaptureShortcuts(), lang);
+    if (!captureValidation.ok) {
+        showStatus(QString::fromUtf8(captureValidation.errorMessage.data(),
+                                     static_cast<qsizetype>(captureValidation.errorMessage.size())),
+                   true);
+        applyButton_->setEnabled(false);
+        okButton_->setEnabled(false);
+        return;
+    }
+
+    statusLabel_->hide();
+    applyButton_->setEnabled(true);
+    okButton_->setEnabled(true);
 }
 
 bool SettingsDialog::applyChanges() {
     // Exit recording first so global hotkeys are unsuspended before transactional rebinding.
     cancelAllRecording();
 
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
     const core::HotkeyBindingSet uiBindings = currentUiBindings();
-    const bool hotkeysEdited = (uiBindings != initialUiBindings_);
-    const bool startupChanged = (startupCheckBox_->isChecked() != initialStartupChecked_);
+    const core::CaptureShortcutSet uiCaptureShortcuts = currentUiCaptureShortcuts();
+    const core::LanguagePreference uiLangPref = selectedLanguagePreference();
 
-    const bool shouldApplyHotkeys = hotkeysEdited || !startupChanged;
+    // Validate BOTH global and in-capture shortcuts BEFORE mutating any active state or INI.
+    const auto globalValidation = core::validateHotkeySet(uiBindings, lang);
+    if (!globalValidation.ok) {
+        showStatus(QString::fromUtf8(globalValidation.errorMessage.data(),
+                                     static_cast<qsizetype>(globalValidation.errorMessage.size())),
+                   true);
+        return false;
+    }
+    const auto captureValidation = core::validateCaptureShortcutSet(uiCaptureShortcuts, lang);
+    if (!captureValidation.ok) {
+        showStatus(QString::fromUtf8(captureValidation.errorMessage.data(),
+                                     static_cast<qsizetype>(captureValidation.errorMessage.size())),
+                   true);
+        return false;
+    }
+
+    const bool hotkeysEdited = (uiBindings != initialUiBindings_);
+    const bool captureShortcutsEdited = (uiCaptureShortcuts != initialUiCaptureShortcuts_);
+    const bool startupChanged = (startupCheckBox_->isChecked() != initialStartupChecked_);
+    const bool languageChanged = (uiLangPref != initialLanguagePref_);
+
+    const bool nothingChanged =
+        (!hotkeysEdited && !captureShortcutsEdited && !startupChanged && !languageChanged);
+    const bool shouldApplyHotkeys = hotkeysEdited || nothingChanged;
+    const bool shouldApplyCaptureShortcuts = captureShortcutsEdited || nothingChanged;
+
     if (shouldApplyHotkeys) {
         const auto res = hotkeyCoordinator_.applyHotkeys(uiBindings);
         if (!res.ok) {
-            showStatus(QString::fromStdString(res.errorMessage), true);
+            showStatus(QString::fromUtf8(
+                           res.errorMessage.data(), static_cast<qsizetype>(res.errorMessage.size())),
+                       true);
             return false;
         }
 
@@ -356,22 +546,48 @@ bool SettingsDialog::applyChanges() {
         initialUiBindings_ = currentUiBindings();
     }
 
+    if (shouldApplyCaptureShortcuts) {
+        settings_.setCaptureShortcuts(captureValidation.normalized);
+        historyPrevInput_->setHotkeyText(settings_.historyPrevShortcut());
+        historyNextInput_->setHotkeyText(settings_.historyNextShortcut());
+        initialUiCaptureShortcuts_ = currentUiCaptureShortcuts();
+        emit captureShortcutsChanged(captureValidation.normalized);
+    }
+
     if (startupChanged) {
         const auto startupRes = startupManager_.setEnabled(startupCheckBox_->isChecked());
         if (!startupRes.ok) {
             refreshStartupUi();
-            showStatus(QString::fromUtf8(startupRes.errorMessage), true);
+            showStatus(localization_.formatStartupError(startupRes.errorKind,
+                                                        startupRes.systemErrorDetail,
+                                                        startupRes.errorMessage),
+                       true);
             return false;
         }
         refreshStartupUi();
     }
 
-    if (shouldApplyHotkeys && startupChanged) {
-        showStatus(QStringLiteral("Global hotkeys and startup setting applied."), false);
+    // Apply language BEFORE setting final confirmation banner so status renders in the new language.
+    if (languageChanged) {
+        localization_.applyLanguagePreference(uiLangPref);
+        initialLanguagePref_ = uiLangPref;
+    }
+
+    const int changedGroups = static_cast<int>(hotkeysEdited) +
+                              static_cast<int>(captureShortcutsEdited) +
+                              static_cast<int>(startupChanged) +
+                              static_cast<int>(languageChanged);
+
+    if (changedGroups > 1) {
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedAll), false);
+    } else if (languageChanged) {
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedLanguage), false);
     } else if (startupChanged) {
-        showStatus(QStringLiteral("Windows startup setting updated."), false);
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedStartup), false);
+    } else if (shouldApplyCaptureShortcuts && !shouldApplyHotkeys) {
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedCaptureShortcuts), false);
     } else {
-        showStatus(QStringLiteral("Global hotkeys applied and saved to settings.ini."), false);
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedShortcuts), false);
     }
     return true;
 }
@@ -383,6 +599,10 @@ void SettingsDialog::resetDefaults() {
         QString::fromLatin1(core::AppSettings::kDefaultPinClipboardHotkey));
     togglePinsInput_->setHotkeyText(
         QString::fromLatin1(core::AppSettings::kDefaultTogglePinsHotkey));
+    historyPrevInput_->setHotkeyText(
+        QString::fromLatin1(core::AppSettings::kDefaultHistoryPrevShortcut));
+    historyNextInput_->setHotkeyText(
+        QString::fromLatin1(core::AppSettings::kDefaultHistoryNextShortcut));
     validateDraftLive();
 }
 

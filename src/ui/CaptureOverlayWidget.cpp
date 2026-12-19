@@ -4,6 +4,7 @@
 #include "ui/CaptureToolbarTheme.h"
 #include "ui/InlineTextEditor.h"
 
+#include <QApplication>
 #include <QFont>
 #include <QFontMetrics>
 #include <QMouseEvent>
@@ -435,6 +436,19 @@ void CaptureOverlayWidget::updateInlineTextStyle(const QColor& textColor,
     }
 }
 
+void CaptureOverlayWidget::focusInlineTextEditor() {
+    if (!inlineTextEditor_) {
+        return;
+    }
+    if (!isActiveWindow()) {
+        // Activate without calling this->raise() so floating toolbars remain above the overlay.
+        activateWindow();
+    }
+    if (!inlineTextHasFocus()) {
+        inlineTextEditor_->setFocus(Qt::OtherFocusReason);
+    }
+}
+
 std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineText() {
     if (!inlineTextEditor_) {
         return std::nullopt;
@@ -492,11 +506,31 @@ bool CaptureOverlayWidget::hasInlineTextEditor() const noexcept {
     return !inlineTextEditor_.isNull();
 }
 
+bool CaptureOverlayWidget::inlineTextHasFocus() const noexcept {
+    if (!inlineTextEditor_) {
+        return false;
+    }
+    if (inlineTextEditor_->hasFocus()) {
+        return true;
+    }
+    const QWidget* focused = QApplication::focusWidget();
+    return focused != nullptr && isInlineTextWidget(focused);
+}
+
 bool CaptureOverlayWidget::isInlineTextWidget(const QObject* obj) const noexcept {
     if (!inlineTextEditor_ || obj == nullptr) {
         return false;
     }
-    return obj == inlineTextEditor_.data() || obj == inlineTextEditor_->viewport();
+    for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+        if (cur == inlineTextEditor_.data()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+InlineTextEditor* CaptureOverlayWidget::inlineTextEditor() const noexcept {
+    return inlineTextEditor_.data();
 }
 
 void CaptureOverlayWidget::releaseBuffers() {

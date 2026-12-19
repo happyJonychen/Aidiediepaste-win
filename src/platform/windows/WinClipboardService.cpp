@@ -289,12 +289,20 @@ QImage decodeDib(const unsigned char* data, std::size_t totalBytes) {
 
 ClipboardResult WinClipboardService::copyImage(const QImage& image) {
     if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
-        return {.ok = false, .errorMessage = "Cannot copy empty image to clipboard."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::EmptyImage,
+            .errorMessage = "Cannot copy empty image to clipboard.",
+        };
     }
 
     const QImage argb = normalizeToArgb32(image);
     if (argb.isNull()) {
-        return {.ok = false, .errorMessage = "Failed to normalize image format for clipboard."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::NormalizeFailed,
+            .errorMessage = "Failed to normalize image format for clipboard.",
+        };
     }
 
     QByteArray pngBytes;
@@ -302,7 +310,11 @@ ClipboardResult WinClipboardService::copyImage(const QImage& image) {
         QBuffer buffer(&pngBytes);
         buffer.open(QIODevice::WriteOnly);
         if (!argb.save(&buffer, "PNG")) {
-            return {.ok = false, .errorMessage = "Failed to encode PNG payload for clipboard."};
+            return {
+                .ok = false,
+                .errorKind = ClipboardErrorKind::PngEncodeFailed,
+                .errorMessage = "Failed to encode PNG payload for clipboard.",
+            };
         }
     }
 
@@ -310,12 +322,17 @@ ClipboardResult WinClipboardService::copyImage(const QImage& image) {
     if (!clipboard.opened) {
         return {
             .ok = false,
+            .errorKind = ClipboardErrorKind::ClipboardLocked,
             .errorMessage = "Unable to open the Windows clipboard (locked by another app).",
         };
     }
 
     if (::EmptyClipboard() == FALSE) {
-        return {.ok = false, .errorMessage = "Failed to clear existing Windows clipboard data."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::EmptyClipboardFailed,
+            .errorMessage = "Failed to clear existing Windows clipboard data.",
+        };
     }
 
     const UINT pngFormat = ::RegisterClipboardFormatW(L"PNG");
@@ -347,22 +364,31 @@ ClipboardResult WinClipboardService::copyImage(const QImage& image) {
     if (!pngOk && !dibV5Ok && !dibOk) {
         return {
             .ok = false,
+            .errorKind = ClipboardErrorKind::WriteImageFailed,
             .errorMessage = "Failed to write PNG, CF_DIBV5, and CF_DIB formats to clipboard.",
         };
     }
 
-    return {.ok = true, .errorMessage = {}};
+    return {.ok = true};
 }
 
 ClipboardResult WinClipboardService::copyFilePath(const std::string& utf8FilePath) {
     if (utf8FilePath.empty() || utf8FilePath.size() > static_cast<std::size_t>(INT_MAX)) {
-        return {.ok = false, .errorMessage = "Cannot copy an empty or invalid file path to clipboard."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::InvalidFilePath,
+            .errorMessage = "Cannot copy an empty or invalid file path to clipboard.",
+        };
     }
 
     const int wideLen = ::MultiByteToWideChar(
         CP_UTF8, 0, utf8FilePath.data(), static_cast<int>(utf8FilePath.size()), nullptr, 0);
     if (wideLen <= 0) {
-        return {.ok = false, .errorMessage = "Failed to convert staged file path to UTF-16."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::PathEncodingFailed,
+            .errorMessage = "Failed to convert staged file path to UTF-16.",
+        };
     }
 
     std::wstring widePath(static_cast<std::size_t>(wideLen), L'\0');
@@ -373,7 +399,11 @@ ClipboardResult WinClipboardService::copyFilePath(const std::string& utf8FilePat
                                                 widePath.data(),
                                                 wideLen);
     if (converted <= 0) {
-        return {.ok = false, .errorMessage = "Failed to convert staged file path to UTF-16."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::PathEncodingFailed,
+            .errorMessage = "Failed to convert staged file path to UTF-16.",
+        };
     }
     widePath.resize(static_cast<std::size_t>(converted));
     for (wchar_t& ch : widePath) {
@@ -386,25 +416,38 @@ ClipboardResult WinClipboardService::copyFilePath(const std::string& utf8FilePat
     if (!clipboard.opened) {
         return {
             .ok = false,
+            .errorKind = ClipboardErrorKind::ClipboardLocked,
             .errorMessage = "Unable to open the Windows clipboard (locked by another app).",
         };
     }
 
     if (::EmptyClipboard() == FALSE) {
-        return {.ok = false, .errorMessage = "Failed to clear existing Windows clipboard data."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::EmptyClipboardFailed,
+            .errorMessage = "Failed to clear existing Windows clipboard data.",
+        };
     }
 
     const std::size_t totalBytes =
         sizeof(DROPFILES) + (widePath.size() + 2U) * sizeof(wchar_t);
     HGLOBAL hDrop = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, totalBytes);
     if (hDrop == nullptr) {
-        return {.ok = false, .errorMessage = "Failed to allocate CF_HDROP clipboard buffer."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::AllocateBufferFailed,
+            .errorMessage = "Failed to allocate CF_HDROP clipboard buffer.",
+        };
     }
 
     auto* dropFiles = static_cast<DROPFILES*>(::GlobalLock(hDrop));
     if (dropFiles == nullptr) {
         ::GlobalFree(hDrop);
-        return {.ok = false, .errorMessage = "Failed to lock CF_HDROP clipboard buffer."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::LockBufferFailed,
+            .errorMessage = "Failed to lock CF_HDROP clipboard buffer.",
+        };
     }
 
     dropFiles->pFiles = sizeof(DROPFILES);
@@ -421,7 +464,11 @@ ClipboardResult WinClipboardService::copyFilePath(const std::string& utf8FilePat
 
     if (::SetClipboardData(CF_HDROP, hDrop) == nullptr) {
         ::GlobalFree(hDrop);
-        return {.ok = false, .errorMessage = "Failed to write CF_HDROP file path to clipboard."};
+        return {
+            .ok = false,
+            .errorKind = ClipboardErrorKind::WriteFileDropFailed,
+            .errorMessage = "Failed to write CF_HDROP file path to clipboard.",
+        };
     }
 
     const UINT dropEffectFormat = ::RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
@@ -430,7 +477,7 @@ ClipboardResult WinClipboardService::copyFilePath(const std::string& utf8FilePat
         (void)setClipboardBytes(dropEffectFormat, &effect, sizeof(effect));
     }
 
-    return {.ok = true, .errorMessage = {}};
+    return {.ok = true};
 }
 
 ClipboardReadResult WinClipboardService::readImage() {
@@ -496,6 +543,7 @@ ClipboardReadResult WinClipboardService::readImage() {
     return {
         .ok = false,
         .image = {},
+        .errorKind = ClipboardErrorKind::NoImageInClipboard,
         .errorMessage = "Clipboard does not contain an image.",
     };
 }

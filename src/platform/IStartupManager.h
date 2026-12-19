@@ -10,15 +10,32 @@ enum class StartupStatus {
     EnabledDifferentPath,
 };
 
+enum class StartupErrorKind {
+    None,
+    ExePathFailed,
+    ExePathTooLong,
+    FormatCommandFailed,
+    RegistryOpenFailed,
+    RegistryQueryFailed,
+    RegistryReadFailed,
+    RegistrySaveFailed,
+    RegistryRemoveFailed,
+};
+
 struct StartupQueryResult {
     StartupStatus status = StartupStatus::Disabled;
     std::string registeredPath;
+    bool registeredPathNonString = false;
     bool disabledByTaskManager = false;
+    StartupErrorKind errorKind = StartupErrorKind::None;
+    std::string systemErrorDetail;
     std::string errorMessage;
 };
 
 struct StartupUpdateResult {
     bool ok = false;
+    StartupErrorKind errorKind = StartupErrorKind::None;
+    std::string systemErrorDetail;
     std::string errorMessage;
 };
 

@@ -1,0 +1,390 @@
+#include "core/config/AppSettings.h"
+#include "core/config/PortableConfig.h"
+#include "core/hotkeys/HotkeyBinding.h"
+#include "core/i18n/AppLanguage.h"
+#include "core/i18n/TranslationCatalog.h"
+
+#include <QCoreApplication>
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace aidiediepaste::core;
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        return false;
+    }
+    return true;
+}
+
+// Strict RFC 3629 UTF-8 validator (rejects truncated sequences, overlongs, and surrogates).
+bool isValidUtf8(std::string_view sv) {
+    std::size_t i = 0;
+    while (i < sv.size()) {
+        const auto b0 = static_cast<unsigned char>(sv[i]);
+        if (b0 <= 0x7FU) {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2U && b0 <= 0xDFU) {
+            if (i + 1U >= sv.size()) {
+                return false;
+            }
+            const auto b1 = static_cast<unsigned char>(sv[i + 1U]);
+            if ((b1 & 0xC0U) != 0x80U) {
+                return false;
+            }
+            i += 2U;
+            continue;
+        }
+        if (b0 >= 0xE0U && b0 <= 0xEFU) {
+            if (i + 2U >= sv.size()) {
+                return false;
+            }
+            const auto b1 = static_cast<unsigned char>(sv[i + 1U]);
+            const auto b2 = static_cast<unsigned char>(sv[i + 2U]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
+                return false;
+            }
+            if (b0 == 0xE0U && b1 < 0xA0U) {
+                return false; // overlong
+            }
+            if (b0 == 0xEDU && b1 >= 0xA0U) {
+                return false; // UTF-16 surrogate
+            }
+            i += 3U;
+            continue;
+        }
+        if (b0 >= 0xF0U && b0 <= 0xF4U) {
+            if (i + 3U >= sv.size()) {
+                return false;
+            }
+            const auto b1 = static_cast<unsigned char>(sv[i + 1U]);
+            const auto b2 = static_cast<unsigned char>(sv[i + 2U]);
+            const auto b3 = static_cast<unsigned char>(sv[i + 3U]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
+                return false;
+            }
+            if (b0 == 0xF0U && b1 < 0x90U) {
+                return false; // overlong
+            }
+            if (b0 == 0xF4U && b1 > 0x8FU) {
+                return false; // > U+10FFFF
+            }
+            i += 4U;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+std::array<int, 9> countPlaceholders(std::string_view sv) {
+    std::array<int, 9> counts{};
+    for (std::size_t i = 0; i + 1U < sv.size(); ++i) {
+        if (sv[i] == '%' && sv[i + 1U] >= '1' && sv[i + 1U] <= '9') {
+            ++counts[static_cast<std::size_t>(sv[i + 1U] - '1')];
+            ++i;
+        }
+    }
+    return counts;
+}
+
+bool containsNonAscii(std::string_view sv) {
+    for (const char ch : sv) {
+        if (static_cast<unsigned char>(ch) >= 0x80U) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool testLanguageResolution() {
+    bool ok = true;
+
+    for (const char* zhLocale :
+         {"zh_CN", "zh-CN", "zh_Hans_CN", "zh-Hans-CN", "zh_SG", "zh_TW", "ZH-CN", "zh", " zh_CN"}) {
+        ok &= expect(resolveLanguage(LanguagePreference::Auto, zhLocale) ==
+                         ResolvedLanguage::SimplifiedChinese,
+                     "Auto must resolve Chinese locales to SimplifiedChinese");
+    }
+
+    for (const char* nonZhLocale : {"en_US", "en-GB", "ja_JP", "ko_KR", "fr_FR", "zhx_CN", ""}) {
+        ok &= expect(resolveLanguage(LanguagePreference::Auto, nonZhLocale) ==
+                         ResolvedLanguage::English,
+                     "Auto must resolve non-Chinese/empty locales to English");
+    }
+
+    ok &= expect(resolveLanguage(LanguagePreference::English, "zh_CN") ==
+                     ResolvedLanguage::English,
+                 "Explicit English preference must override Chinese locale");
+    ok &= expect(resolveLanguage(LanguagePreference::SimplifiedChinese, "en_US") ==
+                     ResolvedLanguage::SimplifiedChinese,
+                 "Explicit SimplifiedChinese preference must override English locale");
+
+    return ok;
+}
+
+bool testLanguageKeyRoundTrip() {
+    bool ok = true;
+
+    ok &= expect(languagePreferenceToKey(LanguagePreference::Auto) == "auto",
+                 "Auto key must be 'auto'");
+    ok &= expect(languagePreferenceToKey(LanguagePreference::English) == "en",
+                 "English key must be 'en'");
+    ok &= expect(languagePreferenceToKey(LanguagePreference::SimplifiedChinese) == "zh_CN",
+                 "SimplifiedChinese key must be 'zh_CN'");
+
+    ok &= expect(languagePreferenceFromKey("auto") == LanguagePreference::Auto, "parse 'auto'");
+    ok &= expect(languagePreferenceFromKey("AUTO") == LanguagePreference::Auto, "parse 'AUTO'");
+    ok &= expect(languagePreferenceFromKey("en") == LanguagePreference::English, "parse 'en'");
+    ok &= expect(languagePreferenceFromKey("en-US") == LanguagePreference::English, "parse 'en-US'");
+    ok &= expect(languagePreferenceFromKey("English") == LanguagePreference::English,
+                 "parse 'English'");
+    ok &= expect(languagePreferenceFromKey("zh_CN") == LanguagePreference::SimplifiedChinese,
+                 "parse 'zh_CN'");
+    ok &= expect(languagePreferenceFromKey("zh-CN") == LanguagePreference::SimplifiedChinese,
+                 "parse 'zh-CN'");
+    ok &= expect(languagePreferenceFromKey("zh") == LanguagePreference::SimplifiedChinese,
+                 "parse 'zh'");
+    ok &= expect(languagePreferenceFromKey("zh-Hans") == LanguagePreference::SimplifiedChinese,
+                 "parse 'zh-Hans'");
+    ok &= expect(languagePreferenceFromKey("  zh_Hans_CN  ") ==
+                     LanguagePreference::SimplifiedChinese,
+                 "parse trimmed 'zh_Hans_CN'");
+
+    // Unknown/empty falls back cleanly to Auto
+    ok &= expect(languagePreferenceFromKey("") == LanguagePreference::Auto,
+                 "Empty language key must fall back to Auto");
+    ok &= expect(languagePreferenceFromKey("fr_FR") == LanguagePreference::Auto,
+                 "Unknown language key must fall back to Auto");
+    ok &= expect(languagePreferenceFromKey("invalid") == LanguagePreference::Auto,
+                 "Invalid language key must fall back to Auto");
+
+    return ok;
+}
+
+bool testTranslationCatalogCompletenessAndParity() {
+    bool ok = true;
+
+    const auto entries = allTranslations();
+    ok &= expect(entries.size() == textKeyCount(),
+                 "Translation catalog size must equal TextKey::Count");
+
+    std::vector<int> seen(textKeyCount(), 0);
+    for (const auto& entry : entries) {
+        const std::size_t idx = static_cast<std::size_t>(entry.key);
+        ok &= expect(idx < textKeyCount(), "Translation entry key index must be in range");
+        if (idx < textKeyCount()) {
+            ++seen[idx];
+        }
+
+        ok &= expect(!entry.en.empty(), "English translation string must be non-empty");
+        ok &= expect(!entry.zhCn.empty(), "Simplified Chinese translation string must be non-empty");
+        ok &= expect(isValidUtf8(entry.en), "English string must be valid UTF-8");
+        ok &= expect(isValidUtf8(entry.zhCn), "Simplified Chinese string must be valid UTF-8");
+
+        const auto enPlaceholders = countPlaceholders(entry.en);
+        const auto zhPlaceholders = countPlaceholders(entry.zhCn);
+        if (enPlaceholders != zhPlaceholders) {
+            std::cerr << "FAIL: Placeholder parity mismatch for TextKey index " << idx
+                      << " (en='" << entry.en << "')\n";
+            ok = false;
+        }
+
+        ok &= expect(lookupText(entry.key, ResolvedLanguage::English) == entry.en,
+                     "lookupText(English) must match catalog en");
+        ok &= expect(lookupText(entry.key, ResolvedLanguage::SimplifiedChinese) == entry.zhCn,
+                     "lookupText(SimplifiedChinese) must match catalog zhCn");
+    }
+
+    for (std::size_t idx = 0; idx < seen.size(); ++idx) {
+        if (seen[idx] != 1) {
+            std::cerr << "FAIL: TextKey index " << idx << " appeared " << seen[idx]
+                      << " times (expected 1)\n";
+            ok = false;
+        }
+    }
+
+    // Native language names never lock users out
+    ok &= expect(lookupText(TextKey::LanguageOptionEnglish, ResolvedLanguage::English) == "English" &&
+                     lookupText(TextKey::LanguageOptionEnglish, ResolvedLanguage::SimplifiedChinese) ==
+                         "English",
+                 "English option must always display 'English'");
+    const auto zhOptionEn = lookupText(TextKey::LanguageOptionChinese, ResolvedLanguage::English);
+    const auto zhOptionZh =
+        lookupText(TextKey::LanguageOptionChinese, ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(zhOptionEn == zhOptionZh && containsNonAscii(zhOptionEn),
+                 "Chinese option must display native Chinese name in both languages");
+
+    // Universal shortcut tokens remain intact in Chinese tooltips
+    const auto checkToken = [&](TextKey key, std::string_view token) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(en.find(token) != std::string_view::npos &&
+                         zh.find(token) != std::string_view::npos,
+                     "Universal shortcut token must be preserved in both English and Chinese");
+    };
+    checkToken(TextKey::ToolUndoTooltip, "Ctrl+Z");
+    checkToken(TextKey::ToolRedoTooltip, "Ctrl+Y");
+    checkToken(TextKey::ToolPinTooltip, "Ctrl+T");
+    checkToken(TextKey::ToolOcrTooltip, "Ctrl+O");
+    checkToken(TextKey::ToolSaveTooltip, "Ctrl+S");
+    checkToken(TextKey::ToolCopyAsFileTooltip, "Ctrl+Shift+C");
+    checkToken(TextKey::ToolCancelTooltip, "Esc");
+    checkToken(TextKey::ToolCopyTooltip, "Ctrl+C / Enter");
+    checkToken(TextKey::PinMenuCopy, "Ctrl+C");
+    checkToken(TextKey::PinMenuCopyAsFile, "Ctrl+Shift+C");
+    checkToken(TextKey::PinMenuOcr, "Ctrl+O");
+    checkToken(TextKey::PinMenuSaveAs, "Ctrl+S");
+    checkToken(TextKey::PinMenuClose, "Esc");
+
+    return ok;
+}
+
+bool testFormatTextSinglePassAndLocalizedValidators() {
+    bool ok = true;
+
+    // Single-pass safety: `%20` and `%2` inside arg 1 must NEVER be re-scanned when expanding `%2`
+    const std::string safeFormatted =
+        formatText("Path: %1 | Status: %2", {"C:/Users/my%20folder/file%2.png", "OK"});
+    ok &= expect(safeFormatted == "Path: C:/Users/my%20folder/file%2.png | Status: OK",
+                 "formatText must be single-pass and never re-scan substituted arguments");
+
+    // Repeated & reordered placeholders
+    ok &= expect(formatText("<a href=\"%2\">%2</a> (%1)", {"6.12", "https://example.com"}) ==
+                     "<a href=\"https://example.com\">https://example.com</a> (6.12)",
+                 "formatText must support repeated and reordered placeholders");
+    ok &= expect(formatText("Keep %5 literal: %1", {"val"}) == "Keep %5 literal: val",
+                 "formatText must preserve out-of-range placeholders literally");
+
+    // Localized validation & history badge hints
+    const auto dupZh = validateHotkeySet(
+        HotkeyBindingSet{"F1", "F1", "Shift+F3"}, ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(!dupZh.ok && isValidUtf8(dupZh.errorMessage) &&
+                     containsNonAscii(dupZh.errorMessage) &&
+                     dupZh.errorMessage.find("F1") != std::string::npos,
+                 "Chinese global hotkey duplicate error must be localized UTF-8 preserving 'F1'");
+
+    const auto reservedZh = validateCaptureShortcutSet(
+        CaptureShortcutSet{"Ctrl+O", "."}, ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(!reservedZh.ok && isValidUtf8(reservedZh.errorMessage) &&
+                     containsNonAscii(reservedZh.errorMessage) &&
+                     reservedZh.errorMessage.find("Ctrl+O") != std::string::npos,
+                 "Chinese capture shortcut reserved error must be localized UTF-8 preserving 'Ctrl+O'");
+
+    ok &= expect(formatHistoryBadgeHint(",", ".", ResolvedLanguage::SimplifiedChinese) == "(, / .)",
+                 "Dual history badge hint stays universal '(, / .)' in Chinese");
+    const std::string prevOnlyZh =
+        formatHistoryBadgeHint(",", "", ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(isValidUtf8(prevOnlyZh) && containsNonAscii(prevOnlyZh) &&
+                     prevOnlyZh.find(',') != std::string::npos,
+                 "Single-sided Prev history badge hint must localize in Chinese");
+    const std::string nextOnlyZh =
+        formatHistoryBadgeHint("", ".", ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(isValidUtf8(nextOnlyZh) && containsNonAscii(nextOnlyZh) &&
+                     nextOnlyZh.find('.') != std::string::npos,
+                 "Single-sided Next history badge hint must localize in Chinese");
+
+    return ok;
+}
+
+bool testAppSettingsLanguagePersistence() {
+    const auto uniqueSuffix = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto tempRoot =
+        std::filesystem::temp_directory_path() / ("aidiediepaste_p2_i18n_" + uniqueSuffix);
+
+    bool ok = true;
+    try {
+        std::filesystem::create_directories(tempRoot);
+        const auto exeDir = tempRoot / "app";
+        const auto fallbackRoot = tempRoot / "fallback";
+        std::filesystem::create_directories(exeDir);
+
+        const auto loc = resolveConfigLocation(exeDir, fallbackRoot);
+
+        // 1. Default is Auto and written under [General]\nlanguage=auto (NOT [%General])
+        {
+            AppSettings settings(loc);
+            ok &= expect(settings.uiLanguage() == LanguagePreference::Auto,
+                         "Fresh AppSettings must default uiLanguage to Auto");
+        }
+        {
+            std::ifstream in(loc.settingsFile, std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            const std::string iniText = ss.str();
+            ok &= expect(iniText.find("[General]") != std::string::npos,
+                         "settings.ini must contain [General] section");
+            ok &= expect(iniText.find("[%General]") == std::string::npos,
+                         "settings.ini must NOT contain escaped [%General] section");
+            ok &= expect(iniText.find("language=auto") != std::string::npos,
+                         "settings.ini must persist default language=auto under [General]");
+        }
+
+        // 2. Round-trip English -> SimplifiedChinese -> Auto
+        {
+            AppSettings s(loc);
+            s.setUiLanguage(LanguagePreference::English);
+        }
+        {
+            AppSettings reloaded(loc);
+            ok &= expect(reloaded.uiLanguage() == LanguagePreference::English,
+                         "Reloaded uiLanguage must be English");
+            reloaded.setUiLanguage(LanguagePreference::SimplifiedChinese);
+        }
+        {
+            AppSettings reloaded(loc);
+            ok &= expect(reloaded.uiLanguage() == LanguagePreference::SimplifiedChinese,
+                         "Reloaded uiLanguage must be SimplifiedChinese");
+            reloaded.setUiLanguage(LanguagePreference::Auto);
+        }
+        {
+            AppSettings reloaded(loc);
+            ok &= expect(reloaded.uiLanguage() == LanguagePreference::Auto,
+                         "Reloaded uiLanguage must be Auto");
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Exception during testAppSettingsLanguagePersistence: " << ex.what() << '\n';
+        ok = false;
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    return ok;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    QCoreApplication app(argc, argv);
+
+    bool ok = true;
+    ok &= testLanguageResolution();
+    ok &= testLanguageKeyRoundTrip();
+    ok &= testTranslationCatalogCompletenessAndParity();
+    ok &= testFormatTextSinglePassAndLocalizedValidators();
+    ok &= testAppSettingsLanguagePersistence();
+
+    if (!ok) {
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "All i18n tests passed (" << textKeyCount() << " catalog entries audited).\n";
+    return EXIT_SUCCESS;
+}

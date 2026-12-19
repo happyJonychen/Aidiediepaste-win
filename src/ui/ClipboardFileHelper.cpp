@@ -1,6 +1,7 @@
 #include "ui/ClipboardFileHelper.h"
 
 #include "core/config/TempFileCleanup.h"
+#include "ui/LocalizationManager.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -103,11 +104,13 @@ void ClipboardFileHelper::scheduleStartupCleanup() {
 }
 
 void ClipboardFileHelper::stagePngForClipboardAsync(QImage image,
+                                                    core::ResolvedLanguage lang,
                                                     QObject* contextReceiver,
                                                     CompletionCallback onFinished) {
     if (image.isNull()) {
         if (onFinished) {
-            onFinished(false, QStringLiteral("Cannot copy an empty image as a file."));
+            onFinished(false,
+                       LocalizationManager::trFor(core::TextKey::CopyFileErrEmptyImage, lang));
         }
         return;
     }
@@ -116,14 +119,14 @@ void ClipboardFileHelper::stagePngForClipboardAsync(QImage image,
     QPointer<QObject> guard(contextReceiver);
 
     QThreadPool::globalInstance()->start(
-        [guard, img = std::move(image), dirPath, cb = std::move(onFinished)]() mutable {
+        [guard, lang, img = std::move(image), dirPath, cb = std::move(onFinished)]() mutable {
             QDir dir(dirPath);
             if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
                 postCompletion(
                     guard,
                     std::move(cb),
                     false,
-                    QStringLiteral("Could not create temporary clipboard folder:\n%1")
+                    LocalizationManager::trFor(core::TextKey::CopyFileErrCreateDir, lang)
                         .arg(QDir::toNativeSeparators(dirPath)));
                 return;
             }
@@ -150,7 +153,7 @@ void ClipboardFileHelper::stagePngForClipboardAsync(QImage image,
                     guard,
                     std::move(cb),
                     false,
-                    QStringLiteral("Could not allocate a unique temporary PNG file in:\n%1")
+                    LocalizationManager::trFor(core::TextKey::CopyFileErrAllocatePath, lang)
                         .arg(QDir::toNativeSeparators(dirPath)));
                 return;
             }
@@ -165,7 +168,7 @@ void ClipboardFileHelper::stagePngForClipboardAsync(QImage image,
                     guard,
                     std::move(cb),
                     false,
-                    QStringLiteral("Failed to write temporary PNG file:\n%1")
+                    LocalizationManager::trFor(core::TextKey::CopyFileErrWritePng, lang)
                         .arg(QDir::toNativeSeparators(stagedPath)));
                 return;
             }

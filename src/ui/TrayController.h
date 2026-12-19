@@ -24,6 +24,7 @@ namespace aidiediepaste::ui {
 
 class AboutDialog;
 class HotkeyCoordinator;
+class LocalizationManager;
 class SettingsDialog;
 
 class TrayController final : public QObject {
@@ -31,6 +32,7 @@ class TrayController final : public QObject {
 
 public:
     TrayController(core::AppSettings& settings,
+                   LocalizationManager& localization,
                    HotkeyCoordinator& hotkeyCoordinator,
                    platform::IStartupManager& startupManager,
                    std::function<bool()> isCaptureActiveFn,
@@ -49,10 +51,11 @@ signals:
     void pinClipboardRequested();
     void togglePinsRequested();
     void closeAllPinsRequested();
+    void captureShortcutsChanged(const core::CaptureShortcutSet& shortcuts);
 
 private:
-    [[nodiscard]] static QIcon createTrayIcon();
     void updateActionLabels();
+    void retranslateUi();
 
     void onSettingsTriggered();
     void onAboutTriggered();
@@ -60,6 +63,7 @@ private:
     void notifyFallbackIfNeeded();
 
     core::AppSettings& settings_;
+    LocalizationManager& localization_;
     HotkeyCoordinator& hotkeyCoordinator_;
     platform::IStartupManager& startupManager_;
     std::function<bool()> isCaptureActiveFn_;
@@ -70,6 +74,9 @@ private:
     QAction* pinClipboardAction_ = nullptr;
     QAction* togglePinsAction_ = nullptr;
     QAction* closeAllPinsAction_ = nullptr;
+    QAction* settingsAction_ = nullptr;
+    QAction* aboutAction_ = nullptr;
+    QAction* exitAction_ = nullptr;
 
     core::HotkeyBindingSet activeHotkeys_;
     int livePinCount_ = 0;

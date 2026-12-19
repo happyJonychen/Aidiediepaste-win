@@ -121,15 +121,18 @@ private:
     return message;
 }
 
-[[nodiscard]] std::wstring getCurrentExecutablePathW(std::string& errorOut) {
+[[nodiscard]] std::wstring getCurrentExecutablePathW(StartupErrorKind& errorKindOut,
+                                                     std::string& detailOut,
+                                                     std::string& errorOut) {
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {
         ::SetLastError(ERROR_SUCCESS);
         const DWORD copied = ::GetModuleFileNameW(
             nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
         if (copied == 0) {
-            errorOut =
-                "Could not determine current executable path: " + formatWin32Error(::GetLastError());
+            errorKindOut = StartupErrorKind::ExePathFailed;
+            detailOut = formatWin32Error(::GetLastError());
+            errorOut = "Could not determine current executable path: " + detailOut;
             return {};
         }
         if (copied < buffer.size()) {
@@ -137,6 +140,8 @@ private:
             return buffer;
         }
         if (buffer.size() >= kMaxModulePathChars) {
+            errorKindOut = StartupErrorKind::ExePathTooLong;
+            detailOut.clear();
             errorOut = "Current executable path exceeds maximum supported length.";
             return {};
         }
@@ -190,8 +195,9 @@ StartupQueryResult WinStartupManager::queryStatus() const {
     }
     if (openStatus != ERROR_SUCCESS) {
         result.status = StartupStatus::Disabled;
-        result.errorMessage = "Could not read Windows startup settings: " +
-                              formatWin32Error(static_cast<DWORD>(openStatus));
+        result.errorKind = StartupErrorKind::RegistryOpenFailed;
+        result.systemErrorDetail = formatWin32Error(static_cast<DWORD>(openStatus));
+        result.errorMessage = "Could not read Windows startup settings: " + result.systemErrorDetail;
         return result;
     }
 
@@ -206,14 +212,16 @@ StartupQueryResult WinStartupManager::queryStatus() const {
     }
     if (queryStatus == ERROR_UNSUPPORTED_TYPE) {
         result.status = StartupStatus::EnabledDifferentPath;
+        result.registeredPathNonString = true;
         result.registeredPath = "(non-string registry value)";
         result.disabledByTaskManager = queryDisabledByTaskManager();
         return result;
     }
     if (queryStatus != ERROR_SUCCESS) {
         result.status = StartupStatus::Disabled;
-        result.errorMessage = "Could not query Windows startup entry: " +
-                              formatWin32Error(static_cast<DWORD>(queryStatus));
+        result.errorKind = StartupErrorKind::RegistryQueryFailed;
+        result.systemErrorDetail = formatWin32Error(static_cast<DWORD>(queryStatus));
+        result.errorMessage = "Could not query Windows startup entry: " + result.systemErrorDetail;
         return result;
     }
 
@@ -243,8 +251,9 @@ StartupQueryResult WinStartupManager::queryStatus() const {
     }
     if (queryStatus != ERROR_SUCCESS) {
         result.status = StartupStatus::Disabled;
-        result.errorMessage = "Could not read Windows startup entry: " +
-                              formatWin32Error(static_cast<DWORD>(queryStatus));
+        result.errorKind = StartupErrorKind::RegistryReadFailed;
+        result.systemErrorDetail = formatWin32Error(static_cast<DWORD>(queryStatus));
+        result.errorMessage = "Could not read Windows startup entry: " + result.systemErrorDetail;
         return result;
     }
 
@@ -256,12 +265,16 @@ StartupQueryResult WinStartupManager::queryStatus() const {
     const std::string rawUtf8 = wideToUtf8(rawCommand);
     const std::string extractedPath = core::extractStartupExecutablePath(rawUtf8);
 
+    StartupErrorKind exeErrorKind = StartupErrorKind::None;
+    std::string exeErrorDetail;
     std::string exeError;
-    const std::wstring currentExeW = getCurrentExecutablePathW(exeError);
+    const std::wstring currentExeW = getCurrentExecutablePathW(exeErrorKind, exeErrorDetail, exeError);
     if (currentExeW.empty()) {
         result.status = StartupStatus::EnabledDifferentPath;
         result.registeredPath = extractedPath;
         result.disabledByTaskManager = queryDisabledByTaskManager();
+        result.errorKind = exeErrorKind;
+        result.systemErrorDetail = std::move(exeErrorDetail);
         result.errorMessage = std::move(exeError);
         return result;
     }
@@ -282,10 +295,18 @@ StartupQueryResult WinStartupManager::queryStatus() const {
 
 StartupUpdateResult WinStartupManager::setEnabled(bool enabled) {
     if (enabled) {
+        StartupErrorKind exeErrorKind = StartupErrorKind::None;
+        std::string exeErrorDetail;
         std::string exeError;
-        const std::wstring currentExeW = getCurrentExecutablePathW(exeError);
+        const std::wstring currentExeW =
+            getCurrentExecutablePathW(exeErrorKind, exeErrorDetail, exeError);
         if (currentExeW.empty()) {
-            return {.ok = false, .errorMessage = std::move(exeError)};
+            return {
+                .ok = false,
+                .errorKind = exeErrorKind,
+                .systemErrorDetail = std::move(exeErrorDetail),
+                .errorMessage = std::move(exeError),
+            };
         }
 
         const std::string formattedUtf8 = core::formatStartupCommand(wideToUtf8(currentExeW));
@@ -293,6 +314,8 @@ StartupUpdateResult WinStartupManager::setEnabled(bool enabled) {
         if (formattedW.empty()) {
             return {
                 .ok = false,
+                .errorKind = StartupErrorKind::FormatCommandFailed,
+                .systemErrorDetail = {},
                 .errorMessage = "Could not format startup command for the current executable.",
             };
         }
@@ -308,10 +331,12 @@ StartupUpdateResult WinStartupManager::setEnabled(bool enabled) {
                                                        runKey.put(),
                                                        nullptr);
         if (createStatus != ERROR_SUCCESS) {
+            std::string detail = formatWin32Error(static_cast<DWORD>(createStatus));
             return {
                 .ok = false,
-                .errorMessage = "Could not open Windows startup registry key: " +
-                                formatWin32Error(static_cast<DWORD>(createStatus)),
+                .errorKind = StartupErrorKind::RegistryOpenFailed,
+                .systemErrorDetail = detail,
+                .errorMessage = "Could not open Windows startup registry key: " + detail,
             };
         }
 
@@ -323,39 +348,45 @@ StartupUpdateResult WinStartupManager::setEnabled(bool enabled) {
                                                    reinterpret_cast<const BYTE*>(formattedW.c_str()),
                                                    byteSize);
         if (setStatus != ERROR_SUCCESS) {
+            std::string detail = formatWin32Error(static_cast<DWORD>(setStatus));
             return {
                 .ok = false,
-                .errorMessage = "Could not save Windows startup entry: " +
-                                formatWin32Error(static_cast<DWORD>(setStatus)),
+                .errorKind = StartupErrorKind::RegistrySaveFailed,
+                .systemErrorDetail = detail,
+                .errorMessage = "Could not save Windows startup entry: " + detail,
             };
         }
 
-        return {.ok = true, .errorMessage = {}};
+        return {.ok = true};
     }
 
     ScopedRegKey runKey;
     const LSTATUS openStatus = ::RegOpenKeyExW(
         HKEY_CURRENT_USER, kRunSubKey, 0, KEY_SET_VALUE, runKey.put());
     if (openStatus == ERROR_FILE_NOT_FOUND) {
-        return {.ok = true, .errorMessage = {}};
+        return {.ok = true};
     }
     if (openStatus != ERROR_SUCCESS) {
+        std::string detail = formatWin32Error(static_cast<DWORD>(openStatus));
         return {
             .ok = false,
-            .errorMessage = "Could not open Windows startup registry key: " +
-                            formatWin32Error(static_cast<DWORD>(openStatus)),
+            .errorKind = StartupErrorKind::RegistryOpenFailed,
+            .systemErrorDetail = detail,
+            .errorMessage = "Could not open Windows startup registry key: " + detail,
         };
     }
 
     const LSTATUS deleteStatus = ::RegDeleteValueW(runKey.get(), kValueName);
     if (deleteStatus == ERROR_SUCCESS || deleteStatus == ERROR_FILE_NOT_FOUND) {
-        return {.ok = true, .errorMessage = {}};
+        return {.ok = true};
     }
 
+    std::string detail = formatWin32Error(static_cast<DWORD>(deleteStatus));
     return {
         .ok = false,
-        .errorMessage = "Could not remove Windows startup entry: " +
-                        formatWin32Error(static_cast<DWORD>(deleteStatus)),
+        .errorKind = StartupErrorKind::RegistryRemoveFailed,
+        .systemErrorDetail = detail,
+        .errorMessage = "Could not remove Windows startup entry: " + detail,
     };
 }
 

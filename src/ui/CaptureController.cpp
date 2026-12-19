@@ -1,5 +1,6 @@
 #include "ui/CaptureController.h"
 
+#include "core/capture/CaptureKeyRouting.h"
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
 #include "platform/ISubElementDetector.h"
@@ -9,8 +10,11 @@
 #include "ui/AnnotationStyleBar.h"
 #include "ui/CaptureActionBar.h"
 #include "ui/CaptureOverlayWidget.h"
+#include "ui/CaptureShortcutQt.h"
 #include "ui/ClipboardFileHelper.h"
 #include "ui/ImageSaveHelper.h"
+#include "ui/InlineTextEditor.h"
+#include "ui/LocalizationManager.h"
 #include "ui/MosaicCache.h"
 
 #include <QApplication>
@@ -24,6 +28,7 @@
 #include <QSignalBlocker>
 #include <QThreadPool>
 #include <QTimer>
+#include <QWindow>
 #include <QtLogging>
 
 #include <algorithm>
@@ -51,6 +56,7 @@ QScreen* findScreenForDescriptor(const core::MonitorDescriptor& desc) {
 } // namespace
 
 CaptureController::CaptureController(core::AppSettings& settings,
+                                     LocalizationManager& localization,
                                      platform::IScreenCapturer& capturer,
                                      platform::IWindowDetector& windowDetector,
                                      platform::ISubElementDetector& subElementDetector,
@@ -58,11 +64,18 @@ CaptureController::CaptureController(core::AppSettings& settings,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
+      localization_(localization),
       capturer_(capturer),
       windowDetector_(windowDetector),
       subElementDetector_(subElementDetector),
       clipboard_(clipboard) {
     loadAnnotationPreferences();
+    loadCaptureShortcuts();
+    connect(&localization_, &LocalizationManager::languageChanged, this, [this]() {
+        if (session_.isActive() && historyNav_.isViewingHistory()) {
+            updateHistoryBadgeToOverlays();
+        }
+    });
 }
 
 CaptureController::~CaptureController() {
@@ -82,6 +95,41 @@ void CaptureController::loadAnnotationPreferences() {
     mosaicShape_ = (settings_.annotationMosaicShape() == QStringLiteral("rect"))
                        ? core::MosaicShape::Rect
                        : core::MosaicShape::Brush;
+}
+
+void CaptureController::loadCaptureShortcuts() {
+    setCaptureShortcuts(settings_.captureShortcuts());
+}
+
+void CaptureController::setCaptureShortcuts(const core::CaptureShortcutSet& shortcuts) {
+    core::CaptureShortcutSet effective{};
+    const auto fullCheck = core::validateCaptureShortcutSet(shortcuts);
+    if (fullCheck.ok) {
+        effective = fullCheck.normalized;
+    } else {
+        // Resilient fallback if settings.ini was hand-edited with an invalid or reserved value:
+        // preserve any independently valid non-reserved slot and disable the invalid one.
+        const auto prevOnly =
+            core::validateCaptureShortcutSet(core::CaptureShortcutSet{shortcuts.historyPrev, ""});
+        effective.historyPrev = prevOnly.ok ? prevOnly.normalized.historyPrev : std::string{};
+
+        const auto nextOnly =
+            core::validateCaptureShortcutSet(core::CaptureShortcutSet{"", shortcuts.historyNext});
+        if (nextOnly.ok && (nextOnly.normalized.historyNext.empty() ||
+                            nextOnly.normalized.historyNext != effective.historyPrev)) {
+            effective.historyNext = nextOnly.normalized.historyNext;
+        } else {
+            effective.historyNext.clear();
+        }
+    }
+
+    captureShortcuts_ = std::move(effective);
+    historyPrevShortcut_ = core::parseAndNormalizeCaptureShortcut(captureShortcuts_.historyPrev);
+    historyNextShortcut_ = core::parseAndNormalizeCaptureShortcut(captureShortcuts_.historyNext);
+
+    if (session_.isActive() && historyNav_.isViewingHistory()) {
+        updateHistoryBadgeToOverlays();
+    }
 }
 
 void CaptureController::startCaptureFromHotkey(Clock::time_point hotkeyTriggerTime) {
@@ -111,6 +159,8 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
 
     cancelPendingSubElementScan();
     loadAnnotationPreferences();
+    loadCaptureShortcuts();
+    forwardingToInlineText_ = false;
     annotationDoc_.clear();
     commandStack_.clear();
     activeTool_ = core::AnnotationTool::None;
@@ -139,10 +189,11 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     if (!result.ok || result.monitors.empty()) {
         session_.finishSession();
         emit statusNotification(
-            QStringLiteral("Aidiediepaste — Capture Failed"),
-            QString::fromStdString(result.errorMessage.empty()
-                                       ? "Unable to capture display monitors."
-                                       : result.errorMessage),
+            localization_.tr(core::TextKey::NotifyCaptureFailedTitle),
+            result.errorMessage.empty()
+                ? localization_.tr(core::TextKey::NotifyCaptureFailedFallback)
+                : QString::fromUtf8(result.errorMessage.data(),
+                                    static_cast<qsizetype>(result.errorMessage.size())),
             true);
         return;
     }
@@ -234,7 +285,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     tooltip_ = new ActionTooltip();
     tooltip_->hide();
 
-    actionBar_ = new CaptureActionBar(tooltip_.data());
+    actionBar_ = new CaptureActionBar(localization_, tooltip_.data());
     connect(actionBar_,
             &CaptureActionBar::activeToolChanged,
             this,
@@ -242,6 +293,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(actionBar_, &CaptureActionBar::undoRequested, this, &CaptureController::performUndo);
     connect(actionBar_, &CaptureActionBar::redoRequested, this, &CaptureController::performRedo);
     connect(actionBar_, &CaptureActionBar::pinRequested, this, &CaptureController::commitPin);
+    connect(actionBar_, &CaptureActionBar::ocrRequested, this, &CaptureController::commitOcr);
     connect(actionBar_, &CaptureActionBar::copyRequested, this, &CaptureController::commitCopy);
     connect(actionBar_,
             &CaptureActionBar::copyAsFileRequested,
@@ -251,7 +303,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(actionBar_, &CaptureActionBar::cancelRequested, this, &CaptureController::endSession);
     actionBar_->hide();
 
-    styleBar_ = new AnnotationStyleBar(tooltip_.data());
+    styleBar_ = new AnnotationStyleBar(localization_, tooltip_.data());
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
     styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
@@ -269,6 +321,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
             for (auto& overlay : overlays_) {
                 if (overlay && overlay->hasInlineTextEditor()) {
                     overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                    overlay->focusInlineTextEditor();
                 }
             }
             return;
@@ -309,6 +362,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
             for (auto& overlay : overlays_) {
                 if (overlay && overlay->hasInlineTextEditor()) {
                     overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                    overlay->focusInlineTextEditor();
                 }
             }
             return;
@@ -360,6 +414,7 @@ void CaptureController::endSession() {
         qApp->removeEventFilter(this);
         appFilterInstalled_ = false;
     }
+    forwardingToInlineText_ = false;
 
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
@@ -426,22 +481,17 @@ void CaptureController::cleanupHistoryStorage() {
     historyStorage_.cleanupRunDirectory();
 }
 
-bool CaptureController::hasActiveInlineText() const noexcept {
+CaptureOverlayWidget* CaptureController::activeInlineTextOverlay() const noexcept {
     for (const auto& overlay : overlays_) {
         if (overlay && overlay->hasInlineTextEditor()) {
-            return true;
+            return overlay.data();
         }
     }
-    return false;
+    return nullptr;
 }
 
-bool CaptureController::isEventFromInlineText(const QObject* watched) const noexcept {
-    for (const auto& overlay : overlays_) {
-        if (overlay && overlay->isInlineTextWidget(watched)) {
-            return true;
-        }
-    }
-    return false;
+bool CaptureController::hasActiveInlineText() const noexcept {
+    return activeInlineTextOverlay() != nullptr;
 }
 
 bool CaptureController::isEventFromOverlay(const QObject* watched) const noexcept {
@@ -495,24 +545,82 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         tooltip_->dismissImmediately();
     }
 
-    // IME-safe isolation: while InlineTextEditor has focus, let InlineTextEditor::keyPressEvent
-    // handle Esc / Ctrl+Enter and standard text keys directly so CJK IME composition works.
-    if (hasActiveInlineText() && isEventFromInlineText(watched)) {
-        return false;
-    }
-
     const auto* keyEvent = static_cast<const QKeyEvent*>(event);
     const Qt::KeyboardModifiers mods = keyEvent->modifiers();
-    const Qt::KeyboardModifiers cleanMods = mods & ~Qt::KeypadModifier;
+    const Qt::KeyboardModifiers cleanMods =
+        mods & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
     const int key = keyEvent->key();
+    const bool isReturnOrEnter = (key == Qt::Key_Return || key == Qt::Key_Enter);
+
+    // Pure key-routing gate: when InlineTextEditor is active, Qt 6 delivers QEvent::KeyPress to
+    // the host overlay's QWidgetWindow* first (Pass 1) before QApplication::focusWidget() (Pass 2).
+    // Never let capture-level shortcuts (Enter, Ctrl+C/S/T/Z/Y, Esc, history, etc.) intercept it.
+    CaptureOverlayWidget* hostOverlay = activeInlineTextOverlay();
+    const bool hasInlineText = (hostOverlay != nullptr);
+
+    core::CaptureKeyEventTarget target = core::CaptureKeyEventTarget::OtherCaptureObject;
+    if (hasInlineText) {
+        if (hostOverlay->isInlineTextWidget(watched)) {
+            target = core::CaptureKeyEventTarget::InlineTextWidget;
+        } else if (watched != nullptr && watched == hostOverlay->windowHandle()) {
+            target = core::CaptureKeyEventTarget::InlineTextHostWindow;
+        } else if (watched == hostOverlay) {
+            target = core::CaptureKeyEventTarget::InlineTextHostOverlay;
+        }
+    }
+
+    const core::CaptureKeyRouteDecision decision = core::routeCaptureKeyPress(
+        core::InlineTextKeyRoutingInput{
+            .hasActiveInlineText = hasInlineText,
+            .inlineTextHasFocus = hasInlineText && hostOverlay->inlineTextHasFocus(),
+            .target = target,
+            .isEscape = (key == Qt::Key_Escape),
+            .isReturnOrEnter = isReturnOrEnter,
+            .isCtrlOnly = (cleanMods == Qt::ControlModifier),
+        });
+
+    switch (decision) {
+    case core::CaptureKeyRouteDecision::PassToWidget:
+        return false;
+    case core::CaptureKeyRouteDecision::RestoreFocusAndPassToWindow:
+        hostOverlay->focusInlineTextEditor();
+        return false;
+    case core::CaptureKeyRouteDecision::ConsumeWithoutAction:
+        return true;
+    case core::CaptureKeyRouteDecision::CancelInlineText:
+        cancelActiveInlineText();
+        return true;
+    case core::CaptureKeyRouteDecision::CommitInlineText:
+        commitActiveInlineText();
+        return true;
+    case core::CaptureKeyRouteDecision::RestoreFocusAndForwardToEditor:
+        hostOverlay->focusInlineTextEditor();
+        // Single-delivery guard: forward only once on Pass 1 (QWidgetWindow*) and consume so
+        // Pass 2 (if any) never duplicates characters.
+        if (!forwardingToInlineText_ && watched != nullptr && watched->isWindowType()) {
+            if (InlineTextEditor* editor = hostOverlay->inlineTextEditor()) {
+                forwardingToInlineText_ = true;
+                QKeyEvent forwarded(QEvent::KeyPress,
+                                    keyEvent->key(),
+                                    keyEvent->modifiers(),
+                                    keyEvent->nativeScanCode(),
+                                    keyEvent->nativeVirtualKey(),
+                                    keyEvent->nativeModifiers(),
+                                    keyEvent->text(),
+                                    keyEvent->isAutoRepeat(),
+                                    static_cast<quint16>(std::max(1, keyEvent->count())));
+                QCoreApplication::sendEvent(editor, &forwarded);
+                forwardingToInlineText_ = false;
+            }
+        }
+        return true;
+    case core::CaptureKeyRouteDecision::HandleCaptureShortcuts:
+        break;
+    }
 
     if (key == Qt::Key_Escape) {
         if (styleBar_ && styleBar_->isPresetPopupOpen()) {
             styleBar_->closePresetPopup();
-            return true;
-        }
-        if (hasActiveInlineText()) {
-            cancelActiveInlineText();
             return true;
         }
         if (isEditingAnnotation_) {
@@ -538,35 +646,33 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         cleanMods == Qt::NoModifier &&
         session_.state() == core::CaptureState::Selecting &&
         !session_.isDragging() &&
-        !historyNav_.isViewingHistory() &&
-        !hasActiveInlineText()) {
+        !historyNav_.isViewingHistory()) {
         if (session_.cycleHoverHierarchy()) {
             syncSelectionAndHoverToOverlays();
         }
         return true;
     }
 
-    // Capture History navigation (',' older / '.' newer) when InlineTextEditor is closed and idle.
-    if ((key == Qt::Key_Comma || key == Qt::Key_Period) &&
-        cleanMods == Qt::NoModifier &&
-        !hasActiveInlineText() &&
+    // Customizable in-capture History navigation (defaults ',' older / '.' newer),
+    // strictly ignored while InlineTextEditor is open, dragging, drawing/editing, or preset popup open.
+    const bool presetPopupOpen = (styleBar_ && styleBar_->isPresetPopupOpen());
+    if (!presetPopupOpen &&
         !session_.isDragging() &&
         !isDrawingAnnotation_ &&
         !isEditingAnnotation_) {
-        if (styleBar_ && styleBar_->isPresetPopupOpen()) {
-            styleBar_->closePresetPopup();
-        }
-        if (key == Qt::Key_Comma) {
+        if (matchesCaptureShortcut(historyPrevShortcut_, key, cleanMods)) {
             navigateHistoryOlder();
-        } else {
-            navigateHistoryNewer();
+            return true;
         }
-        return true;
+        if (matchesCaptureShortcut(historyNextShortcut_, key, cleanMods)) {
+            navigateHistoryNewer();
+            return true;
+        }
     }
 
     if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection()) {
         // Safeguard 4: Delete/Backspace removes selected annotation only when InlineTextEditor is closed.
-        if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && !hasActiveInlineText() &&
+        if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) &&
             selectedAnnotationIndex_.has_value()) {
             deleteSelectedAnnotation();
             return true;
@@ -587,7 +693,8 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             performRedo();
             return true;
         }
-        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+        if (core::shouldCommitCopyOnEnter(
+                hasInlineText, true, isReturnOrEnter, cleanMods != Qt::NoModifier)) {
             commitCopy();
             return true;
         }
@@ -605,6 +712,10 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         }
         if (ctrl && key == Qt::Key_T) {
             commitPin();
+            return true;
+        }
+        if (key == Qt::Key_O && cleanMods == Qt::ControlModifier) {
+            commitOcr();
             return true;
         }
     }
@@ -724,6 +835,10 @@ void CaptureController::beginReEditText(std::size_t index, CaptureOverlayWidget*
     syncCommittedAnnotationsToOverlays();
     syncSelectionChromeToOverlays();
     updateActionBarPosition();
+
+    if (styleBar_ && styleBar_->isPresetPopupOpen()) {
+        styleBar_->closePresetPopup();
+    }
 
     const QString initialText = QString::fromUtf8(
         textItem->utf8Text.data(), static_cast<qsizetype>(textItem->utf8Text.size()));
@@ -1012,12 +1127,21 @@ void CaptureController::updateHistoryBadgeToOverlays() {
     }
 
     const core::HistoryCursorStatus st = historyNav_.status(historyStore_, session_.monitors());
-    const QString badgeText =
+    const std::string hint = core::formatHistoryBadgeHint(
+        captureShortcuts_.historyPrev,
+        captureShortcuts_.historyNext,
+        localization_.resolvedLanguage());
+    const QString hintText =
+        QString::fromUtf8(hint.data(), static_cast<qsizetype>(hint.size()));
+    QString badgeText =
         (st.oneBasedIndex > 0 && st.totalAvailable > 0)
-            ? QStringLiteral("History %1 / %2  (, / .)")
+            ? localization_.tr(core::TextKey::HistoryBadgeIndexed)
                   .arg(st.oneBasedIndex)
                   .arg(st.totalAvailable)
-            : QStringLiteral("History  (, / .)");
+            : localization_.tr(core::TextKey::HistoryBadgePlain);
+    if (!hintText.isEmpty()) {
+        badgeText += QStringLiteral("  ") + hintText;
+    }
 
     CaptureOverlayWidget* owner = badgeOwnerForRect(session_.selection());
     if (owner == nullptr) {
@@ -1607,7 +1731,7 @@ void CaptureController::updateActionBarPosition() {
     }
 }
 
-QImage CaptureController::composeCroppedSelection() const {
+QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const {
     const core::PhysicalRect sel = session_.selection();
     if (sel.isEmpty()) {
         return {};
@@ -1645,7 +1769,7 @@ QImage CaptureController::composeCroppedSelection() const {
         }
     }
 
-    if (annotationDoc_.empty()) {
+    if (!includeAnnotations || annotationDoc_.empty()) {
         return baseImage;
     }
 
@@ -1813,6 +1937,9 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
         }
 
         if (activeTool_ == core::AnnotationTool::Text) {
+            if (styleBar_ && styleBar_->isPresetPopupOpen()) {
+                styleBar_->closePresetPopup();
+            }
             if (CaptureOverlayWidget* targetOverlay = overlayContaining(globalPos)) {
                 targetOverlay->beginInlineText(globalPos, annotationColor_, fontSizeLogical_);
             }
@@ -2161,7 +2288,7 @@ void CaptureController::commitCopy() {
 
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
-                                QStringLiteral("Failed to crop selected region."),
+                                localization_.tr(core::TextKey::NotifyCropFailed),
                                 true);
         return;
     }
@@ -2171,8 +2298,8 @@ void CaptureController::commitCopy() {
     const auto clipResult = clipboard_.copyImage(cropped);
     if (!clipResult.ok) {
         emit statusNotification(
-            QStringLiteral("Aidiediepaste — Clipboard Error"),
-            QString::fromStdString(clipResult.errorMessage),
+            localization_.tr(core::TextKey::NotifyClipboardErrorTitle),
+            localization_.formatClipboardError(clipResult.errorKind, clipResult.errorMessage),
             true);
     }
 }
@@ -2198,7 +2325,7 @@ void CaptureController::commitCopyAsFile() {
 
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
-                                QStringLiteral("Failed to crop selected region."),
+                                localization_.tr(core::TextKey::NotifyCropFailed),
                                 true);
         return;
     }
@@ -2206,6 +2333,7 @@ void CaptureController::commitCopyAsFile() {
     const std::uint64_t generation = ClipboardFileHelper::advanceClipboardGeneration();
     ClipboardFileHelper::stagePngForClipboardAsync(
         std::move(cropped),
+        localization_.resolvedLanguage(),
         this,
         [this, generation](bool ok, const QString& pathOrError) {
             if (generation != ClipboardFileHelper::currentClipboardGeneration()) {
@@ -2213,7 +2341,7 @@ void CaptureController::commitCopyAsFile() {
             }
             if (!ok) {
                 emit statusNotification(
-                    QStringLiteral("Aidiediepaste — Copy as File Failed"),
+                    localization_.tr(core::TextKey::NotifyCopyAsFileFailedTitle),
                     pathOrError,
                     true);
                 return;
@@ -2221,8 +2349,9 @@ void CaptureController::commitCopyAsFile() {
             const auto clipResult = clipboard_.copyFilePath(pathOrError.toStdString());
             if (!clipResult.ok) {
                 emit statusNotification(
-                    QStringLiteral("Aidiediepaste — Clipboard Error"),
-                    QString::fromStdString(clipResult.errorMessage),
+                    localization_.tr(core::TextKey::NotifyClipboardErrorTitle),
+                    localization_.formatClipboardError(clipResult.errorKind,
+                                                       clipResult.errorMessage),
                     true);
             }
         });
@@ -2249,7 +2378,7 @@ void CaptureController::commitSave() {
 
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
-                                QStringLiteral("Failed to crop selected region."),
+                                localization_.tr(core::TextKey::NotifyCropFailed),
                                 true);
         return;
     }
@@ -2257,6 +2386,7 @@ void CaptureController::commitSave() {
     ImageSaveHelper::promptAndSaveAsync(
         std::move(cropped),
         settings_,
+        localization_,
         this,
         [this](const QString& title, const QString& msg) {
             emit statusNotification(title, msg, true);
@@ -2306,12 +2436,42 @@ void CaptureController::commitPin() {
 
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
-                                QStringLiteral("Failed to crop selected region for pinning."),
+                                localization_.tr(core::TextKey::NotifyCropPinFailed),
                                 true);
         return;
     }
 
     emit pinImageReady(cropped, selLogicalDesktop, targetScreen);
+}
+
+void CaptureController::commitOcr() {
+    commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
+    if (isDrawingAnnotation_) {
+        cancelActiveStroke();
+    }
+    if (!session_.beginCommit()) {
+        return;
+    }
+
+    // Crop clean un-annotated base pixels so boxes/arrows never degrade OCR accuracy.
+    QImage cropped = composeCroppedSelection(false);
+    if (!cropped.isNull()) {
+        recordOrUpdateHistoryBeforeEndSession();
+    }
+    // Immediately destroy overlays and release full-screen capture & annotation buffers.
+    endSession();
+
+    if (cropped.isNull()) {
+        emit statusNotification(QStringLiteral("Aidiediepaste"),
+                                localization_.tr(core::TextKey::NotifyCropFailed),
+                                true);
+        return;
+    }
+
+    emit ocrImageReady(cropped);
 }
 
 } // namespace aidiediepaste::ui

@@ -12,6 +12,7 @@ add_library(aidiediepaste_core STATIC
     capture/FloatingUiPlacement.h
     capture/CaptureSession.h
     capture/CaptureSession.cpp
+    capture/CaptureKeyRouting.h
     capture/SubElementFilter.h
     capture/SubElementFilter.cpp
     capture/CaptureHistory.h
@@ -27,6 +28,11 @@ add_library(aidiediepaste_core STATIC
     pin/PinTransform.cpp
     hotkeys/HotkeyBinding.h
     hotkeys/HotkeyBinding.cpp
+    i18n/AppLanguage.h
+    i18n/TranslationCatalog.h
+    i18n/TranslationCatalog.cpp
+    ocr/OcrTextPostProcessor.h
+    ocr/OcrTextPostProcessor.cpp
 )
 
 target_include_directories(aidiediepaste_core

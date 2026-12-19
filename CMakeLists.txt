@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Aidiediepaste
-    VERSION 0.3.0
+    VERSION 0.4.0
     DESCRIPTION "Ultra-fast, lightweight, portable screenshot and screen-pinning utility for Windows"
     LANGUAGES CXX
 )
@@ -96,9 +96,14 @@ qt_add_executable(Aidiediepaste WIN32
 
 set_source_files_properties(
     src/main.cpp
-    resources/Aidiediepaste.rc
     PROPERTIES
         OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/AppVersionGenerated.h"
+)
+
+set_source_files_properties(
+    resources/Aidiediepaste.rc
+    PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/AppVersionGenerated.h;${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/Aidiediepaste.ico"
 )
 
 target_link_libraries(Aidiediepaste PRIVATE

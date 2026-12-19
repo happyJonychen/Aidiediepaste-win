@@ -64,10 +64,13 @@ public:
                          int fontLogicalPixelSize,
                          const QString& initialText = QString());
     void updateInlineTextStyle(const QColor& textColor, int fontLogicalPixelSize);
+    void focusInlineTextEditor();
     [[nodiscard]] std::optional<core::TextAnnotation> takeCommittedInlineText();
     void cancelInlineText();
     [[nodiscard]] bool hasInlineTextEditor() const noexcept;
+    [[nodiscard]] bool inlineTextHasFocus() const noexcept;
     [[nodiscard]] bool isInlineTextWidget(const QObject* obj) const noexcept;
+    [[nodiscard]] InlineTextEditor* inlineTextEditor() const noexcept;
 
     void releaseBuffers();
 

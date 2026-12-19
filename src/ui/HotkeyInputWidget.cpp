@@ -1,6 +1,8 @@
 #include "ui/HotkeyInputWidget.h"
 
 #include "core/hotkeys/HotkeyBinding.h"
+#include "ui/CaptureShortcutQt.h"
+#include "ui/LocalizationManager.h"
 
 #include <QColor>
 #include <QEvent>
@@ -14,19 +16,41 @@
 
 namespace aidiediepaste::ui {
 
-HotkeyInputWidget::HotkeyInputWidget(QWidget* parent)
-    : QLineEdit(parent) {
+HotkeyInputWidget::HotkeyInputWidget(LocalizationManager& localization,
+                                     HotkeyInputMode mode,
+                                     QWidget* parent)
+    : QLineEdit(parent),
+      localization_(localization),
+      mode_(mode) {
     setReadOnly(true);
-    setPlaceholderText(QStringLiteral("Not set"));
     setAlignment(Qt::AlignCenter);
     setMinimumWidth(220);
     setCursor(Qt::PointingHandCursor);
     setContextMenuPolicy(Qt::NoContextMenu);
-    setToolTip(QStringLiteral("Click to record a new shortcut"));
+    retranslateUi();
+
+    connect(&localization_,
+            &LocalizationManager::languageChanged,
+            this,
+            &HotkeyInputWidget::retranslateUi);
+}
+
+void HotkeyInputWidget::retranslateUi() {
+    setPlaceholderText(localization_.tr(core::TextKey::HotkeyInputPlaceholder));
+    if (recording_) {
+        setText(localization_.tr(core::TextKey::HotkeyInputPressPrompt));
+        setToolTip(localization_.tr(core::TextKey::HotkeyInputTooltipRecording));
+    } else {
+        setText(hotkeyText_);
+        setToolTip(localization_.tr(core::TextKey::HotkeyInputTooltipIdle));
+    }
 }
 
 void HotkeyInputWidget::setHotkeyText(const QString& shortcut) {
-    const auto parsed = core::parseAndNormalizeHotkey(shortcut.toStdString());
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
+    const auto parsed = (mode_ == HotkeyInputMode::InCapture)
+                            ? core::parseAndNormalizeCaptureShortcut(shortcut.toStdString(), lang)
+                            : core::parseAndNormalizeHotkey(shortcut.toStdString(), lang);
     if (parsed.valid && !parsed.empty) {
         hotkeyText_ = QString::fromStdString(parsed.canonicalText);
     } else if (shortcut.trimmed().isEmpty()) {
@@ -60,9 +84,9 @@ void HotkeyInputWidget::startRecording() {
         return;
     }
     recording_ = true;
-    setText(QStringLiteral("Press shortcut... (Esc to cancel)"));
+    setText(localization_.tr(core::TextKey::HotkeyInputPressPrompt));
     deselect();
-    setToolTip(QStringLiteral("Press a key combination, or press Esc to cancel"));
+    setToolTip(localization_.tr(core::TextKey::HotkeyInputTooltipRecording));
     update();
     emit recordingChanged(true);
 }
@@ -74,7 +98,7 @@ void HotkeyInputWidget::cancelRecording() {
     recording_ = false;
     setText(hotkeyText_);
     deselect();
-    setToolTip(QStringLiteral("Click to record a new shortcut"));
+    setToolTip(localization_.tr(core::TextKey::HotkeyInputTooltipIdle));
     update();
     emit recordingChanged(false);
 }
@@ -129,12 +153,16 @@ void HotkeyInputWidget::applyRecordedCombo(Qt::KeyboardModifiers modifiers,
     if (modifiers & Qt::ShiftModifier) {
         parts << QStringLiteral("Shift");
     }
-    if (modifiers & Qt::MetaModifier) {
+    if (mode_ == HotkeyInputMode::Global && (modifiers & Qt::MetaModifier)) {
         parts << QStringLiteral("Win");
     }
     parts << primaryKey;
 
-    const auto parsed = core::parseAndNormalizeHotkey(parts.join(QLatin1Char('+')).toStdString());
+    const std::string joined = parts.join(QLatin1Char('+')).toStdString();
+    const core::ResolvedLanguage lang = localization_.resolvedLanguage();
+    const auto parsed = (mode_ == HotkeyInputMode::InCapture)
+                            ? core::parseAndNormalizeCaptureShortcut(joined, lang)
+                            : core::parseAndNormalizeHotkey(joined, lang);
     if (parsed.valid && !parsed.empty) {
         const QString normalized = QString::fromStdString(parsed.canonicalText);
         const bool changed = (hotkeyText_ != normalized);
@@ -144,6 +172,10 @@ void HotkeyInputWidget::applyRecordedCombo(Qt::KeyboardModifiers modifiers,
         if (changed) {
             emit hotkeyChanged(hotkeyText_);
         }
+    } else if (!parsed.valid && !parsed.errorMessage.empty()) {
+        cancelRecording();
+        emit invalidShortcutAttempted(QString::fromUtf8(
+            parsed.errorMessage.data(), static_cast<qsizetype>(parsed.errorMessage.size())));
     }
 }
 
@@ -152,10 +184,22 @@ bool HotkeyInputWidget::event(QEvent* event) {
         if (event->type() == QEvent::ShortcutOverride && recording_) {
             const auto* keyEvent = static_cast<const QKeyEvent*>(event);
             const int key = keyEvent->key();
-            if (key != Qt::Key_Tab && key != Qt::Key_Backtab) {
+            // In Global mode keep Tab/Backtab focus traversal; in InCapture mode intercept
+            // Tab/Backtab while recording so reserved-key validation fires consistently.
+            if (mode_ == HotkeyInputMode::InCapture ||
+                (key != Qt::Key_Tab && key != Qt::Key_Backtab)) {
                 // Prevent QDialog mnemonics (Alt+A/Alt+C) and QLineEdit shortcuts (Ctrl+C/Ctrl+A)
                 // from swallowing key combos while actively recording.
                 event->accept();
+                return true;
+            }
+        } else if (event->type() == QEvent::KeyPress && recording_ &&
+                   mode_ == HotkeyInputMode::InCapture) {
+            auto* keyEvent = static_cast<QKeyEvent*>(event);
+            const int key = keyEvent->key();
+            if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {
+                // Handle before QWidget::event() performs focus traversal.
+                keyPressEvent(keyEvent);
                 return true;
             }
         } else if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide) {
@@ -243,22 +287,56 @@ void HotkeyInputWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
 
-    // Tab / Backtab cancel recording and allow standard focus navigation.
+    // Unmodified Backspace clears the shortcut and exits recording.
+    if (key == Qt::Key_Backspace && mods == Qt::NoModifier) {
+        clearHotkey();
+        event->accept();
+        return;
+    }
+
+    if (mode_ == HotkeyInputMode::InCapture) {
+        const core::ResolvedLanguage lang = localization_.resolvedLanguage();
+        // Enforce identical reserved-key rules as core::validateCaptureShortcutSet
+        // (including Enter/Return, Tab/Backtab/Shift+Tab, Delete, and modified Backspace).
+        if (const QString reserved = qtKeyReservedCaptureName(key); !reserved.isEmpty()) {
+            const auto parsed =
+                core::parseAndNormalizeCaptureShortcut(reserved.toStdString(), lang);
+            cancelRecording();
+            emit invalidShortcutAttempted(QString::fromUtf8(
+                parsed.errorMessage.data(), static_cast<qsizetype>(parsed.errorMessage.size())));
+            event->accept();
+            return;
+        }
+
+        if ((mods & Qt::MetaModifier) != 0) {
+            const auto parsed = core::parseAndNormalizeCaptureShortcut("Win+A", lang);
+            cancelRecording();
+            emit invalidShortcutAttempted(QString::fromUtf8(
+                parsed.errorMessage.data(), static_cast<qsizetype>(parsed.errorMessage.size())));
+            event->accept();
+            return;
+        }
+
+        const QString primary = qtKeyToCapturePrimaryName(key, mods);
+        if (!primary.isEmpty()) {
+            applyRecordedCombo(mods, primary);
+            event->accept();
+            return;
+        }
+
+        event->accept();
+        return;
+    }
+
+    // Global mode: Tab / Backtab cancel recording and allow standard focus navigation.
     if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {
         cancelRecording();
         QLineEdit::keyPressEvent(event);
         return;
     }
 
-    // Ignore Enter/Return while recording so it never prematurely submits SettingsDialog.
+    // Global mode: ignore Enter/Return while recording so it never prematurely submits SettingsDialog.
     if (key == Qt::Key_Return || key == Qt::Key_Enter) {
-        event->accept();
-        return;
-    }
-
-    // Unmodified Backspace clears the shortcut and exits recording (Delete remains bindable).
-    if (key == Qt::Key_Backspace && mods == Qt::NoModifier) {
-        clearHotkey();
         event->accept();
         return;
     }
@@ -274,8 +352,8 @@ void HotkeyInputWidget::keyPressEvent(QKeyEvent* event) {
 }
 
 void HotkeyInputWidget::keyReleaseEvent(QKeyEvent* event) {
-    // Windows often delivers PrintScreen only on WM_KEYUP / keyReleaseEvent.
-    if (recording_ && event->key() == Qt::Key_Print) {
+    // Windows often delivers PrintScreen only on WM_KEYUP / keyReleaseEvent (Global hotkeys only).
+    if (mode_ == HotkeyInputMode::Global && recording_ && event->key() == Qt::Key_Print) {
         const Qt::KeyboardModifiers mods =
             event->modifiers() &
             (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);

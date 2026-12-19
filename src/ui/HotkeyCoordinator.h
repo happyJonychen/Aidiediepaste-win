@@ -15,6 +15,8 @@ class AppSettings;
 
 namespace aidiediepaste::ui {
 
+class LocalizationManager;
+
 struct HotkeyApplyResult {
     bool ok = false;
     std::string errorMessage;
@@ -29,6 +31,7 @@ public:
     using TriggerCallback = platform::IHotkeyManager::Callback;
 
     HotkeyCoordinator(core::AppSettings& settings,
+                      LocalizationManager& localization,
                       platform::IHotkeyManager& hotkeyManager,
                       TriggerCallback onCapture,
                       TriggerCallback onPinClipboard,
@@ -62,6 +65,7 @@ private:
     void registerBindingSetBestEffort(const core::HotkeyBindingSet& bindings);
 
     core::AppSettings& settings_;
+    LocalizationManager& localization_;
     platform::IHotkeyManager& hotkeyManager_;
     TriggerCallback onCapture_;
     TriggerCallback onPinClipboard_;

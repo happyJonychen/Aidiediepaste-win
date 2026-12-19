@@ -1,4 +1,8 @@
 add_library(aidiediepaste_ui STATIC
+    AppIcon.h
+    AppIcon.cpp
+    LocalizationManager.h
+    LocalizationManager.cpp
     TrayController.h
     TrayController.cpp
     AboutDialog.h
@@ -26,6 +30,7 @@ add_library(aidiediepaste_ui STATIC
     CaptureOverlayWidget.cpp
     CaptureActionBar.h
     CaptureActionBar.cpp
+    CaptureShortcutQt.h
     CaptureController.h
     CaptureController.cpp
     PinWindow.h
@@ -38,6 +43,8 @@ add_library(aidiediepaste_ui STATIC
     HotkeyInputWidget.cpp
     SettingsDialog.h
     SettingsDialog.cpp
+    OcrResultDialog.h
+    OcrResultDialog.cpp
 )
 
 target_include_directories(aidiediepaste_ui

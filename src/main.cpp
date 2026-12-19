@@ -5,13 +5,17 @@
 #include "platform/windows/SingleInstanceGuard.h"
 #include "platform/windows/WinClipboardService.h"
 #include "platform/windows/WinHotkeyManager.h"
+#include "platform/windows/WinOcrService.h"
 #include "platform/windows/WinPinWindowHelper.h"
 #include "platform/windows/WinStartupManager.h"
 #include "platform/windows/WinSubElementDetector.h"
 #include "platform/windows/WinWindowDetector.h"
+#include "ui/AppIcon.h"
 #include "ui/CaptureController.h"
 #include "ui/ClipboardFileHelper.h"
 #include "ui/HotkeyCoordinator.h"
+#include "ui/LocalizationManager.h"
+#include "ui/OcrResultDialog.h"
 #include "ui/PinManager.h"
 #include "ui/TrayController.h"
 
@@ -33,6 +37,7 @@ int main(int argc, char* argv[]) {
         aidiediepaste::core::kAppVersion.data(),
         static_cast<qsizetype>(aidiediepaste::core::kAppVersion.size())));
     app.setQuitOnLastWindowClosed(false);
+    app.setWindowIcon(aidiediepaste::ui::createAppIcon());
 
     aidiediepaste::platform::SingleInstanceGuard instanceGuard(
         L"Local\\Aidiediepaste_SingleInstance_V1");
@@ -56,6 +61,7 @@ int main(int argc, char* argv[]) {
     }
 
     aidiediepaste::core::AppSettings settings(std::move(configLocation));
+    aidiediepaste::ui::LocalizationManager localization(settings);
     aidiediepaste::platform::WinHotkeyManager hotkeyManager;
     aidiediepaste::platform::GdiScreenCapturer screenCapturer;
     aidiediepaste::platform::WinWindowDetector windowDetector;
@@ -63,13 +69,17 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinClipboardService clipboardService;
     aidiediepaste::platform::WinPinWindowHelper pinWindowHelper;
     aidiediepaste::platform::WinStartupManager startupManager;
+    aidiediepaste::platform::WinOcrService ocrService;
 
     aidiediepaste::ui::CaptureController captureController(
-        settings, screenCapturer, windowDetector, subElementDetector, clipboardService);
-    aidiediepaste::ui::PinManager pinManager(settings, clipboardService, pinWindowHelper);
+        settings, localization, screenCapturer, windowDetector, subElementDetector, clipboardService);
+    aidiediepaste::ui::PinManager pinManager(
+        settings, localization, clipboardService, pinWindowHelper);
+    aidiediepaste::ui::OcrResultDialog ocrDialog(settings, localization, ocrService);
 
     aidiediepaste::ui::HotkeyCoordinator hotkeyCoordinator(
         settings,
+        localization,
         hotkeyManager,
         [&captureController](aidiediepaste::platform::IHotkeyManager::TriggerTimePoint t0) {
             captureController.startCaptureFromHotkey(t0);
@@ -83,6 +93,7 @@ int main(int argc, char* argv[]) {
 
     aidiediepaste::ui::TrayController trayController(
         settings,
+        localization,
         hotkeyCoordinator,
         startupManager,
         [&captureController]() { return captureController.isSessionActive(); });
@@ -110,11 +121,23 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::TrayController::closeAllPinsRequested,
                      &pinManager,
                      &aidiediepaste::ui::PinManager::closeAllPins);
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::captureShortcutsChanged,
+                     &captureController,
+                     &aidiediepaste::ui::CaptureController::setCaptureShortcuts);
 
     QObject::connect(&captureController,
                      &aidiediepaste::ui::CaptureController::pinImageReady,
                      &pinManager,
                      &aidiediepaste::ui::PinManager::pinFromCapture);
+    QObject::connect(&captureController,
+                     &aidiediepaste::ui::CaptureController::ocrImageReady,
+                     &ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::startRecognition);
+    QObject::connect(&pinManager,
+                     &aidiediepaste::ui::PinManager::ocrImageReady,
+                     &ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::startRecognition);
     QObject::connect(&captureController,
                      &aidiediepaste::ui::CaptureController::statusNotification,
                      &trayController,
@@ -131,6 +154,8 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         hotkeyManager.unregisterAll();
         captureController.endSession();
+        ocrDialog.close();
+        ocrService.shutdown();
         subElementDetector.shutdown();
         pinManager.closeAllPins();
         // Wait for any in-flight async PNG/JPEG saves & history writes BEFORE removing temp dir.
@@ -143,7 +168,7 @@ int main(int argc, char* argv[]) {
         QMessageBox::critical(
             nullptr,
             QStringLiteral("Aidiediepaste"),
-            QStringLiteral("System tray is not available on this desktop session."));
+            localization.tr(aidiediepaste::core::TextKey::TrayUnavailableMessage));
         return 1;
     }
 
@@ -155,12 +180,13 @@ int main(int argc, char* argv[]) {
     });
 
     if (!startupHotkeyWarnings.isEmpty()) {
-        QTimer::singleShot(500, &trayController, [&trayController, startupHotkeyWarnings]() {
-            trayController.showNotification(
-                QStringLiteral("Aidiediepaste — Hotkey Notice"),
-                startupHotkeyWarnings,
-                true);
-        });
+        QTimer::singleShot(
+            500, &trayController, [&trayController, &localization, startupHotkeyWarnings]() {
+                trayController.showNotification(
+                    localization.tr(aidiediepaste::core::TextKey::TrayHotkeyNoticeTitle),
+                    startupHotkeyWarnings,
+                    true);
+            });
     }
 
     return app.exec();
