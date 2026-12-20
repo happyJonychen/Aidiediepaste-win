@@ -27,6 +27,10 @@ constexpr auto kAnnotationMosaicBlockSizeKey = "Annotation/mosaic_block_size";
 constexpr auto kAnnotationMosaicBrushWidthKey = "Annotation/mosaic_brush_width";
 constexpr auto kAnnotationMosaicShapeKey = "Annotation/mosaic_shape";
 constexpr auto kAnnotationArrowLinePresetKey = "Annotation/arrow_line_preset";
+constexpr auto kAnnotationTextBoldKey = "Annotation/text_bold";
+constexpr auto kAnnotationTextItalicKey = "Annotation/text_italic";
+constexpr auto kAnnotationTextUnderlineKey = "Annotation/text_underline";
+constexpr auto kAnnotationTextStrikethroughKey = "Annotation/text_strikethrough";
 constexpr auto kOcrLanguageKey = "Ocr/language";
 
 // QSettings::IniFormat splits unquoted commas into QStringList; rejoin so both
@@ -273,13 +277,14 @@ void AppSettings::setAnnotationStrokeWidth(int widthLogicalPx) {
 }
 
 int AppSettings::annotationFontSize() const {
-    return std::clamp(
-        settings_.value(QString::fromLatin1(kAnnotationFontSizeKey), 18).toInt(), 10, 72);
+    return clampAnnotationFontSize(
+        settings_.value(QString::fromLatin1(kAnnotationFontSizeKey), kDefaultAnnotationFontSizePx)
+            .toInt());
 }
 
 void AppSettings::setAnnotationFontSize(int sizeLogicalPx) {
     settings_.setValue(QString::fromLatin1(kAnnotationFontSizeKey),
-                       std::clamp(sizeLogicalPx, 10, 72));
+                       clampAnnotationFontSize(sizeLogicalPx));
     settings_.sync();
 }
 
@@ -335,6 +340,25 @@ void AppSettings::setAnnotationArrowLinePreset(ArrowLinePreset preset) {
     const std::string_view key = arrowLinePresetToKey(preset);
     settings_.setValue(QString::fromLatin1(kAnnotationArrowLinePresetKey),
                        QString::fromLatin1(key.data(), static_cast<qsizetype>(key.size())));
+    settings_.sync();
+}
+
+TextFormatStyle AppSettings::annotationTextFormat() const {
+    return {
+        .bold = settings_.value(QString::fromLatin1(kAnnotationTextBoldKey), false).toBool(),
+        .italic = settings_.value(QString::fromLatin1(kAnnotationTextItalicKey), false).toBool(),
+        .underline =
+            settings_.value(QString::fromLatin1(kAnnotationTextUnderlineKey), false).toBool(),
+        .strikethrough =
+            settings_.value(QString::fromLatin1(kAnnotationTextStrikethroughKey), false).toBool(),
+    };
+}
+
+void AppSettings::setAnnotationTextFormat(TextFormatStyle format) {
+    settings_.setValue(QString::fromLatin1(kAnnotationTextBoldKey), format.bold);
+    settings_.setValue(QString::fromLatin1(kAnnotationTextItalicKey), format.italic);
+    settings_.setValue(QString::fromLatin1(kAnnotationTextUnderlineKey), format.underline);
+    settings_.setValue(QString::fromLatin1(kAnnotationTextStrikethroughKey), format.strikethrough);
     settings_.sync();
 }
 

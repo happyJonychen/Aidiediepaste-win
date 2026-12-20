@@ -8,18 +8,26 @@
 #include <QAbstractButton>
 #include <QEnterEvent>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QHoverEvent>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QMoveEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
 #include <QPen>
 #include <QPolygonF>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QScreen>
+#include <QStringList>
 #include <QWindow>
 
 #include <algorithm>
@@ -35,9 +43,19 @@ constexpr int kSwatchWidgetSize = 20;
 constexpr int kOptionHeight = 22;
 constexpr int kPresetTriggerWidth = 46;
 constexpr int kPopupRowHeight = 28;
+constexpr int kFontPopupRowHeight = 24;
 constexpr int kPopupPadding = 4;
 constexpr int kPopupMinWidth = 128;
+constexpr int kFormatPopupMinWidth = 136;
+constexpr int kFontPopupWidth = 76;
+constexpr int kFontDisplayWidth = 38;
+constexpr int kFontChevronWidth = 20;
+constexpr int kFormatTriggerWidth = 46;
 constexpr int kPopupGap = 4;
+
+constexpr std::array<int, 11> kFontSizePresets = {
+    12, 14, 16, 18, 20, 24, 28, 36, 48, 64, 72,
+};
 
 constexpr std::array<core::ArrowLinePreset, 4> kArrowLinePresets = {{
     core::ArrowLinePreset::SolidArrow,
@@ -45,6 +63,60 @@ constexpr std::array<core::ArrowLinePreset, 4> kArrowLinePresets = {{
     core::ArrowLinePreset::SolidLine,
     core::ArrowLinePreset::DashedLine,
 }};
+
+QString textFormatTooltipText(core::TextFormatStyle fmt, const LocalizationManager& loc) {
+    if (!fmt.anyActive()) {
+        return loc.tr(core::TextKey::StyleTextFormatTooltip);
+    }
+    QStringList activeNames;
+    if (fmt.bold) {
+        activeNames << loc.tr(core::TextKey::FormatBold);
+    }
+    if (fmt.italic) {
+        activeNames << loc.tr(core::TextKey::FormatItalic);
+    }
+    if (fmt.underline) {
+        activeNames << loc.tr(core::TextKey::FormatUnderline);
+    }
+    if (fmt.strikethrough) {
+        activeNames << loc.tr(core::TextKey::FormatStrikethrough);
+    }
+    return loc.tr(core::TextKey::StyleTextFormatActiveTooltip)
+        .arg(activeNames.join(loc.tr(core::TextKey::StyleListSeparator)));
+}
+
+void drawCheckmark(QPainter& painter, const QPointF& center, const QColor& color) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen checkPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(checkPen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawLine(QPointF(center.x() - 4.0, center.y() + 0.2),
+                     QPointF(center.x() - 1.2, center.y() + 3.0));
+    painter.drawLine(QPointF(center.x() - 1.2, center.y() + 3.0),
+                     QPointF(center.x() + 4.2, center.y() - 2.8));
+    painter.restore();
+}
+
+void drawChevron(QPainter& painter, const QPointF& center, bool pointingUp, const QColor& color) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen chevPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(chevPen);
+    painter.setBrush(Qt::NoBrush);
+    if (pointingUp) {
+        painter.drawLine(QPointF(center.x() - 3.0, center.y() + 1.5),
+                         QPointF(center.x(), center.y() - 1.5));
+        painter.drawLine(QPointF(center.x(), center.y() - 1.5),
+                         QPointF(center.x() + 3.0, center.y() + 1.5));
+    } else {
+        painter.drawLine(QPointF(center.x() - 3.0, center.y() - 1.5),
+                         QPointF(center.x(), center.y() + 1.5));
+        painter.drawLine(QPointF(center.x(), center.y() + 1.5),
+                         QPointF(center.x() + 3.0, center.y() - 1.5));
+    }
+    painter.restore();
+}
 
 core::TextKey presetTextKey(core::ArrowLinePreset preset) noexcept {
     switch (preset) {
@@ -352,9 +424,8 @@ protected:
     }
 
     void leaveEvent(QEvent* event) override {
-        if (hoveredIndex_ != -1 || pressedIndex_ != -1) {
+        if (hoveredIndex_ != -1) {
             hoveredIndex_ = -1;
-            pressedIndex_ = -1;
             update();
         }
         QWidget::leaveEvent(event);
@@ -388,6 +459,731 @@ private:
     core::ArrowLinePreset selectedPreset_ = core::ArrowLinePreset::SolidArrow;
     int hoveredIndex_ = -1;
     int pressedIndex_ = -1;
+};
+
+class TextFormatTriggerButton final : public QAbstractButton {
+public:
+    TextFormatTriggerButton(const LocalizationManager& localization, QWidget* parent = nullptr)
+        : QAbstractButton(parent),
+          localization_(localization) {
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kFormatTriggerWidth, kOptionHeight);
+        refreshAccessibleName();
+    }
+
+    void setFormat(core::TextFormatStyle format) {
+        if (format_ != format) {
+            format_ = format;
+            refreshAccessibleName();
+            update();
+        }
+    }
+
+    void refreshAccessibleName() {
+        setAccessibleName(textFormatTooltipText(format_, localization_));
+    }
+
+    void setPopupOpen(bool open) {
+        if (popupOpen_ != open) {
+            popupOpen_ = open;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kFormatTriggerWidth, kOptionHeight};
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hovered_ = false;
+        QAbstractButton::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        QColor bg;
+        QColor border;
+        QColor fg = toolbar_theme::textPrimary();
+        const bool active = popupOpen_ || format_.anyActive();
+
+        if (active) {
+            bg = isDown() ? toolbar_theme::primaryPressedBg() : toolbar_theme::checkedBg();
+            border = toolbar_theme::checkedBorder();
+            fg = toolbar_theme::checkedFg();
+        } else if (isDown()) {
+            bg = toolbar_theme::pressedBg();
+            border = toolbar_theme::surfaceBorder();
+        } else if (hovered_) {
+            bg = toolbar_theme::hoverBg();
+            border = toolbar_theme::surfaceBorder();
+        } else {
+            bg = QColor(0xF8, 0xFA, 0xFC);
+            border = toolbar_theme::dividerColor();
+        }
+
+        const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(pillRect, 4.0, 4.0);
+
+        QFont previewFont =
+            toolbar_theme::uiFont(12, format_.bold ? QFont::Bold : QFont::Medium);
+        previewFont.setItalic(format_.italic);
+        previewFont.setUnderline(format_.underline);
+        previewFont.setStrikeOut(format_.strikethrough);
+        painter.setFont(previewFont);
+        painter.setPen(fg);
+        painter.drawText(QRectF(4.0, 0.0, 26.0, static_cast<qreal>(height())),
+                         Qt::AlignCenter,
+                         QStringLiteral("Aa"));
+
+        drawChevron(painter,
+                    QPointF(static_cast<qreal>(width()) - 8.5, static_cast<qreal>(height()) * 0.5),
+                    popupOpen_,
+                    active ? toolbar_theme::checkedFg() : toolbar_theme::textMuted());
+    }
+
+private:
+    const LocalizationManager& localization_;
+    core::TextFormatStyle format_{};
+    bool popupOpen_ = false;
+    bool hovered_ = false;
+};
+
+class TextFormatPopup final : public QWidget {
+public:
+    using ToggleCallback = std::function<void(core::TextFormatStyle)>;
+
+    TextFormatPopup(const LocalizationManager& localization, ToggleCallback onToggle)
+        : QWidget(nullptr),
+          localization_(localization),
+          onToggle_(std::move(onToggle)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
+                       Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+        resize(sizeHint());
+    }
+
+    void setFormat(core::TextFormatStyle format) {
+        if (format_ != format) {
+            format_ = format;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const QFontMetrics fm(toolbar_theme::uiFont(12, QFont::Bold));
+        const std::array<core::TextKey, 4> keys = {
+            core::TextKey::FormatBold,
+            core::TextKey::FormatItalic,
+            core::TextKey::FormatUnderline,
+            core::TextKey::FormatStrikethrough,
+        };
+        int maxTextW = 0;
+        for (const auto key : keys) {
+            maxTextW = std::max(maxTextW, fm.horizontalAdvance(localization_.tr(key)));
+        }
+        const int w = std::max(kFormatPopupMinWidth, kPopupPadding * 2 + 8 + 20 + 8 + maxTextW + 26);
+        const int h = kPopupPadding * 2 + 4 * kPopupRowHeight;
+        return {w, h};
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        toolbar_theme::paintRoundedSurface(painter, rect());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        struct RowSpec {
+            const char* glyph;
+            core::TextKey labelKey;
+            bool checked;
+        };
+        const std::array<RowSpec, 4> rows = {{
+            {"B", core::TextKey::FormatBold, format_.bold},
+            {"I", core::TextKey::FormatItalic, format_.italic},
+            {"U", core::TextKey::FormatUnderline, format_.underline},
+            {"S", core::TextKey::FormatStrikethrough, format_.strikethrough},
+        }};
+
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            const auto& row = rows[static_cast<std::size_t>(i)];
+            const QRectF rowRect = rowRectForIndex(i);
+            const bool isHovered = (i == hoveredIndex_);
+
+            QColor rowBg;
+            QColor fg = toolbar_theme::textPrimary();
+            if (row.checked) {
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                                             : toolbar_theme::checkedBg();
+                fg = toolbar_theme::checkedFg();
+            } else if (pressedIndex_ == i) {
+                rowBg = toolbar_theme::pressedBg();
+            } else if (isHovered) {
+                rowBg = toolbar_theme::hoverBg();
+            }
+
+            if (rowBg.isValid()) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(rowBg);
+                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+            }
+
+            QFont rowFont = toolbar_theme::uiFont(12, i == 0 ? QFont::Bold : QFont::Normal);
+            rowFont.setItalic(i == 1);
+            rowFont.setUnderline(i == 2);
+            rowFont.setStrikeOut(i == 3);
+
+            const QRectF glyphRect(rowRect.left() + 6.0, rowRect.top(), 20.0, rowRect.height());
+            painter.setFont(rowFont);
+            painter.setPen(fg);
+            painter.drawText(glyphRect, Qt::AlignCenter, QString::fromLatin1(row.glyph));
+
+            const QRectF textRect(glyphRect.right() + 6.0,
+                                  rowRect.top(),
+                                  rowRect.right() - (glyphRect.right() + 26.0),
+                                  rowRect.height());
+            painter.drawText(
+                textRect, Qt::AlignVCenter | Qt::AlignLeft, localization_.tr(row.labelKey));
+
+            if (row.checked) {
+                drawCheckmark(
+                    painter, QPointF(rowRect.right() - 12.0, rowRect.center().y()), fg);
+            }
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const int idx = rowIndexAt(event->position().toPoint());
+        if (hoveredIndex_ != idx) {
+            hoveredIndex_ = idx;
+            update();
+        }
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            pressedIndex_ = rowIndexAt(event->position().toPoint());
+            update();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            const int releasedIdx = rowIndexAt(event->position().toPoint());
+            const int pressed = pressedIndex_;
+            pressedIndex_ = -1;
+            if (releasedIdx >= 0 && releasedIdx == pressed && releasedIdx < 4) {
+                switch (releasedIdx) {
+                case 0:
+                    format_.bold = !format_.bold;
+                    break;
+                case 1:
+                    format_.italic = !format_.italic;
+                    break;
+                case 2:
+                    format_.underline = !format_.underline;
+                    break;
+                case 3:
+                    format_.strikethrough = !format_.strikethrough;
+                    break;
+                default:
+                    break;
+                }
+                update();
+                if (onToggle_) {
+                    onToggle_(format_);
+                }
+            } else {
+                update();
+            }
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (hoveredIndex_ != -1) {
+            hoveredIndex_ = -1;
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hoveredIndex_ = -1;
+        pressedIndex_ = -1;
+        QWidget::hideEvent(event);
+    }
+
+private:
+    [[nodiscard]] QRectF rowRectForIndex(int index) const {
+        return QRectF(static_cast<qreal>(kPopupPadding),
+                      static_cast<qreal>(kPopupPadding + index * kPopupRowHeight),
+                      static_cast<qreal>(width() - kPopupPadding * 2),
+                      static_cast<qreal>(kPopupRowHeight));
+    }
+
+    [[nodiscard]] int rowIndexAt(const QPoint& pos) const {
+        for (int i = 0; i < 4; ++i) {
+            if (rowRectForIndex(i).contains(QPointF(pos))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    const LocalizationManager& localization_;
+    ToggleCallback onToggle_;
+    core::TextFormatStyle format_{};
+    int hoveredIndex_ = -1;
+    int pressedIndex_ = -1;
+};
+
+class FontSizeDisplayButton final : public QAbstractButton {
+public:
+    explicit FontSizeDisplayButton(QWidget* parent = nullptr)
+        : QAbstractButton(parent) {
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::IBeamCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kFontDisplayWidth, kOptionHeight);
+    }
+
+    void setFontSizeValue(int sizePx) {
+        if (sizePx_ != sizePx) {
+            sizePx_ = sizePx;
+            update();
+        }
+    }
+
+    void setEditingActive(bool editing) {
+        if (editing_ != editing) {
+            editing_ = editing;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kFontDisplayWidth, kOptionHeight};
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hovered_ = false;
+        QAbstractButton::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, 0.0, -0.5);
+        constexpr qreal rad = 4.0;
+        QPainterPath path;
+        path.moveTo(r.right(), r.top());
+        path.lineTo(r.left() + rad, r.top());
+        path.quadTo(r.left(), r.top(), r.left(), r.top() + rad);
+        path.lineTo(r.left(), r.bottom() - rad);
+        path.quadTo(r.left(), r.bottom(), r.left() + rad, r.bottom());
+        path.lineTo(r.right(), r.bottom());
+        path.closeSubpath();
+
+        const QColor border = editing_
+            ? toolbar_theme::checkedBorder()
+            : (hovered_ ? toolbar_theme::surfaceBorder() : toolbar_theme::swatchBorderDefault());
+        painter.fillPath(path, toolbar_theme::surfaceBg());
+        painter.setPen(QPen(border, editing_ ? 1.4 : 1.0));
+        painter.drawPath(path);
+
+        painter.setFont(toolbar_theme::uiFont(kStyleOptionFontPx, QFont::DemiBold));
+        painter.setPen(toolbar_theme::textPrimary());
+        painter.drawText(rect(), Qt::AlignCenter, QString::number(sizePx_));
+    }
+
+private:
+    int sizePx_ = core::kDefaultAnnotationFontSizePx;
+    bool editing_ = false;
+    bool hovered_ = false;
+};
+
+class FontSizeDropdownButton final : public QAbstractButton {
+public:
+    explicit FontSizeDropdownButton(QWidget* parent = nullptr)
+        : QAbstractButton(parent) {
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kFontChevronWidth, kOptionHeight);
+    }
+
+    void setPopupOpen(bool open) {
+        if (popupOpen_ != open) {
+            popupOpen_ = open;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kFontChevronWidth, kOptionHeight};
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hovered_ = false;
+        QAbstractButton::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        constexpr qreal rad = 4.0;
+        QPainterPath path;
+        path.moveTo(r.left(), r.top());
+        path.lineTo(r.right() - rad, r.top());
+        path.quadTo(r.right(), r.top(), r.right(), r.top() + rad);
+        path.lineTo(r.right(), r.bottom() - rad);
+        path.quadTo(r.right(), r.bottom(), r.right() - rad, r.bottom());
+        path.lineTo(r.left(), r.bottom());
+        path.closeSubpath();
+
+        QColor bg = QColor(0xF8, 0xFA, 0xFC);
+        QColor border = toolbar_theme::swatchBorderDefault();
+        QColor chevColor = toolbar_theme::textMuted();
+        if (popupOpen_) {
+            bg = toolbar_theme::checkedBg();
+            border = toolbar_theme::checkedBorder();
+            chevColor = toolbar_theme::checkedFg();
+        } else if (isDown()) {
+            bg = toolbar_theme::pressedBg();
+            border = toolbar_theme::surfaceBorder();
+        } else if (hovered_) {
+            bg = toolbar_theme::hoverBg();
+            border = toolbar_theme::surfaceBorder();
+        }
+
+        painter.fillPath(path, bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawPath(path);
+
+        drawChevron(painter,
+                    QPointF(static_cast<qreal>(width()) * 0.5, static_cast<qreal>(height()) * 0.5),
+                    popupOpen_,
+                    chevColor);
+    }
+
+private:
+    bool popupOpen_ = false;
+    bool hovered_ = false;
+};
+
+class FontSizePresetPopup final : public QWidget {
+public:
+    using SelectCallback = std::function<void(int)>;
+
+    explicit FontSizePresetPopup(SelectCallback onSelect)
+        : QWidget(nullptr),
+          onSelect_(std::move(onSelect)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
+                       Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+        resize(sizeHint());
+    }
+
+    void setSelectedSize(int sizePx) {
+        if (selectedSize_ != sizePx) {
+            selectedSize_ = sizePx;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const int h =
+            kPopupPadding * 2 + static_cast<int>(kFontSizePresets.size()) * kFontPopupRowHeight;
+        return {kFontPopupWidth, h};
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        toolbar_theme::paintRoundedSurface(painter, rect());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        for (int i = 0; i < static_cast<int>(kFontSizePresets.size()); ++i) {
+            const int preset = kFontSizePresets[static_cast<std::size_t>(i)];
+            const bool isSelected = (preset == selectedSize_);
+            const bool isHovered = (i == hoveredIndex_);
+            const QRectF rowRect = rowRectForIndex(i);
+
+            QColor rowBg;
+            QColor fg = toolbar_theme::textPrimary();
+            QFont::Weight weight = QFont::Normal;
+            if (isSelected) {
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                                             : toolbar_theme::checkedBg();
+                fg = toolbar_theme::checkedFg();
+                weight = QFont::DemiBold;
+            } else if (pressedIndex_ == i) {
+                rowBg = toolbar_theme::pressedBg();
+            } else if (isHovered) {
+                rowBg = toolbar_theme::hoverBg();
+            }
+
+            if (rowBg.isValid()) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(rowBg);
+                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+            }
+
+            const QRectF textRect(
+                rowRect.left() + 10.0, rowRect.top(), rowRect.width() - 28.0, rowRect.height());
+            painter.setFont(toolbar_theme::uiFont(12, weight));
+            painter.setPen(fg);
+            painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, QString::number(preset));
+
+            if (isSelected) {
+                drawCheckmark(
+                    painter, QPointF(rowRect.right() - 11.0, rowRect.center().y()), fg);
+            }
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const int idx = rowIndexAt(event->position().toPoint());
+        if (hoveredIndex_ != idx) {
+            hoveredIndex_ = idx;
+            update();
+        }
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            pressedIndex_ = rowIndexAt(event->position().toPoint());
+            update();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            const int releasedIdx = rowIndexAt(event->position().toPoint());
+            const int pressed = pressedIndex_;
+            pressedIndex_ = -1;
+            update();
+            if (releasedIdx >= 0 && releasedIdx == pressed &&
+                releasedIdx < static_cast<int>(kFontSizePresets.size())) {
+                const int chosen = kFontSizePresets[static_cast<std::size_t>(releasedIdx)];
+                if (onSelect_) {
+                    onSelect_(chosen);
+                }
+            }
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (hoveredIndex_ != -1) {
+            hoveredIndex_ = -1;
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hoveredIndex_ = -1;
+        pressedIndex_ = -1;
+        QWidget::hideEvent(event);
+    }
+
+private:
+    [[nodiscard]] QRectF rowRectForIndex(int index) const {
+        return QRectF(static_cast<qreal>(kPopupPadding),
+                      static_cast<qreal>(kPopupPadding + index * kFontPopupRowHeight),
+                      static_cast<qreal>(width() - kPopupPadding * 2),
+                      static_cast<qreal>(kFontPopupRowHeight));
+    }
+
+    [[nodiscard]] int rowIndexAt(const QPoint& pos) const {
+        for (int i = 0; i < static_cast<int>(kFontSizePresets.size()); ++i) {
+            if (rowRectForIndex(i).contains(QPointF(pos))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    SelectCallback onSelect_;
+    int selectedSize_ = core::kDefaultAnnotationFontSizePx;
+    int hoveredIndex_ = -1;
+    int pressedIndex_ = -1;
+};
+
+// Focusable fixed-light top-level QLineEdit overlay opened strictly when the user clicks the
+// Font Size display box, keeping AnnotationStyleBar WS_EX_NOACTIVATE (CJK IME safe).
+class CustomFontSizeEditor final : public QLineEdit {
+public:
+    using CommitCallback = std::function<void(const QString&)>;
+    using CancelCallback = std::function<void()>;
+
+    CustomFontSizeEditor(CommitCallback onCommit, CancelCallback onCancel)
+        : QLineEdit(nullptr),
+          onCommit_(std::move(onCommit)),
+          onCancel_(std::move(onCancel)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+        setAlignment(Qt::AlignCenter);
+        setFont(toolbar_theme::uiFont(kStyleOptionFontPx, QFont::DemiBold));
+        setMaxLength(3);
+        setValidator(new QRegularExpressionValidator(
+            QRegularExpression(QStringLiteral("^[0-9]{0,3}$")), this));
+
+        QPalette pal = palette();
+        pal.setColor(QPalette::Base, toolbar_theme::surfaceBg());
+        pal.setColor(QPalette::Window, toolbar_theme::surfaceBg());
+        pal.setColor(QPalette::Text, toolbar_theme::textPrimary());
+        pal.setColor(QPalette::Highlight, toolbar_theme::checkedBorder());
+        pal.setColor(QPalette::HighlightedText, Qt::white);
+        setPalette(pal);
+
+        setStyleSheet(QStringLiteral(
+            "QLineEdit { background-color: #FFFFFF; color: #18181B; "
+            "border: 1.5px solid #2563EB; border-radius: 4px; padding: 0px 2px; "
+            "selection-background-color: #2563EB; selection-color: #FFFFFF; }"));
+    }
+
+    void commitAndClose() {
+        // Safeguard 1: closing_ guard guarantees commit/cancel/focusOut never double-fire.
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        const QString raw = text();
+        hide();
+        closing_ = false;
+        if (onCommit_) {
+            onCommit_(raw);
+        }
+    }
+
+    void cancelAndClose() {
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        hide();
+        closing_ = false;
+        if (onCancel_) {
+            onCancel_();
+        }
+    }
+
+    void closeSilently() {
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        hide();
+        closing_ = false;
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        const int key = event->key();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            event->accept();
+            commitAndClose();
+            return;
+        }
+        if (key == Qt::Key_Escape) {
+            event->accept();
+            cancelAndClose();
+            return;
+        }
+        QLineEdit::keyPressEvent(event);
+    }
+
+    void focusOutEvent(QFocusEvent* event) override {
+        QLineEdit::focusOutEvent(event);
+        if (!closing_ && isVisible()) {
+            commitAndClose();
+        }
+    }
+
+private:
+    CommitCallback onCommit_;
+    CancelCallback onCancel_;
+    bool closing_ = false;
 };
 
 class StyleSectionLabel final : public QWidget {
@@ -641,10 +1437,11 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
     presetPopup_ = new ArrowPresetPopup(localization_, [this](core::ArrowLinePreset chosen) {
         selectedArrowLinePreset_ = chosen;
         updateOptionStates();
-        closePresetPopup();
+        closeActivePopup();
         emit arrowLinePresetSelected(chosen);
     });
     presetPopup_->hide();
+    registerManagedPopup(presetPopup_.data(), arrowPresetTrigger_);
 
     // 1. Preset color swatches (Box / Arrow / Text)
     colorGroup_ = makeTransparentGroup(this);
@@ -709,7 +1506,28 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
     }
     root->addWidget(strokeGroup_);
 
-    // 3. Font size presets (Text)
+    // 3. Text Format multi-toggle dropdown (Bold / Italic / Underline / Strikethrough)
+    textFormatGroup_ = makeTransparentGroup(this);
+    auto* formatLayout = new QHBoxLayout(textFormatGroup_);
+    formatLayout->setContentsMargins(0, 0, 0, 0);
+    formatLayout->setSpacing(4);
+
+    auto* formatTrigger = new TextFormatTriggerButton(localization_, textFormatGroup_);
+    textFormatTrigger_ = formatTrigger;
+    connect(formatTrigger, &QAbstractButton::clicked, this, &AnnotationStyleBar::toggleTextFormatPopup);
+    registerTooltipTarget(formatTrigger, textFormatTooltipText(selectedTextFormat_, localization_));
+    formatLayout->addWidget(formatTrigger);
+    root->addWidget(textFormatGroup_);
+
+    textFormatPopup_ = new TextFormatPopup(localization_, [this](core::TextFormatStyle updated) {
+        selectedTextFormat_ = updated;
+        updateOptionStates();
+        emit textFormatChanged(updated);
+    });
+    textFormatPopup_->hide();
+    registerManagedPopup(textFormatPopup_.data(), textFormatTrigger_);
+
+    // 4. Font Size split control: custom numeric input box + preset dropdown (Text)
     fontGroup_ = makeTransparentGroup(this);
     auto* fontLayout = new QHBoxLayout(fontGroup_);
     fontLayout->setContentsMargins(0, 0, 0, 0);
@@ -718,21 +1536,66 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         new StyleSectionLabel(localization_.tr(core::TextKey::StyleSectionFont), fontGroup_);
     fontLayout->addWidget(fontSectionLabel_);
 
-    const std::array<int, 4> kFonts = {14, 18, 24, 34};
-    for (const int sz : kFonts) {
-        auto* btn = new StyleOptionButton(QString::number(sz), fontGroup_);
-        connect(btn, &QAbstractButton::clicked, this, [this, sz]() {
-            selectedFontSize_ = sz;
-            updateOptionStates();
-            emit fontSizeSelected(sz);
-        });
-        const QString tip = localization_.tr(core::TextKey::StyleFontSizeTooltip).arg(sz);
-        btn->setAccessibleName(tip);
-        registerTooltipTarget(btn, tip);
-        fontLayout->addWidget(btn);
-        fontButtons_.push_back({sz, btn});
-    }
+    QWidget* fontCombo = makeTransparentGroup(fontGroup_);
+    auto* fontComboLayout = new QHBoxLayout(fontCombo);
+    fontComboLayout->setContentsMargins(0, 0, 0, 0);
+    fontComboLayout->setSpacing(0);
+
+    auto* sizeDisplay = new FontSizeDisplayButton(fontCombo);
+    fontSizeDisplayBtn_ = sizeDisplay;
+    connect(sizeDisplay,
+            &QAbstractButton::clicked,
+            this,
+            &AnnotationStyleBar::openCustomFontSizeEditor);
+    const QString sizeInputTip = localization_.tr(core::TextKey::StyleFontSizeInputTooltip)
+                                     .arg(core::kMinAnnotationFontSizePx)
+                                     .arg(core::kMaxAnnotationFontSizePx);
+    sizeDisplay->setAccessibleName(sizeInputTip);
+    registerTooltipTarget(sizeDisplay, sizeInputTip);
+    fontComboLayout->addWidget(sizeDisplay);
+
+    auto* sizeDrop = new FontSizeDropdownButton(fontCombo);
+    fontSizeDropdownTrigger_ = sizeDrop;
+    connect(sizeDrop, &QAbstractButton::clicked, this, &AnnotationStyleBar::toggleFontSizePopup);
+    const QString sizePresetsTip = localization_.tr(core::TextKey::StyleFontSizePresetsTooltip);
+    sizeDrop->setAccessibleName(sizePresetsTip);
+    registerTooltipTarget(sizeDrop, sizePresetsTip);
+    fontComboLayout->addWidget(sizeDrop);
+
+    fontLayout->addWidget(fontCombo);
     root->addWidget(fontGroup_);
+
+    fontSizePopup_ = new FontSizePresetPopup([this](int chosen) {
+        selectedFontSize_ = core::clampAnnotationFontSize(chosen);
+        updateOptionStates();
+        closeActivePopup();
+        emit fontSizeSelected(selectedFontSize_);
+    });
+    fontSizePopup_->hide();
+    registerManagedPopup(fontSizePopup_.data(), fontSizeDropdownTrigger_);
+
+    customFontSizeEditor_ = new CustomFontSizeEditor(
+        [this](const QString& rawText) {
+            if (auto* disp = static_cast<FontSizeDisplayButton*>(fontSizeDisplayBtn_)) {
+                disp->setEditingActive(false);
+            }
+            if (const auto parsed = core::parseCustomFontSize(rawText.toStdString())) {
+                selectedFontSize_ = *parsed;
+                updateOptionStates();
+                emit fontSizeSelected(selectedFontSize_);
+            } else {
+                updateOptionStates();
+            }
+            emit numericInputFinished();
+        },
+        [this]() {
+            if (auto* disp = static_cast<FontSizeDisplayButton*>(fontSizeDisplayBtn_)) {
+                disp->setEditingActive(false);
+            }
+            updateOptionStates();
+            emit numericInputFinished();
+        });
+    customFontSizeEditor_->hide();
 
     // 4. Mosaic mode (Brush / Rect)
     mosaicShapeGroup_ = makeTransparentGroup(this);
@@ -834,6 +1697,21 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
 }
 
 AnnotationStyleBar::~AnnotationStyleBar() {
+    closeNumericInputSilently();
+    if (customFontSizeEditor_) {
+        delete customFontSizeEditor_;
+        customFontSizeEditor_.clear();
+    }
+    if (fontSizePopup_) {
+        fontSizePopup_->hide();
+        delete fontSizePopup_;
+        fontSizePopup_.clear();
+    }
+    if (textFormatPopup_) {
+        textFormatPopup_->hide();
+        delete textFormatPopup_;
+        textFormatPopup_.clear();
+    }
     if (presetPopup_) {
         presetPopup_->hide();
         delete presetPopup_;
@@ -856,6 +1734,13 @@ void AnnotationStyleBar::updateTooltipText(QWidget* widget, const QString& toolt
             return;
         }
     }
+}
+
+void AnnotationStyleBar::registerManagedPopup(QWidget* popup, QAbstractButton* trigger) {
+    if (popup == nullptr) {
+        return;
+    }
+    managedPopups_.push_back(ManagedPopup{popup, trigger});
 }
 
 const AnnotationStyleBar::TooltipBinding* AnnotationStyleBar::tooltipTargetAtLocalPos(
@@ -883,7 +1768,8 @@ const AnnotationStyleBar::TooltipBinding* AnnotationStyleBar::tooltipBindingFor(
 }
 
 void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
-    closePresetPopup();
+    closeActivePopup();
+    closeNumericInputSilently();
     activeTool_ = tool;
 
     const bool isArrow = (tool == core::AnnotationTool::Arrow);
@@ -895,6 +1781,7 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
     arrowPresetGroup_->setVisible(isArrow);
     colorGroup_->setVisible(isBoxOrArrow || isText);
     strokeGroup_->setVisible(isBoxOrArrow);
+    textFormatGroup_->setVisible(isText);
     fontGroup_->setVisible(isText);
     mosaicShapeGroup_->setVisible(isMosaic);
     mosaicBlockGroup_->setVisible(isMosaic);
@@ -923,70 +1810,157 @@ void AnnotationStyleBar::setSelectedArrowLinePreset(core::ArrowLinePreset preset
     updateOptionStates();
 }
 
-bool AnnotationStyleBar::isPresetPopupOpen() const noexcept {
-    return presetPopup_ && presetPopup_->isVisible();
+void AnnotationStyleBar::setSelectedTextFormat(core::TextFormatStyle format) {
+    selectedTextFormat_ = format;
+    updateOptionStates();
 }
 
-bool AnnotationStyleBar::isPresetPopupWidget(const QObject* obj) const noexcept {
-    if (obj == nullptr) {
-        return false;
-    }
-    if (obj == arrowPresetTrigger_) {
-        return true;
-    }
-    if (!presetPopup_) {
-        return false;
-    }
-    for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
-        if (cur == presetPopup_.data()) {
+bool AnnotationStyleBar::hasOpenPopup() const noexcept {
+    for (const auto& entry : managedPopups_) {
+        if (entry.popup && entry.popup->isVisible()) {
             return true;
         }
     }
     return false;
 }
 
-void AnnotationStyleBar::closePresetPopup() {
-    if (presetPopup_ && presetPopup_->isVisible()) {
-        presetPopup_->hide();
+bool AnnotationStyleBar::isActivePopupSurface(const QObject* obj) const noexcept {
+    if (obj == nullptr) {
+        return false;
+    }
+    for (const auto& entry : managedPopups_) {
+        if (!entry.popup || !entry.popup->isVisible()) {
+            continue;
+        }
+        // Pass 1 (Qt 6 QWidgetWindow*): backing QWindow has parent() == nullptr, so match directly.
+        if (entry.popup->windowHandle() != nullptr && obj == entry.popup->windowHandle()) {
+            return true;
+        }
+        // Pass 2 (QWidget* or any child widget inside the popup).
+        for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+            if (cur == entry.popup.data()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool AnnotationStyleBar::isActivePopupTrigger(const QObject* obj,
+                                              const QEvent* event) const noexcept {
+    if (obj == nullptr) {
+        return false;
+    }
+    for (const auto& entry : managedPopups_) {
+        if (!entry.popup || !entry.popup->isVisible() || !entry.trigger ||
+            !entry.trigger->isVisible()) {
+            continue;
+        }
+        // Pass 2 (QWidget* or descendant of the active trigger button).
+        for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+            if (cur == entry.trigger.data()) {
+                return true;
+            }
+        }
+        // Pass 1 (style bar's backing QWidgetWindow*): match ONLY when the mouse press falls
+        // inside the active trigger button so clicks on other style-bar buttons still dismiss
+        // the popup and execute normally.
+        if (windowHandle() != nullptr && obj == windowHandle() && event != nullptr) {
+            const QEvent::Type t = event->type();
+            if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick ||
+                t == QEvent::MouseButtonRelease) {
+                const auto* mouseEvent = static_cast<const QMouseEvent*>(event);
+                const QPoint localPos = mouseEvent->position().toPoint();
+                const QRect triggerRect(entry.trigger->mapTo(this, QPoint(0, 0)),
+                                        entry.trigger->size());
+                if (triggerRect.contains(localPos)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void AnnotationStyleBar::closeActivePopup() {
+    for (const auto& entry : managedPopups_) {
+        if (entry.popup && entry.popup->isVisible()) {
+            entry.popup->hide();
+        }
     }
     if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
         trigger->setPopupOpen(false);
     }
-}
-
-void AnnotationStyleBar::togglePresetPopup() {
-    if (isPresetPopupOpen()) {
-        closePresetPopup();
-    } else {
-        openPresetPopup();
+    if (auto* trigger = static_cast<TextFormatTriggerButton*>(textFormatTrigger_)) {
+        trigger->setPopupOpen(false);
+    }
+    if (auto* trigger = static_cast<FontSizeDropdownButton*>(fontSizeDropdownTrigger_)) {
+        trigger->setPopupOpen(false);
     }
 }
 
-void AnnotationStyleBar::openPresetPopup() {
-    if (!presetPopup_ || arrowPresetTrigger_ == nullptr || !arrowPresetTrigger_->isVisible()) {
-        return;
+bool AnnotationStyleBar::isNumericInputOpen() const noexcept {
+    return customFontSizeEditor_ && customFontSizeEditor_->isVisible();
+}
+
+bool AnnotationStyleBar::isNumericInputWidget(const QObject* obj) const noexcept {
+    if (obj == nullptr || !customFontSizeEditor_ || !customFontSizeEditor_->isVisible()) {
+        return false;
     }
-
-    if (tooltip_) {
-        tooltip_->dismissImmediately();
+    if (customFontSizeEditor_->windowHandle() != nullptr &&
+        obj == customFontSizeEditor_->windowHandle()) {
+        return true;
     }
+    for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+        if (cur == customFontSizeEditor_.data()) {
+            return true;
+        }
+    }
+    return false;
+}
 
-    auto* popup = static_cast<ArrowPresetPopup*>(presetPopup_.data());
-    popup->setSelectedPreset(selectedArrowLinePreset_);
+void AnnotationStyleBar::commitNumericInput() {
+    if (auto* editor = static_cast<CustomFontSizeEditor*>(customFontSizeEditor_.data())) {
+        editor->commitAndClose();
+    }
+}
 
-    const QRect anchorGlobal(arrowPresetTrigger_->mapToGlobal(QPoint(0, 0)),
-                             arrowPresetTrigger_->size());
+void AnnotationStyleBar::cancelNumericInput() {
+    if (auto* editor = static_cast<CustomFontSizeEditor*>(customFontSizeEditor_.data())) {
+        editor->cancelAndClose();
+    }
+}
+
+void AnnotationStyleBar::closeNumericInputSilently() {
+    if (auto* editor = static_cast<CustomFontSizeEditor*>(customFontSizeEditor_.data())) {
+        editor->closeSilently();
+    }
+    if (auto* disp = static_cast<FontSizeDisplayButton*>(fontSizeDisplayBtn_)) {
+        disp->setEditingActive(false);
+    }
+}
+
+QScreen* AnnotationStyleBar::resolveTargetScreen(const QPoint& globalAnchorCenter) const {
     QScreen* targetScreen = lastTargetScreen_.data();
     if (targetScreen == nullptr) {
         targetScreen = screen();
     }
     if (targetScreen == nullptr) {
-        targetScreen = QGuiApplication::screenAt(anchorGlobal.center());
+        targetScreen = QGuiApplication::screenAt(globalAnchorCenter);
     }
     if (targetScreen == nullptr) {
         targetScreen = QGuiApplication::primaryScreen();
     }
+    return targetScreen;
+}
 
+void AnnotationStyleBar::positionPopupBelowTrigger(QWidget* popup, QAbstractButton* trigger) {
+    if (popup == nullptr || trigger == nullptr) {
+        return;
+    }
+
+    const QRect anchorGlobal(trigger->mapToGlobal(QPoint(0, 0)), trigger->size());
+    QScreen* targetScreen = resolveTargetScreen(anchorGlobal.center());
     if (targetScreen != nullptr) {
         if (popup->windowHandle() == nullptr) {
             popup->createWinId();
@@ -1021,14 +1995,135 @@ void AnnotationStyleBar::openPresetPopup() {
     popup->show();
     popup->raise();
     popup->update();
+}
+
+void AnnotationStyleBar::togglePresetPopup() {
+    if (presetPopup_ && presetPopup_->isVisible()) {
+        closeActivePopup();
+    } else {
+        openPresetPopup();
+    }
+}
+
+void AnnotationStyleBar::openPresetPopup() {
+    if (!presetPopup_ || arrowPresetTrigger_ == nullptr || !arrowPresetTrigger_->isVisible()) {
+        return;
+    }
+
+    closeActivePopup();
+    closeNumericInputSilently();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* popup = static_cast<ArrowPresetPopup*>(presetPopup_.data());
+    popup->setSelectedPreset(selectedArrowLinePreset_);
+    positionPopupBelowTrigger(popup, arrowPresetTrigger_);
 
     if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
         trigger->setPopupOpen(true);
     }
 }
 
+void AnnotationStyleBar::toggleTextFormatPopup() {
+    if (textFormatPopup_ && textFormatPopup_->isVisible()) {
+        closeActivePopup();
+    } else {
+        openTextFormatPopup();
+    }
+}
+
+void AnnotationStyleBar::openTextFormatPopup() {
+    if (!textFormatPopup_ || textFormatTrigger_ == nullptr || !textFormatTrigger_->isVisible()) {
+        return;
+    }
+
+    closeActivePopup();
+    closeNumericInputSilently();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* popup = static_cast<TextFormatPopup*>(textFormatPopup_.data());
+    popup->setFormat(selectedTextFormat_);
+    positionPopupBelowTrigger(popup, textFormatTrigger_);
+
+    if (auto* trigger = static_cast<TextFormatTriggerButton*>(textFormatTrigger_)) {
+        trigger->setPopupOpen(true);
+    }
+}
+
+void AnnotationStyleBar::toggleFontSizePopup() {
+    if (fontSizePopup_ && fontSizePopup_->isVisible()) {
+        closeActivePopup();
+    } else {
+        openFontSizePopup();
+    }
+}
+
+void AnnotationStyleBar::openFontSizePopup() {
+    if (!fontSizePopup_ || fontSizeDropdownTrigger_ == nullptr ||
+        !fontSizeDropdownTrigger_->isVisible()) {
+        return;
+    }
+
+    closeActivePopup();
+    closeNumericInputSilently();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* popup = static_cast<FontSizePresetPopup*>(fontSizePopup_.data());
+    popup->setSelectedSize(selectedFontSize_);
+    positionPopupBelowTrigger(popup, fontSizeDisplayBtn_ != nullptr ? fontSizeDisplayBtn_
+                                                                    : fontSizeDropdownTrigger_);
+
+    if (auto* trigger = static_cast<FontSizeDropdownButton*>(fontSizeDropdownTrigger_)) {
+        trigger->setPopupOpen(true);
+    }
+}
+
+void AnnotationStyleBar::openCustomFontSizeEditor() {
+    if (!customFontSizeEditor_ || fontSizeDisplayBtn_ == nullptr ||
+        !fontSizeDisplayBtn_->isVisible()) {
+        return;
+    }
+
+    closeActivePopup();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* editor = static_cast<CustomFontSizeEditor*>(customFontSizeEditor_.data());
+    const QRect anchorGlobal(fontSizeDisplayBtn_->mapToGlobal(QPoint(0, 0)),
+                             fontSizeDisplayBtn_->size());
+    QScreen* targetScreen = resolveTargetScreen(anchorGlobal.center());
+
+    // Safeguard 1: bind native window handle to targetScreen before setGeometry()/show()
+    // for pixel-exact alignment on mixed-DPI secondary monitors.
+    if (targetScreen != nullptr) {
+        if (editor->windowHandle() == nullptr) {
+            editor->createWinId();
+        }
+        if (QWindow* handle = editor->windowHandle()) {
+            handle->setScreen(targetScreen);
+        }
+    }
+
+    if (auto* disp = static_cast<FontSizeDisplayButton*>(fontSizeDisplayBtn_)) {
+        disp->setEditingActive(true);
+    }
+    editor->setGeometry(anchorGlobal);
+    editor->setText(QString::number(selectedFontSize_));
+    editor->selectAll();
+    editor->show();
+    editor->raise();
+    editor->activateWindow();
+    editor->setFocus(Qt::MouseFocusReason);
+}
+
 void AnnotationStyleBar::setSelectedFontSize(int fontSizeLogicalPx) {
-    selectedFontSize_ = fontSizeLogicalPx;
+    selectedFontSize_ = core::clampAnnotationFontSize(fontSizeLogicalPx);
     updateOptionStates();
 }
 
@@ -1068,9 +2163,6 @@ void AnnotationStyleBar::updateOptionStates() {
     for (const auto& entry : strokeButtons_) {
         setBtnActive(entry.button, entry.value == selectedStrokeWidth_);
     }
-    for (const auto& entry : fontButtons_) {
-        setBtnActive(entry.button, entry.value == selectedFontSize_);
-    }
     for (const auto& entry : blockButtons_) {
         setBtnActive(entry.button, entry.value == selectedMosaicBlockSize_);
     }
@@ -1089,10 +2181,25 @@ void AnnotationStyleBar::updateOptionStates() {
         static_cast<ArrowPresetPopup*>(presetPopup_.data())
             ->setSelectedPreset(selectedArrowLinePreset_);
     }
+    if (auto* trigger = static_cast<TextFormatTriggerButton*>(textFormatTrigger_)) {
+        trigger->setFormat(selectedTextFormat_);
+        trigger->refreshAccessibleName();
+        updateTooltipText(trigger, textFormatTooltipText(selectedTextFormat_, localization_));
+    }
+    if (textFormatPopup_) {
+        static_cast<TextFormatPopup*>(textFormatPopup_.data())->setFormat(selectedTextFormat_);
+    }
+    if (auto* disp = static_cast<FontSizeDisplayButton*>(fontSizeDisplayBtn_)) {
+        disp->setFontSizeValue(selectedFontSize_);
+    }
+    if (fontSizePopup_) {
+        static_cast<FontSizePresetPopup*>(fontSizePopup_.data())->setSelectedSize(selectedFontSize_);
+    }
 }
 
 void AnnotationStyleBar::retranslateUi() {
-    closePresetPopup();
+    closeActivePopup();
+    closeNumericInputSilently();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
@@ -1126,13 +2233,17 @@ void AnnotationStyleBar::retranslateUi() {
             updateTooltipText(entry.button, tip);
         }
     }
-    for (const auto& entry : fontButtons_) {
-        if (entry.button != nullptr) {
-            const QString tip =
-                localization_.tr(core::TextKey::StyleFontSizeTooltip).arg(entry.value);
-            entry.button->setAccessibleName(tip);
-            updateTooltipText(entry.button, tip);
-        }
+    if (fontSizeDisplayBtn_ != nullptr) {
+        const QString tip = localization_.tr(core::TextKey::StyleFontSizeInputTooltip)
+                                .arg(core::kMinAnnotationFontSizePx)
+                                .arg(core::kMaxAnnotationFontSizePx);
+        fontSizeDisplayBtn_->setAccessibleName(tip);
+        updateTooltipText(fontSizeDisplayBtn_, tip);
+    }
+    if (fontSizeDropdownTrigger_ != nullptr) {
+        const QString tip = localization_.tr(core::TextKey::StyleFontSizePresetsTooltip);
+        fontSizeDropdownTrigger_->setAccessibleName(tip);
+        updateTooltipText(fontSizeDropdownTrigger_, tip);
     }
     if (auto* btn = static_cast<StyleOptionButton*>(brushModeBtn_)) {
         btn->setLabel(localization_.tr(core::TextKey::StyleMosaicBrush));
@@ -1168,6 +2279,14 @@ void AnnotationStyleBar::retranslateUi() {
         presetPopup_->resize(presetPopup_->sizeHint());
         presetPopup_->update();
     }
+    if (textFormatPopup_) {
+        textFormatPopup_->resize(textFormatPopup_->sizeHint());
+        textFormatPopup_->update();
+    }
+    if (fontSizePopup_) {
+        fontSizePopup_->resize(fontSizePopup_->sizeHint());
+        fontSizePopup_->update();
+    }
     if (layout() != nullptr) {
         layout()->activate();
     }
@@ -1183,7 +2302,7 @@ bool AnnotationStyleBar::event(QEvent* event) {
     if (event != nullptr && tooltip_) {
         switch (event->type()) {
         case QEvent::HoverMove: {
-            if (isPresetPopupOpen()) {
+            if (hasOpenPopup() || isNumericInputOpen()) {
                 tooltip_->dismissImmediately();
                 break;
             }
@@ -1214,7 +2333,7 @@ bool AnnotationStyleBar::eventFilter(QObject* watched, QEvent* event) {
             case QEvent::Enter:
             case QEvent::HoverEnter:
             case QEvent::HoverMove:
-                if (isPresetPopupOpen()) {
+                if (hasOpenPopup() || isNumericInputOpen()) {
                     tooltip_->dismissImmediately();
                 } else {
                     tooltip_->requestForWidget(binding->widget, binding->text);
@@ -1232,7 +2351,8 @@ bool AnnotationStyleBar::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void AnnotationStyleBar::hideEvent(QHideEvent* event) {
-    closePresetPopup();
+    closeActivePopup();
+    closeNumericInputSilently();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
@@ -1240,7 +2360,8 @@ void AnnotationStyleBar::hideEvent(QHideEvent* event) {
 }
 
 void AnnotationStyleBar::moveEvent(QMoveEvent* event) {
-    closePresetPopup();
+    closeActivePopup();
+    closeNumericInputSilently();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
@@ -1250,7 +2371,8 @@ void AnnotationStyleBar::moveEvent(QMoveEvent* event) {
 void AnnotationStyleBar::positionRelativeToActionBar(const QRect& actionBarGeometry,
                                                      const QRect& monitorLogicalBounds,
                                                      QScreen* targetScreen) {
-    closePresetPopup();
+    closeActivePopup();
+    closeNumericInputSilently();
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }

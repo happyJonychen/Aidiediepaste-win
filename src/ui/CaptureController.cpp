@@ -9,6 +9,7 @@
 #include "ui/AnnotationRenderer.h"
 #include "ui/AnnotationStyleBar.h"
 #include "ui/CaptureActionBar.h"
+#include "ui/CaptureOcrPanel.h"
 #include "ui/CaptureOverlayWidget.h"
 #include "ui/CaptureShortcutQt.h"
 #include "ui/ClipboardFileHelper.h"
@@ -61,6 +62,7 @@ CaptureController::CaptureController(core::AppSettings& settings,
                                      platform::IWindowDetector& windowDetector,
                                      platform::ISubElementDetector& subElementDetector,
                                      platform::IClipboardService& clipboard,
+                                     platform::IOcrService& ocrService,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
@@ -68,7 +70,8 @@ CaptureController::CaptureController(core::AppSettings& settings,
       capturer_(capturer),
       windowDetector_(windowDetector),
       subElementDetector_(subElementDetector),
-      clipboard_(clipboard) {
+      clipboard_(clipboard),
+      ocrService_(ocrService) {
     loadAnnotationPreferences();
     loadCaptureShortcuts();
     connect(&localization_, &LocalizationManager::languageChanged, this, [this]() {
@@ -89,6 +92,7 @@ void CaptureController::loadAnnotationPreferences() {
     }
     strokeWidthLogical_ = settings_.annotationStrokeWidth();
     arrowLinePreset_ = settings_.annotationArrowLinePreset();
+    textFormat_ = settings_.annotationTextFormat();
     fontSizeLogical_ = settings_.annotationFontSize();
     mosaicBlockSizePx_ = settings_.annotationMosaicBlockSize();
     mosaicBrushWidthLogical_ = settings_.annotationMosaicBrushWidth();
@@ -307,6 +311,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
     styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
+    styleBar_->setSelectedTextFormat(textFormat_);
     styleBar_->setSelectedFontSize(fontSizeLogical_);
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
@@ -320,7 +325,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         if (hasActiveInlineText()) {
             for (auto& overlay : overlays_) {
                 if (overlay && overlay->hasInlineTextEditor()) {
-                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
                     overlay->focusInlineTextEditor();
                 }
             }
@@ -354,21 +359,59 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
                         std::nullopt, std::nullopt, std::nullopt, preset);
                 }
             });
+    connect(styleBar_,
+            &AnnotationStyleBar::textFormatChanged,
+            this,
+            [this](core::TextFormatStyle format) {
+                textFormat_ = format;
+                settings_.setAnnotationTextFormat(format);
+                if (hasActiveInlineText()) {
+                    for (auto& overlay : overlays_) {
+                        if (overlay && overlay->hasInlineTextEditor()) {
+                            overlay->updateInlineTextStyle(
+                                annotationColor_, fontSizeLogical_, textFormat_);
+                            overlay->focusInlineTextEditor();
+                        }
+                    }
+                    return;
+                }
+                if (selectedAnnotationIndex_.has_value()) {
+                    applyStyleToSelectedAnnotation(
+                        std::nullopt, std::nullopt, std::nullopt, std::nullopt, format);
+                }
+            });
     connect(styleBar_, &AnnotationStyleBar::fontSizeSelected, this, [this](int sizePx) {
-        fontSizeLogical_ = sizePx;
-        settings_.setAnnotationFontSize(sizePx);
+        fontSizeLogical_ = core::clampAnnotationFontSize(sizePx);
+        settings_.setAnnotationFontSize(fontSizeLogical_);
         // Safeguard 1: prioritize active InlineTextEditor before mutating committed item.
         if (hasActiveInlineText()) {
             for (auto& overlay : overlays_) {
                 if (overlay && overlay->hasInlineTextEditor()) {
-                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_);
+                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
                     overlay->focusInlineTextEditor();
                 }
             }
             return;
         }
         if (selectedAnnotationIndex_.has_value()) {
-            applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, sizePx);
+            applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, fontSizeLogical_);
+        }
+    });
+    connect(styleBar_, &AnnotationStyleBar::numericInputFinished, this, [this]() {
+        if (!session_.isActive()) {
+            return;
+        }
+        if (CaptureOverlayWidget* host = activeInlineTextOverlay()) {
+            host->focusInlineTextEditor();
+            return;
+        }
+        CaptureOverlayWidget* target = badgeOwnerForRect(session_.selection());
+        if (target == nullptr && !overlays_.empty()) {
+            target = overlays_.front().data();
+        }
+        if (target != nullptr) {
+            target->activateWindow();
+            target->setFocus(Qt::OtherFocusReason);
         }
     });
     connect(styleBar_,
@@ -431,6 +474,15 @@ void CaptureController::endSession() {
         tooltip_->dismissImmediately();
         tooltip_->deleteLater();
         tooltip_.clear();
+    }
+
+    if (ocrPanel_) {
+        ++ocrRequestGeneration_;
+        ocrService_.cancelPending(ocrRequestGeneration_);
+        ocrPanel_->hide();
+        ocrPanel_->deleteLater();
+        ocrPanel_.clear();
+        ocrService_.releaseIdleResources();
     }
 
     if (styleBar_) {
@@ -502,6 +554,10 @@ bool CaptureController::isEventFromOverlay(const QObject* watched) const noexcep
         if (!overlay) {
             continue;
         }
+        // Match Pass-1 QWidgetWindow* as well as Pass-2 overlay QWidget* / descendants.
+        if (overlay->windowHandle() != nullptr && watched == overlay->windowHandle()) {
+            return true;
+        }
         for (const QObject* cur = watched; cur != nullptr; cur = cur->parent()) {
             if (cur == overlay.data()) {
                 return true;
@@ -517,20 +573,54 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     }
 
     if (event->type() == QEvent::ApplicationDeactivate) {
-        if (styleBar_ && styleBar_->isPresetPopupOpen()) {
-            styleBar_->closePresetPopup();
+        if (styleBar_) {
+            if (styleBar_->isNumericInputOpen()) {
+                styleBar_->commitNumericInput();
+            }
+            if (styleBar_->hasOpenPopup()) {
+                styleBar_->closeActivePopup();
+            }
         }
         return false;
     }
 
     if (event->type() == QEvent::MouseButtonPress) {
-        if (styleBar_ && styleBar_->isPresetPopupOpen() &&
-            !styleBar_->isPresetPopupWidget(watched)) {
-            styleBar_->closePresetPopup();
-            // Absorb canvas clicks so dismissing the dropdown never starts a stray stroke or deselects;
-            // allow clicks on other toolbar/style buttons to execute normally.
-            if (isEventFromOverlay(watched)) {
+        if (styleBar_ && styleBar_->isNumericInputOpen()) {
+            if (styleBar_->isNumericInputWidget(watched)) {
+                return false;
+            }
+            const bool clickedOverlay = isEventFromOverlay(watched);
+            CaptureOverlayWidget* textHost = activeInlineTextOverlay();
+            const bool clickedInlineText =
+                (textHost != nullptr && textHost->isInlineTextWidget(watched));
+            styleBar_->commitNumericInput();
+            // Absorb bare canvas click so committing the custom font size never starts a stray stroke.
+            if (clickedOverlay && !clickedInlineText) {
                 return true;
+            }
+            return false;
+        }
+        if (styleBar_ && styleBar_->hasOpenPopup()) {
+            core::CapturePopupMouseTarget popupTarget =
+                core::CapturePopupMouseTarget::OtherToolbarOrApp;
+            if (styleBar_->isActivePopupSurface(watched)) {
+                popupTarget = core::CapturePopupMouseTarget::PopupSurface;
+            } else if (styleBar_->isActivePopupTrigger(watched, event)) {
+                popupTarget = core::CapturePopupMouseTarget::ActiveTrigger;
+            } else if (isEventFromOverlay(watched)) {
+                popupTarget = core::CapturePopupMouseTarget::OverlayCanvas;
+            }
+
+            switch (core::routeCapturePopupMousePress(true, popupTarget)) {
+            case core::CapturePopupMouseDecision::NoPopupOpen:
+            case core::CapturePopupMouseDecision::KeepPopupAndPass:
+                return false;
+            case core::CapturePopupMouseDecision::DismissAndAbsorb:
+                styleBar_->closeActivePopup();
+                return true;
+            case core::CapturePopupMouseDecision::DismissAndPassThrough:
+                styleBar_->closeActivePopup();
+                return false;
             }
         }
         return false;
@@ -552,14 +642,19 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     const int key = keyEvent->key();
     const bool isReturnOrEnter = (key == Qt::Key_Return || key == Qt::Key_Enter);
 
-    // Pure key-routing gate: when InlineTextEditor is active, Qt 6 delivers QEvent::KeyPress to
-    // the host overlay's QWidgetWindow* first (Pass 1) before QApplication::focusWidget() (Pass 2).
-    // Never let capture-level shortcuts (Enter, Ctrl+C/S/T/Z/Y, Esc, history, etc.) intercept it.
+    // Pure key-routing gate: protect active custom font-size numeric input, InlineTextEditor,
+    // and CaptureOcrPanel across Qt 6 Pass-1 QWidgetWindow* and Pass-2 QWidget* delivery so
+    // capture shortcuts (Enter, Esc, Delete, Backspace, Ctrl+C/S/T/Z/Y, history) never intercept
+    // editing/selection keys.
+    const bool hasNumericInput = (styleBar_ && styleBar_->isNumericInputOpen());
     CaptureOverlayWidget* hostOverlay = activeInlineTextOverlay();
     const bool hasInlineText = (hostOverlay != nullptr);
+    const bool hasOcrPanel = (ocrPanel_ && ocrPanel_->isVisible());
 
     core::CaptureKeyEventTarget target = core::CaptureKeyEventTarget::OtherCaptureObject;
-    if (hasInlineText) {
+    if (hasNumericInput && styleBar_->isNumericInputWidget(watched)) {
+        target = core::CaptureKeyEventTarget::StyleBarNumericInput;
+    } else if (hasInlineText) {
         if (hostOverlay->isInlineTextWidget(watched)) {
             target = core::CaptureKeyEventTarget::InlineTextWidget;
         } else if (watched != nullptr && watched == hostOverlay->windowHandle()) {
@@ -567,6 +662,8 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         } else if (watched == hostOverlay) {
             target = core::CaptureKeyEventTarget::InlineTextHostOverlay;
         }
+    } else if (hasOcrPanel && ocrPanel_->isPanelObject(watched)) {
+        target = core::CaptureKeyEventTarget::OcrPanelWidget;
     }
 
     const core::CaptureKeyRouteDecision decision = core::routeCaptureKeyPress(
@@ -577,6 +674,8 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             .isEscape = (key == Qt::Key_Escape),
             .isReturnOrEnter = isReturnOrEnter,
             .isCtrlOnly = (cleanMods == Qt::ControlModifier),
+            .hasActiveStyleBarNumericInput = hasNumericInput,
+            .hasActiveOcrPanel = hasOcrPanel,
         });
 
     switch (decision) {
@@ -593,24 +692,39 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     case core::CaptureKeyRouteDecision::CommitInlineText:
         commitActiveInlineText();
         return true;
+    case core::CaptureKeyRouteDecision::CommitStyleBarNumericInput:
+        if (styleBar_) {
+            styleBar_->commitNumericInput();
+        }
+        return true;
+    case core::CaptureKeyRouteDecision::CancelStyleBarNumericInput:
+        if (styleBar_) {
+            styleBar_->cancelNumericInput();
+        }
+        return true;
+    case core::CaptureKeyRouteDecision::CloseOcrPanel:
+        closeOcrPanel(true);
+        return true;
     case core::CaptureKeyRouteDecision::RestoreFocusAndForwardToEditor:
         hostOverlay->focusInlineTextEditor();
         // Single-delivery guard: forward only once on Pass 1 (QWidgetWindow*) and consume so
         // Pass 2 (if any) never duplicates characters.
         if (!forwardingToInlineText_ && watched != nullptr && watched->isWindowType()) {
             if (InlineTextEditor* editor = hostOverlay->inlineTextEditor()) {
-                forwardingToInlineText_ = true;
-                QKeyEvent forwarded(QEvent::KeyPress,
-                                    keyEvent->key(),
-                                    keyEvent->modifiers(),
-                                    keyEvent->nativeScanCode(),
-                                    keyEvent->nativeVirtualKey(),
-                                    keyEvent->nativeModifiers(),
-                                    keyEvent->text(),
-                                    keyEvent->isAutoRepeat(),
-                                    static_cast<quint16>(std::max(1, keyEvent->count())));
-                QCoreApplication::sendEvent(editor, &forwarded);
-                forwardingToInlineText_ = false;
+                if (QWidget* input = editor->inputWidget()) {
+                    forwardingToInlineText_ = true;
+                    QKeyEvent forwarded(QEvent::KeyPress,
+                                        keyEvent->key(),
+                                        keyEvent->modifiers(),
+                                        keyEvent->nativeScanCode(),
+                                        keyEvent->nativeVirtualKey(),
+                                        keyEvent->nativeModifiers(),
+                                        keyEvent->text(),
+                                        keyEvent->isAutoRepeat(),
+                                        static_cast<quint16>(std::max(1, keyEvent->count())));
+                    QCoreApplication::sendEvent(input, &forwarded);
+                    forwardingToInlineText_ = false;
+                }
             }
         }
         return true;
@@ -794,6 +908,11 @@ void CaptureController::setActiveTool(core::AnnotationTool tool) {
     syncOverlays();
     updateActionBarPosition();
     refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+    // Safeguard 2: CaptureActionBar uses WS_EX_NOACTIVATE; restore keyboard focus cleanly
+    // to the active overlay when picking a tool while CaptureOcrPanel remains visible.
+    if (ocrPanel_ && ocrPanel_->isVisible()) {
+        restoreFocusToActiveOverlay();
+    }
 }
 
 void CaptureController::beginReEditText(std::size_t index, CaptureOverlayWidget* fallbackOverlay) {
@@ -831,6 +950,8 @@ void CaptureController::beginReEditText(std::size_t index, CaptureOverlayWidget*
     annotationColor_ =
         QColor(textItem->color.r, textItem->color.g, textItem->color.b, textItem->color.a);
     fontSizeLogical_ = targetOverlay->physicalFontSizeToLogical(textItem->fontPixelSize);
+    textFormat_ = textItem->formatStyle();
+    const int initialWrapLogical = targetOverlay->physicalWidthToLogical(textItem->wrapWidthPx);
 
     syncCommittedAnnotationsToOverlays();
     syncSelectionChromeToOverlays();
@@ -843,7 +964,7 @@ void CaptureController::beginReEditText(std::size_t index, CaptureOverlayWidget*
     const QString initialText = QString::fromUtf8(
         textItem->utf8Text.data(), static_cast<qsizetype>(textItem->utf8Text.size()));
     targetOverlay->beginInlineText(
-        textItem->anchor, annotationColor_, fontSizeLogical_, initialText);
+        textItem->anchor, annotationColor_, fontSizeLogical_, textFormat_, initialText, initialWrapLogical);
 }
 
 void CaptureController::commitActiveInlineText() {
@@ -990,7 +1111,8 @@ void CaptureController::applyStyleToSelectedAnnotation(
     const std::optional<QColor>& newColor,
     std::optional<int> newStrokeLogical,
     std::optional<int> newFontLogical,
-    std::optional<core::ArrowLinePreset> newArrowPreset) {
+    std::optional<core::ArrowLinePreset> newArrowPreset,
+    std::optional<core::TextFormatStyle> newTextFormat) {
     if (!selectedAnnotationIndex_.has_value()) {
         return;
     }
@@ -1035,6 +1157,7 @@ void CaptureController::applyStyleToSelectedAnnotation(
             arrow->strokeStyle = core::strokeStyleForPreset(*newArrowPreset);
         }
     } else if (auto* text = std::get_if<core::TextAnnotation>(&afterItem)) {
+        bool needsRemeasure = false;
         if (newColor.has_value()) {
             text->color = toRgba(*newColor);
         }
@@ -1044,8 +1167,16 @@ void CaptureController::applyStyleToSelectedAnnotation(
                 ? static_cast<double>(host->monitor().physicalBounds.height) /
                       static_cast<double>(host->height())
                 : activeDprAt(text->anchor);
-            text->fontPixelSize =
-                std::max(8, static_cast<int>(std::lround(*newFontLogical * scaleY)));
+            text->fontPixelSize = std::max(
+                core::kMinAnnotationFontSizePx,
+                static_cast<int>(std::lround(*newFontLogical * scaleY)));
+            needsRemeasure = true;
+        }
+        if (newTextFormat.has_value()) {
+            text->setFormatStyle(*newTextFormat);
+            needsRemeasure = true;
+        }
+        if (needsRemeasure) {
             text->measuredSize = AnnotationRenderer::measureTextPhysicalSize(*text);
         }
     } else {
@@ -1225,6 +1356,9 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
 
     if (tooltip_) {
         tooltip_->dismissImmediately();
+    }
+    if (ocrPanel_ && ocrPanel_->isVisible()) {
+        closeOcrPanel(false);
     }
     if (styleBar_) {
         styleBar_->closePresetPopup();
@@ -1569,6 +1703,7 @@ void CaptureController::syncStyleBarToState() {
 
     if (reEditingTextIndex_.has_value()) {
         styleBar_->setSelectedColor(annotationColor_);
+        styleBar_->setSelectedTextFormat(textFormat_);
         styleBar_->setSelectedFontSize(fontSizeLogical_);
         return;
     }
@@ -1599,10 +1734,11 @@ void CaptureController::syncStyleBarToState() {
                 const CaptureOverlayWidget* host = overlayContaining(text->anchor);
                 const int logicalFont = (host != nullptr)
                     ? host->physicalFontSizeToLogical(text->fontPixelSize)
-                    : std::max(10, static_cast<int>(std::lround(
-                                       text->fontPixelSize / activeDprAt(text->anchor))));
+                    : core::clampAnnotationFontSize(static_cast<int>(std::lround(
+                          text->fontPixelSize / activeDprAt(text->anchor))));
                 styleBar_->setSelectedColor(
                     QColor(text->color.r, text->color.g, text->color.b, text->color.a));
+                styleBar_->setSelectedTextFormat(text->formatStyle());
                 styleBar_->setSelectedFontSize(logicalFont);
                 return;
             }
@@ -1612,6 +1748,7 @@ void CaptureController::syncStyleBarToState() {
     styleBar_->setSelectedColor(annotationColor_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
     styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
+    styleBar_->setSelectedTextFormat(textFormat_);
     styleBar_->setSelectedFontSize(fontSizeLogical_);
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
@@ -1729,6 +1866,10 @@ void CaptureController::updateActionBarPosition() {
             styleBar_->raise();
         }
     }
+
+    if (ocrPanel_ && ocrPanel_->isVisible()) {
+        repositionOcrPanel();
+    }
 }
 
 QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const {
@@ -1826,6 +1967,10 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             setActiveTool(core::AnnotationTool::None);
             return;
         }
+        if (ocrPanel_ && ocrPanel_->isVisible()) {
+            closeOcrPanel(true);
+            return;
+        }
 
         if (session_.isDragging()) {
             // Safeguard 2: right-click mid-drag cancels drag cleanly back to Selecting/Adjusting
@@ -1879,6 +2024,12 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
 
     if (button != Qt::LeftButton) {
         return;
+    }
+
+    // Safeguard 2: starting a drag/click on the capture overlay while CaptureOcrPanel stays
+    // open restores keyboard focus to the active overlay so Ctrl+Z / Enter work seamlessly.
+    if (ocrPanel_ && ocrPanel_->isVisible()) {
+        restoreFocusToActiveOverlay();
     }
 
     // Clicking outside an active InlineTextEditor commits its text cleanly without
@@ -1937,11 +2088,17 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
         }
 
         if (activeTool_ == core::AnnotationTool::Text) {
-            if (styleBar_ && styleBar_->isPresetPopupOpen()) {
-                styleBar_->closePresetPopup();
+            if (styleBar_) {
+                if (styleBar_->isNumericInputOpen()) {
+                    styleBar_->commitNumericInput();
+                }
+                if (styleBar_->hasOpenPopup()) {
+                    styleBar_->closeActivePopup();
+                }
             }
             if (CaptureOverlayWidget* targetOverlay = overlayContaining(globalPos)) {
-                targetOverlay->beginInlineText(globalPos, annotationColor_, fontSizeLogical_);
+                targetOverlay->beginInlineText(
+                    globalPos, annotationColor_, fontSizeLogical_, textFormat_);
             }
             return;
         }
@@ -2054,6 +2211,16 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
             if (const auto* arrow = std::get_if<core::ArrowAnnotation>(&(*editingOriginalItem_))) {
                 activePreviewItem_ =
                     core::moveArrowEndpoint(*arrow, editingAnnotationHandle_, globalPos, sel);
+            }
+        } else if (core::isTextResizeHandle(editingAnnotationHandle_)) {
+            if (const auto* text = std::get_if<core::TextAnnotation>(&(*editingOriginalItem_))) {
+                const double dpr = activeDprAt(text->anchor);
+                const int minWidthPx = std::max(
+                    24, static_cast<int>(std::lround(core::kMinTextWrapWidthLogicalPx * dpr)));
+                core::TextAnnotation resized = core::resizeTextWidthByHandle(
+                    *text, editingAnnotationHandle_, globalPos, sel, minWidthPx);
+                resized.measuredSize = AnnotationRenderer::measureTextPhysicalSize(resized);
+                activePreviewItem_ = std::move(resized);
             }
         }
 
@@ -2445,6 +2612,9 @@ void CaptureController::commitPin() {
 }
 
 void CaptureController::commitOcr() {
+    if (!session_.isActive() || !session_.hasSelection()) {
+        return;
+    }
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
@@ -2452,18 +2622,19 @@ void CaptureController::commitOcr() {
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
-    if (!session_.beginCommit()) {
-        return;
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    if (styleBar_) {
+        if (styleBar_->isNumericInputOpen()) {
+            styleBar_->commitNumericInput();
+        }
+        styleBar_->closeActivePopup();
     }
 
-    // Crop clean un-annotated base pixels so boxes/arrows never degrade OCR accuracy.
+    // Keep capture session 100% open; crop clean un-annotated base pixels so boxes/arrows
+    // never degrade OCR accuracy.
     QImage cropped = composeCroppedSelection(false);
-    if (!cropped.isNull()) {
-        recordOrUpdateHistoryBeforeEndSession();
-    }
-    // Immediately destroy overlays and release full-screen capture & annotation buffers.
-    endSession();
-
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
                                 localization_.tr(core::TextKey::NotifyCropFailed),
@@ -2471,7 +2642,159 @@ void CaptureController::commitOcr() {
         return;
     }
 
-    emit ocrImageReady(cropped);
+    if (!ocrPanel_) {
+        ocrPanel_ = new CaptureOcrPanel(localization_, tooltip_.data());
+        connect(ocrPanel_,
+                &CaptureOcrPanel::rerecognizeRequested,
+                this,
+                &CaptureController::commitOcr);
+        connect(ocrPanel_,
+                &CaptureOcrPanel::closeRequested,
+                this,
+                [this]() { closeOcrPanel(true); });
+    }
+
+    ocrPanel_->setRecognizing(ocrService_.isRapidOcrAvailable());
+    repositionOcrPanel();
+    ocrPanel_->show();
+    ocrPanel_->raise();
+    ocrPanel_->activateWindow();
+
+    ++ocrRequestGeneration_;
+    const std::uint64_t gen = ocrRequestGeneration_;
+
+    platform::OcrRequest req;
+    req.requestGeneration = gen;
+    req.image = std::move(cropped);
+    req.languageTag = settings_.ocrLanguageTag();
+
+    QPointer<CaptureController> self(this);
+    ocrService_.recognizeAsync(
+        std::move(req),
+        [this, self](std::uint64_t finishedGen, platform::OcrResultData result) {
+            QMetaObject::invokeMethod(
+                this,
+                [self, finishedGen, res = std::move(result)]() mutable {
+                    if (self) {
+                        self->handleOcrRecognitionFinished(finishedGen, std::move(res));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void CaptureController::repositionOcrPanel() {
+    if (!ocrPanel_ || !session_.isActive() || !session_.hasSelection()) {
+        return;
+    }
+
+    const core::PhysicalRect sel = session_.selection();
+    const core::MonitorDescriptor* targetMon = session_.monitorForRect(sel);
+    if (targetMon == nullptr) {
+        return;
+    }
+
+    const core::PhysicalRect overlap = sel.intersected(targetMon->physicalBounds);
+    const core::PhysicalRect anchorPhys = overlap.isEmpty() ? sel : overlap;
+
+    const int lx1 = targetMon->logicalBounds.x +
+                    static_cast<int>(std::floor(
+                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.left())));
+    const int ly1 = targetMon->logicalBounds.y +
+                    static_cast<int>(std::floor(
+                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.top())));
+    const int lx2 = targetMon->logicalBounds.x +
+                    static_cast<int>(std::ceil(
+                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.right())));
+    const int ly2 = targetMon->logicalBounds.y +
+                    static_cast<int>(std::ceil(
+                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.bottom())));
+
+    const QRect selLogicalDesktop(lx1, ly1, std::max(1, lx2 - lx1), std::max(1, ly2 - ly1));
+    const QRect monitorLogical(targetMon->logicalBounds.x,
+                               targetMon->logicalBounds.y,
+                               targetMon->logicalBounds.width,
+                               targetMon->logicalBounds.height);
+    QScreen* targetScreen = findScreenForDescriptor(*targetMon);
+
+    QRect avoidRect;
+    if (actionBar_ && actionBar_->isVisible()) {
+        avoidRect = actionBar_->geometry();
+    }
+    if (styleBar_ && styleBar_->isVisible()) {
+        avoidRect = avoidRect.isNull() ? styleBar_->geometry() : avoidRect.united(styleBar_->geometry());
+    }
+
+    ocrPanel_->positionOutsideSelection(selLogicalDesktop, avoidRect, monitorLogical, targetScreen);
+    ocrPanel_->raise();
+}
+
+void CaptureController::closeOcrPanel(bool restoreOverlayFocus) {
+    ++ocrRequestGeneration_;
+    ocrService_.cancelPending(ocrRequestGeneration_);
+    if (ocrPanel_) {
+        ocrPanel_->hide();
+    }
+    ocrService_.releaseIdleResources();
+    if (restoreOverlayFocus && session_.isActive()) {
+        restoreFocusToActiveOverlay();
+    }
+}
+
+void CaptureController::restoreFocusToActiveOverlay() {
+    CaptureOverlayWidget* target = nullptr;
+    if (session_.hasSelection()) {
+        if (const core::MonitorDescriptor* mon = session_.monitorForRect(session_.selection())) {
+            for (auto& ov : overlays_) {
+                if (ov && ov->monitor().id == mon->id) {
+                    target = ov.data();
+                    break;
+                }
+            }
+        }
+    }
+    if (target == nullptr) {
+        for (auto& ov : overlays_) {
+            if (ov) {
+                target = ov.data();
+                break;
+            }
+        }
+    }
+    if (target != nullptr) {
+        target->activateWindow();
+        target->setFocus(Qt::ActiveWindowFocusReason);
+    }
+    if (actionBar_ && actionBar_->isVisible()) {
+        actionBar_->raise();
+    }
+    if (styleBar_ && styleBar_->isVisible()) {
+        styleBar_->raise();
+    }
+    if (ocrPanel_ && ocrPanel_->isVisible()) {
+        ocrPanel_->raise();
+    }
+}
+
+void CaptureController::handleOcrRecognitionFinished(std::uint64_t generation,
+                                                     platform::OcrResultData result) {
+    if (!session_.isActive() || generation != ocrRequestGeneration_ ||
+        !ocrPanel_ || !ocrPanel_->isVisible()) {
+        return;
+    }
+
+    if (!result.ok && result.errorKind != platform::OcrErrorKind::Cancelled &&
+        !result.detail.empty()) {
+        qWarning().noquote() << "[CaptureOCR] kind=" << static_cast<int>(result.errorKind)
+                             << "detail="
+                             << QString::fromUtf8(result.detail.data(),
+                                                  static_cast<qsizetype>(result.detail.size()));
+    }
+
+    ocrPanel_->setRecognitionResult(result);
+    if (result.ok && !result.recognizedText.empty()) {
+        ocrPanel_->focusEditor();
+    }
 }
 
 } // namespace aidiediepaste::ui

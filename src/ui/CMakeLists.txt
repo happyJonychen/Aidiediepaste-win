@@ -30,6 +30,8 @@ add_library(aidiediepaste_ui STATIC
     CaptureOverlayWidget.cpp
     CaptureActionBar.h
     CaptureActionBar.cpp
+    CaptureOcrPanel.h
+    CaptureOcrPanel.cpp
     CaptureShortcutQt.h
     CaptureController.h
     CaptureController.cpp

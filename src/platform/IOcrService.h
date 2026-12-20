@@ -25,9 +25,16 @@ enum class OcrErrorKind {
     Cancelled,
 };
 
+enum class OcrEngineKind {
+    None,
+    RapidOcr,
+    WindowsOcr,
+};
+
 struct OcrResultData {
     bool ok = false;
     OcrErrorKind errorKind = OcrErrorKind::None;
+    OcrEngineKind engineKind = OcrEngineKind::None;
     std::string recognizedText;
     std::string usedLanguageTag;
     std::vector<OcrLanguageInfo> availableLanguages;
@@ -37,21 +44,23 @@ struct OcrResultData {
 struct OcrRequest {
     std::uint64_t requestGeneration = 0;
     QImage image;
-    std::string languageTag; // "auto" or empty -> Windows user profile languages
+    std::string languageTag; // "auto" or empty -> built-in RapidOCR (or Windows OCR fallback)
 };
 
 // Invoked on the background OCR worker thread when recognition completes for an active generation.
 // Callers must marshal UI updates onto the GUI thread.
 using OcrCallback = std::function<void(std::uint64_t requestGeneration, OcrResultData result)>;
 
-// Abstract boundary for 100% offline Windows built-in OCR (zero WinRT/Win32 headers exposed).
+// Abstract boundary for 100% offline OCR (zero WinRT/Win32/ONNX Runtime headers exposed).
 class IOcrService {
 public:
     virtual ~IOcrService() = default;
 
     [[nodiscard]] virtual std::vector<OcrLanguageInfo> availableLanguages() const = 0;
+    [[nodiscard]] virtual bool isRapidOcrAvailable() const { return false; }
     virtual void recognizeAsync(OcrRequest request, OcrCallback onDone) = 0;
     virtual void cancelPending(std::uint64_t newGeneration) = 0;
+    virtual void releaseIdleResources() {}
     virtual void shutdown() = 0;
 };
 

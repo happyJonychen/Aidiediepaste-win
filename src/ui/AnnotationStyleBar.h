@@ -37,14 +37,25 @@ public:
     void setSelectedColor(const QColor& color);
     void setSelectedStrokeWidth(int widthLogicalPx);
     void setSelectedArrowLinePreset(core::ArrowLinePreset preset);
+    void setSelectedTextFormat(core::TextFormatStyle format);
     void setSelectedFontSize(int fontSizeLogicalPx);
     void setSelectedMosaicShape(core::MosaicShape shape);
     void setSelectedMosaicBlockSize(int blockSizePx);
     void setSelectedMosaicBrushWidth(int brushWidthLogicalPx);
 
-    [[nodiscard]] bool isPresetPopupOpen() const noexcept;
-    [[nodiscard]] bool isPresetPopupWidget(const QObject* obj) const noexcept;
-    void closePresetPopup();
+    [[nodiscard]] bool hasOpenPopup() const noexcept;
+    [[nodiscard]] bool isActivePopupSurface(const QObject* obj) const noexcept;
+    [[nodiscard]] bool isActivePopupTrigger(const QObject* obj,
+                                            const QEvent* event = nullptr) const noexcept;
+    void closeActivePopup();
+
+    [[nodiscard]] bool isNumericInputOpen() const noexcept;
+    [[nodiscard]] bool isNumericInputWidget(const QObject* obj) const noexcept;
+    void commitNumericInput();
+    void cancelNumericInput();
+
+    [[nodiscard]] bool isPresetPopupOpen() const noexcept { return hasOpenPopup(); }
+    void closePresetPopup() { closeActivePopup(); }
 
     void positionRelativeToActionBar(const QRect& actionBarGeometry,
                                      const QRect& monitorLogicalBounds,
@@ -54,7 +65,9 @@ signals:
     void colorSelected(const QColor& color);
     void strokeWidthSelected(int widthLogicalPx);
     void arrowLinePresetSelected(core::ArrowLinePreset preset);
+    void textFormatChanged(core::TextFormatStyle format);
     void fontSizeSelected(int fontSizeLogicalPx);
+    void numericInputFinished();
     void mosaicShapeSelected(core::MosaicShape shape);
     void mosaicBlockSizeSelected(int blockSizePx);
     void mosaicBrushWidthSelected(int brushWidthLogicalPx);
@@ -80,13 +93,26 @@ private:
         QWidget* widget = nullptr;
         QString text;
     };
+    struct ManagedPopup {
+        QPointer<QWidget> popup;
+        QPointer<QAbstractButton> trigger;
+    };
 
     void registerTooltipTarget(QWidget* widget, const QString& tooltipText);
     void updateTooltipText(QWidget* widget, const QString& tooltipText);
+    void registerManagedPopup(QWidget* popup, QAbstractButton* trigger);
     [[nodiscard]] const TooltipBinding* tooltipTargetAtLocalPos(const QPoint& pos) const;
     [[nodiscard]] const TooltipBinding* tooltipBindingFor(const QObject* obj) const;
+    [[nodiscard]] QScreen* resolveTargetScreen(const QPoint& globalAnchorCenter) const;
+    void positionPopupBelowTrigger(QWidget* popup, QAbstractButton* trigger);
     void togglePresetPopup();
     void openPresetPopup();
+    void toggleTextFormatPopup();
+    void openTextFormatPopup();
+    void toggleFontSizePopup();
+    void openFontSizePopup();
+    void openCustomFontSizeEditor();
+    void closeNumericInputSilently();
     void updateSwatchStates();
     void updateOptionStates();
     void retranslateUi();
@@ -100,7 +126,8 @@ private:
     QColor selectedColor_{0xEF, 0x44, 0x44};
     int selectedStrokeWidth_ = 4;
     core::ArrowLinePreset selectedArrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
-    int selectedFontSize_ = 18;
+    core::TextFormatStyle selectedTextFormat_{};
+    int selectedFontSize_ = core::kDefaultAnnotationFontSizePx;
     core::MosaicShape selectedMosaicShape_ = core::MosaicShape::Brush;
     int selectedMosaicBlockSize_ = 12;
     int selectedMosaicBrushWidth_ = 28;
@@ -108,6 +135,7 @@ private:
     QWidget* arrowPresetGroup_ = nullptr;
     QWidget* colorGroup_ = nullptr;
     QWidget* strokeGroup_ = nullptr;
+    QWidget* textFormatGroup_ = nullptr;
     QWidget* fontGroup_ = nullptr;
     QWidget* mosaicShapeGroup_ = nullptr;
     QWidget* mosaicBlockGroup_ = nullptr;
@@ -120,9 +148,15 @@ private:
 
     QAbstractButton* arrowPresetTrigger_ = nullptr;
     QPointer<QWidget> presetPopup_;
+    QAbstractButton* textFormatTrigger_ = nullptr;
+    QPointer<QWidget> textFormatPopup_;
+    QAbstractButton* fontSizeDisplayBtn_ = nullptr;
+    QAbstractButton* fontSizeDropdownTrigger_ = nullptr;
+    QPointer<QWidget> fontSizePopup_;
+    QPointer<QWidget> customFontSizeEditor_;
+    std::vector<ManagedPopup> managedPopups_;
     std::vector<SwatchEntry> colorSwatches_;
     std::vector<IntButtonEntry> strokeButtons_;
-    std::vector<IntButtonEntry> fontButtons_;
     std::vector<IntButtonEntry> blockButtons_;
     std::vector<IntButtonEntry> brushButtons_;
     QAbstractButton* brushModeBtn_ = nullptr;

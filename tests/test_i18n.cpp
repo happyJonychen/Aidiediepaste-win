@@ -253,6 +253,23 @@ bool testTranslationCatalogCompletenessAndParity() {
     checkToken(TextKey::PinMenuSaveAs, "Ctrl+S");
     checkToken(TextKey::PinMenuClose, "Esc");
 
+    // P2 Text Format & Font Size catalog spot checks
+    for (const TextKey key : {
+             TextKey::StyleTextFormatTooltip,
+             TextKey::StyleTextFormatActiveTooltip,
+             TextKey::FormatBold,
+             TextKey::FormatItalic,
+             TextKey::FormatUnderline,
+             TextKey::FormatStrikethrough,
+             TextKey::StyleFontSizeInputTooltip,
+             TextKey::StyleFontSizePresetsTooltip,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "P2 Text Format & Font Size keys must have non-empty EN and ZH-CN strings");
+    }
+
     return ok;
 }
 

@@ -21,6 +21,10 @@
     Skip bundling app-local MSVC CRT DLLs (by default all 5 required CRT DLLs from Visual Studio Redist
     are bundled for zero-prerequisite execution on clean Windows 10 1903+ / Windows 11 machines).
 
+.PARAMETER OcrAssetsDir
+    Path to fetched offline RapidOCR assets directory (default: <repo_root>\third_party\ocr-cache,
+    populated via scripts\fetch-ocr-assets.ps1).
+
 .PARAMETER BundleVcRuntime
     Deprecated backward-compatible switch (CRT bundling is now enabled by default unless -SkipVcRuntime is set).
 #>
@@ -30,6 +34,7 @@ param(
     [string]$QtDir = "",
     [string]$OutputDir = "dist",
     [string]$Version = "",
+    [string]$OcrAssetsDir = "",
     [switch]$SkipVcRuntime,
     [switch]$BundleVcRuntime
 )
@@ -238,12 +243,36 @@ if ($IncludeVcRuntime) {
     }
 }
 
-# 8. Enforce strict audited binary allowlist (prevents unaudited Qt modules/plugins from shipping)
+# 7b. Stage audited offline RapidOCR runtime (onnxruntime.dll, MIT) and PP-OCRv4 mobile models (Apache-2.0)
+if ([string]::IsNullOrWhiteSpace($OcrAssetsDir)) {
+    $OcrAssetsDir = Join-Path $RepoRoot "third_party\ocr-cache"
+} elseif (-not [System.IO.Path]::IsPathRooted($OcrAssetsDir)) {
+    $OcrAssetsDir = Join-Path $RepoRoot $OcrAssetsDir
+}
+
+$ortDllSrc = Join-Path $OcrAssetsDir "bin\onnxruntime.dll"
+$detModelSrc = Join-Path $OcrAssetsDir "ocr\ch_PP-OCRv4_det_infer.onnx"
+$recModelSrc = Join-Path $OcrAssetsDir "ocr\ch_PP-OCRv4_rec_infer.onnx"
+foreach ($requiredAsset in @($ortDllSrc, $detModelSrc, $recModelSrc)) {
+    if (-not (Test-Path $requiredAsset)) {
+        throw "Required offline RapidOCR asset not found at '$requiredAsset'. Run scripts\fetch-ocr-assets.ps1 first."
+    }
+}
+
+Write-Host "Bundling offline RapidOCR runtime and PP-OCRv4 models from '$OcrAssetsDir'..."
+Copy-Item -Path $ortDllSrc -Destination (Join-Path $StageDir "onnxruntime.dll")
+$ocrStageDir = Join-Path $StageDir "ocr"
+New-Item -ItemType Directory -Force -Path $ocrStageDir | Out-Null
+Copy-Item -Path $detModelSrc -Destination (Join-Path $ocrStageDir "ch_PP-OCRv4_det_infer.onnx")
+Copy-Item -Path $recModelSrc -Destination (Join-Path $ocrStageDir "ch_PP-OCRv4_rec_infer.onnx")
+
+# 8. Enforce strict audited binary allowlist (prevents unaudited Qt modules/plugins/DLLs from shipping)
 $allowedBinaries = @(
     "Aidiediepaste.exe",
     "Qt6Core.dll",
     "Qt6Gui.dll",
     "Qt6Widgets.dll",
+    "onnxruntime.dll",
     "platforms\qwindows.dll",
     "styles\qmodernwindowsstyle.dll",
     "imageformats\qjpeg.dll"
@@ -253,6 +282,7 @@ $requiredBinaries = @(
     "Qt6Core.dll",
     "Qt6Gui.dll",
     "Qt6Widgets.dll",
+    "onnxruntime.dll",
     "platforms\qwindows.dll",
     "imageformats\qjpeg.dll"
 )
@@ -273,6 +303,13 @@ if ($unexpected.Count -gt 0) {
 $missing = @($requiredBinaries | Where-Object { $stagedBinaries -notcontains $_ })
 if ($missing.Count -gt 0) {
     throw "Required runtime binaries missing from staged bundle: $($missing -join ', ')."
+}
+
+foreach ($relModel in @("ocr\ch_PP-OCRv4_det_infer.onnx", "ocr\ch_PP-OCRv4_rec_infer.onnx")) {
+    $fullModel = Join-Path $StageDir $relModel
+    if (-not (Test-Path $fullModel) -or (Get-Item $fullModel).Length -le 0) {
+        throw "Required offline OCR model missing or empty in staged bundle: $relModel"
+    }
 }
 
 # 9. Copy LICENSE and audited THIRD_PARTY_LICENSES/

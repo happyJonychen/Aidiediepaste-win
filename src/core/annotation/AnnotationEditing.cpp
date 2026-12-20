@@ -96,6 +96,19 @@ PhysicalPoint boxHandleCenter(const BoxAnnotation& box, AnnotationHandle handle)
     }
 }
 
+PhysicalPoint textHandleCenter(const TextAnnotation& text, AnnotationHandle handle) noexcept {
+    const PhysicalRect eff = textEffectiveBounds(text);
+    const int midY = eff.top() + eff.height / 2;
+    switch (handle) {
+    case AnnotationHandle::TextLeft:
+        return {eff.left(), midY};
+    case AnnotationHandle::TextRight:
+        return {eff.right(), midY};
+    default:
+        return {eff.left() + eff.width / 2, midY};
+    }
+}
+
 AnnotationHandle hitTestAnnotationHandles(const AnnotationItem& item,
                                           PhysicalPoint pt,
                                           int handleRadiusPx) noexcept {
@@ -132,6 +145,20 @@ AnnotationHandle hitTestAnnotationHandles(const AnnotationItem& item,
         }
         if (hitCircle(pt, arrow->start, radius)) {
             return AnnotationHandle::ArrowStart;
+        }
+        return AnnotationHandle::None;
+    }
+
+    if (const auto* text = std::get_if<TextAnnotation>(&item)) {
+        const PhysicalRect eff = textEffectiveBounds(*text);
+        if (eff.isEmpty()) {
+            return AnnotationHandle::None;
+        }
+        if (hitCircle(pt, textHandleCenter(*text, AnnotationHandle::TextRight), radius)) {
+            return AnnotationHandle::TextRight;
+        }
+        if (hitCircle(pt, textHandleCenter(*text, AnnotationHandle::TextLeft), radius)) {
+            return AnnotationHandle::TextLeft;
         }
         return AnnotationHandle::None;
     }
@@ -416,6 +443,47 @@ ArrowAnnotation moveArrowEndpoint(const ArrowAnnotation& original,
     } else if (handle == AnnotationHandle::ArrowEnd) {
         result.end = pt;
     }
+    return result;
+}
+
+TextAnnotation resizeTextWidthByHandle(const TextAnnotation& original,
+                                       AnnotationHandle handle,
+                                       PhysicalPoint targetPt,
+                                       const PhysicalRect& clampBounds,
+                                       int minWidthPx) noexcept {
+    TextAnnotation result = original;
+    if (!isTextResizeHandle(handle)) {
+        return result;
+    }
+
+    const PhysicalRect eff = textEffectiveBounds(original);
+    if (eff.isEmpty()) {
+        return result;
+    }
+
+    const int oldLeft = eff.left();
+    const int oldRight = eff.right();
+    int safeMinW = std::max(16, minWidthPx);
+    if (!clampBounds.isEmpty()) {
+        safeMinW = std::min(safeMinW, std::max(1, clampBounds.width));
+    }
+
+    if (handle == AnnotationHandle::TextRight) {
+        const int maxRight = clampBounds.isEmpty() ? targetPt.x : clampBounds.right();
+        const int minRight =
+            clampBounds.isEmpty() ? (oldLeft + safeMinW) : std::min(maxRight, oldLeft + safeMinW);
+        const int newRight = std::clamp(targetPt.x, minRight, std::max(minRight, maxRight));
+        result.wrapWidthPx = std::max(1, newRight - oldLeft);
+        return result;
+    }
+
+    // TextLeft: pin right edge at oldRight and adjust both anchor.x and wrapWidthPx.
+    const int minLeft = clampBounds.isEmpty() ? targetPt.x : clampBounds.left();
+    const int maxLeft =
+        clampBounds.isEmpty() ? (oldRight - safeMinW) : std::max(minLeft, oldRight - safeMinW);
+    const int newLeft = std::clamp(targetPt.x, std::min(minLeft, maxLeft), maxLeft);
+    result.anchor.x = newLeft;
+    result.wrapWidthPx = std::max(1, oldRight - newLeft);
     return result;
 }
 

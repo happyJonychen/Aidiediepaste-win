@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/capture/GeometryTypes.h"
 #include "core/pin/PinTransform.h"
 
 #include <QImage>
@@ -7,6 +8,9 @@
 #include <QPoint>
 #include <QTimer>
 #include <QWidget>
+
+#include <optional>
+#include <vector>
 
 class QScreen;
 
@@ -44,10 +48,12 @@ public:
 
 signals:
     void statusNotification(const QString& title, const QString& message, bool isError);
-    void ocrRequested(const QImage& image);
+    void ocrRequested(const QImage& image, const QRect& anchorLogicalRect, QScreen* targetScreen);
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -68,8 +74,12 @@ private:
         CopiedAsFile,
     };
 
+    [[nodiscard]] core::PhysicalSize imagePhysicalSize() const noexcept {
+        return {image_.width(), image_.height()};
+    }
     [[nodiscard]] double currentScreenDpr() const noexcept;
     [[nodiscard]] QSize computeWindowLogicalSize(double scale, double dpr) const noexcept;
+    void clearDragState() noexcept;
     void applyScale(double newScale, std::optional<QPointF> anchorLocalPos = std::nullopt);
     void applyOpacity(double newOpacity);
     void showHudMessage(HudKind kind, const QString& text);
@@ -96,7 +106,9 @@ private:
     bool dragging_ = false;
     double dragRatioX_ = 0.5;
     double dragRatioY_ = 0.5;
-    bool adjustingForDpr_ = false;
+    std::vector<core::MonitorDescriptor> dragMonitors_;
+    std::optional<core::PhysicalRect> lastAppliedPhysicalRect_;
+    bool applyingGeometry_ = false;
     bool screenSignalConnected_ = false;
 
     HudKind activeHudKind_ = HudKind::None;

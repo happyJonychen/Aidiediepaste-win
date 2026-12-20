@@ -30,6 +30,7 @@ All Win32, DXGI, WGC, and DWM headers and calls MUST remain isolated inside `src
 
 ## 4. Always-On-Top Pin Windows
 - Apply `WS_EX_TOPMOST | WS_EX_TOOLWINDOW` so pinned windows float reliably above standard windows without appearing in the taskbar or `Alt+Tab` switcher.
+- **Mixed-DPI Drag Stability**: Never recompute `scale_` from `QWidget::size()` or let `WM_DPICHANGED` oscillate window size across monitor seams. Compute logical size strictly from `(imagePhysicalSize * scale_) / targetDpr`, anchoring drag position using physical cursor coordinates (`GetCursorPos`) and cursor-owned screen DPR with clean seam stability.
 
 ## 5. Global Hotkeys
 - Register system-wide shortcuts cleanly (e.g., `RegisterHotKey` / `UnregisterHotKey` via native event filter).

@@ -2,6 +2,7 @@
 
 #include "core/pin/PinTransform.h"
 #include "platform/IClipboardService.h"
+#include "platform/IPinWindowHelper.h"
 #include "ui/LocalizationManager.h"
 #include "ui/PinWindow.h"
 
@@ -86,8 +87,27 @@ void PinManager::pinFromClipboard() {
         return;
     }
 
-    const QPoint cursorPos = QCursor::pos();
-    QScreen* screen = QGuiApplication::screenAt(cursorPos);
+    QScreen* screen = nullptr;
+    if (const auto cursorPhys = pinHelper_.currentCursorPhysicalPos()) {
+        const auto monitors = pinHelper_.enumerateMonitors();
+        for (const auto& mon : monitors) {
+            if (mon.physicalBounds.contains(*cursorPhys)) {
+                const QString id = QString::fromStdString(mon.id);
+                for (QScreen* candidate : QGuiApplication::screens()) {
+                    if (candidate != nullptr &&
+                        candidate->name().compare(id, Qt::CaseInsensitive) == 0) {
+                        screen = candidate;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (screen == nullptr) {
+        const QPoint cursorPos = QCursor::pos();
+        screen = QGuiApplication::screenAt(cursorPos);
+    }
     if (screen == nullptr) {
         screen = QGuiApplication::primaryScreen();
     }

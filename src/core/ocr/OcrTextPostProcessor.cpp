@@ -227,4 +227,35 @@ std::string joinOcrLines(std::span<const std::vector<std::string>> linesOfWords)
     return result;
 }
 
+std::string joinOcrLineSegments(std::span<const std::string> segments,
+                                std::span<const int> horizontalGapsPx,
+                                int referenceLineHeightPx) {
+    std::string lineOut;
+    char32_t prevLastCp = 0;
+    bool hasPrev = false;
+
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const std::string_view seg = trimAsciiWhitespace(segments[i]);
+        if (seg.empty()) {
+            continue;
+        }
+        const char32_t nextFirstCp = firstCodepoint(seg);
+        if (hasPrev) {
+            const bool wideGap =
+                referenceLineHeightPx > 0 &&
+                i > 0 &&
+                (i - 1U) < horizontalGapsPx.size() &&
+                horizontalGapsPx[i - 1U] > referenceLineHeightPx;
+            if (wideGap || needsSpaceBetween(prevLastCp, nextFirstCp)) {
+                lineOut.push_back(' ');
+            }
+        }
+        lineOut.append(seg);
+        prevLastCp = lastCodepoint(seg);
+        hasPrev = true;
+    }
+
+    return lineOut;
+}
+
 } // namespace aidiediepaste::core

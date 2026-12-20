@@ -25,7 +25,36 @@ add_library(aidiediepaste_platform STATIC
     windows/WinWindowDetector.cpp
     windows/WinOcrService.h
     windows/WinOcrService.cpp
+    windows/RapidOcrService.h
+    windows/RapidOcrService.cpp
+    windows/HybridOcrService.h
+    windows/HybridOcrService.cpp
 )
+
+set(_aidiediepaste_ort_include_dir "${AIDIEDIEPASTE_OCR_CACHE_DIR}/include")
+if(EXISTS "${_aidiediepaste_ort_include_dir}/onnxruntime_c_api.h")
+    message(STATUS "RapidOCR: found onnxruntime_c_api.h in '${_aidiediepaste_ort_include_dir}'")
+    target_include_directories(aidiediepaste_platform
+        SYSTEM PRIVATE
+            "${_aidiediepaste_ort_include_dir}"
+    )
+    target_compile_definitions(aidiediepaste_platform
+        PRIVATE
+            AIDIEDIEPASTE_HAS_ORT_HEADER=1
+    )
+elseif(AIDIEDIEPASTE_REQUIRE_RAPIDOCR)
+    message(FATAL_ERROR
+        "AIDIEDIEPASTE_REQUIRE_RAPIDOCR=ON, but '${_aidiediepaste_ort_include_dir}/onnxruntime_c_api.h' was not found. "
+        "Run scripts/fetch-ocr-assets.ps1 before configuring CMake.")
+else()
+    message(WARNING
+        "RapidOCR: onnxruntime_c_api.h not found in '${_aidiediepaste_ort_include_dir}'. "
+        "Building with Windows.Media.Ocr fallback only. Run scripts/fetch-ocr-assets.ps1 to enable RapidOCR.")
+    target_compile_definitions(aidiediepaste_platform
+        PRIVATE
+            AIDIEDIEPASTE_HAS_ORT_HEADER=0
+    )
+endif()
 
 target_include_directories(aidiediepaste_platform
     PUBLIC

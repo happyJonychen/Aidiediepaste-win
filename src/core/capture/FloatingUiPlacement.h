@@ -80,6 +80,115 @@ struct LogicalPoint {
     return {x, y};
 }
 
+// Computes logical DIP bounds for an external OCR side panel placed strictly OUTSIDE `selection`
+// whenever room exists inside `monitorBounds` (negative-coordinate safe for secondary monitors):
+// 1. Right of selection (shifted vertically if needed to avoid overlapping `actionBarRect`)
+// 2. Left of selection  (shifted vertically if needed to avoid overlapping `actionBarRect`)
+// 3. Below selection    (stepping cleanly below `actionBarRect` when it sits under `selection`)
+// 4. Above selection    (stepping cleanly above `actionBarRect` when it sits over `selection`)
+// 5. Fallback clamped inside `monitorBounds` only if selection fills nearly the entire monitor.
+[[nodiscard]] constexpr LogicalRect computeOcrSidePanelRect(const LogicalRect& selection,
+                                                            const LogicalRect& actionBarRect,
+                                                            int panelWidth,
+                                                            int panelHeight,
+                                                            const LogicalRect& monitorBounds,
+                                                            int gapPx = 8,
+                                                            int screenMarginPx = 6) noexcept {
+    const int safeGap = std::max(0, gapPx);
+    const int safeMargin = std::max(0, screenMarginPx);
+
+    const int availLeft = monitorBounds.left() + safeMargin;
+    const int availTop = monitorBounds.top() + safeMargin;
+    const int availRight = std::max(availLeft + 1, monitorBounds.right() - safeMargin);
+    const int availBottom = std::max(availTop + 1, monitorBounds.bottom() - safeMargin);
+    const int availW = availRight - availLeft;
+    const int availH = availBottom - availTop;
+
+    const int effW = std::clamp(std::max(1, panelWidth), 1, availW);
+    const int effH = std::clamp(std::max(1, panelHeight), 1, availH);
+
+    const int maxX = std::max(availLeft, availRight - effW);
+    const int maxY = std::max(availTop, availBottom - effH);
+
+    const auto rectsOverlap = [](const LogicalRect& a, const LogicalRect& b) noexcept -> bool {
+        if (a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        return a.left() < b.right() && a.right() > b.left() &&
+               a.top() < b.bottom() && a.bottom() > b.top();
+    };
+
+    const auto adjustYForActionBar = [&](int x, int preferredY) noexcept -> int {
+        const int baseY = std::clamp(preferredY, availTop, maxY);
+        const LogicalRect candidate{x, baseY, effW, effH};
+        if (!rectsOverlap(candidate, actionBarRect)) {
+            return baseY;
+        }
+        // Try shifting above actionBarRect, then below actionBarRect.
+        const int aboveY = actionBarRect.top() - safeGap - effH;
+        if (aboveY >= availTop && aboveY <= maxY) {
+            return aboveY;
+        }
+        const int belowY = actionBarRect.bottom() + safeGap;
+        if (belowY >= availTop && belowY <= maxY) {
+            return belowY;
+        }
+        return baseY;
+    };
+
+    // 1. Right of selection
+    {
+        const int rx = selection.right() + safeGap;
+        if (rx + effW <= availRight) {
+            const int ry = adjustYForActionBar(rx, selection.top());
+            return {rx, ry, effW, effH};
+        }
+    }
+
+    // 2. Left of selection
+    {
+        const int lx = selection.left() - safeGap - effW;
+        if (lx >= availLeft) {
+            const int ly = adjustYForActionBar(lx, selection.top());
+            return {lx, ly, effW, effH};
+        }
+    }
+
+    // 3. Below selection (avoiding actionBarRect if it sits below selection)
+    {
+        const int bx = std::clamp(selection.left(), availLeft, maxX);
+        int by = selection.bottom() + safeGap;
+        const LogicalRect belowCandidate{bx, by, effW, effH};
+        if (rectsOverlap(belowCandidate, actionBarRect) &&
+            actionBarRect.top() >= selection.bottom()) {
+            by = actionBarRect.bottom() + safeGap;
+        }
+        if (by + effH <= availBottom) {
+            return {bx, by, effW, effH};
+        }
+    }
+
+    // 4. Above selection (avoiding actionBarRect if it sits above selection)
+    {
+        const int ax = std::clamp(selection.left(), availLeft, maxX);
+        int aBottom = selection.top() - safeGap;
+        const LogicalRect aboveCandidate{ax, aBottom - effH, effW, effH};
+        if (rectsOverlap(aboveCandidate, actionBarRect) &&
+            actionBarRect.bottom() <= selection.top()) {
+            aBottom = actionBarRect.top() - safeGap;
+        }
+        const int ay = aBottom - effH;
+        if (ay >= availTop) {
+            return {ax, ay, effW, effH};
+        }
+    }
+
+    // 5. Fullscreen selection fallback: anchor near right edge inside monitor, avoiding actionBarRect.
+    const int fx = maxX;
+    const int fy = adjustYForActionBar(fx, availTop);
+    return {fx, fy, effW, effH};
+}
+
 // Pure timing state machine for natural desktop hover tooltips:
 // - Initial dwell: 700 ms (fast mouse sweeps across the bar never flash tooltips).
 // - Smooth adjacent switch: 0 ms while already visible or within a 280 ms grace window

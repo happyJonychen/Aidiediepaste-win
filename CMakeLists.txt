@@ -16,6 +16,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(AIDIEDIEPASTE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors (/WX / -Werror)" OFF)
+option(AIDIEDIEPASTE_REQUIRE_RAPIDOCR "Require fetched ONNX Runtime C API header during configure" OFF)
+set(AIDIEDIEPASTE_OCR_CACHE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ocr-cache" CACHE PATH
+    "Directory containing fetched offline RapidOCR assets (from scripts/fetch-ocr-assets.ps1)")
 set(AIDIEDIEPASTE_VERSION "" CACHE STRING "Optional release version override (e.g. 1.0.0 or v1.0.0-rc.1)")
 
 set(AIDIEDIEPASTE_EFFECTIVE_VERSION "${PROJECT_VERSION}")

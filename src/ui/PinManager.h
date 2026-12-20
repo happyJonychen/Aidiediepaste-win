@@ -49,7 +49,7 @@ public:
 signals:
     void pinStateChanged(int liveCount, bool allHidden);
     void statusNotification(const QString& title, const QString& message, bool isError);
-    void ocrImageReady(const QImage& image);
+    void ocrImageReady(const QImage& image, const QRect& anchorLogicalRect, QScreen* targetScreen);
 
 private:
     void pruneClosedPins();

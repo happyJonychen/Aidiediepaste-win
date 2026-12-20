@@ -538,6 +538,270 @@ bool testArrowLinePresetsPlainLineHitTestAndUndoRedo() {
     ok &= expect(*doc.at(0) == AnnotationItem{switchedToSolidArrow},
                  "Redo re-applies SolidArrow preset");
 
+    // Exhaustive 4-preset construction + live UpdateAnnotationCommand round-trip + settings INI persistence
+    constexpr ArrowLinePreset kAllPresets[4] = {
+        ArrowLinePreset::SolidArrow,
+        ArrowLinePreset::DashedArrow,
+        ArrowLinePreset::SolidLine,
+        ArrowLinePreset::DashedLine,
+    };
+
+    AnnotationDocument cycleDoc;
+    CommandStack cycleStack;
+    ArrowAnnotation current{
+        .start = {20, 40},
+        .end = {240, 160},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+        .headStyle = headStyleForPreset(ArrowLinePreset::SolidArrow),
+        .strokeStyle = strokeStyleForPreset(ArrowLinePreset::SolidArrow),
+    };
+    cycleStack.execute(std::make_unique<AddAnnotationCommand>(cycleDoc, AnnotationItem{current}));
+
+    for (const ArrowLinePreset preset : kAllPresets) {
+        const ArrowAnnotation newlyBuilt{
+            .start = {10, 10},
+            .end = {110, 60},
+            .color = {239, 68, 68, 255},
+            .strokeWidthPx = 4,
+            .headStyle = headStyleForPreset(preset),
+            .strokeStyle = strokeStyleForPreset(preset),
+        };
+        ok &= expect(isAnnotationValid(newlyBuilt), "Newly constructed preset ArrowAnnotation must be valid");
+        ok &= expect(arrowLinePresetFromStyles(newlyBuilt.headStyle, newlyBuilt.strokeStyle) == preset,
+                     "ArrowAnnotation headStyle/strokeStyle must round-trip cleanly to ArrowLinePreset");
+
+        ArrowAnnotation updated = current;
+        updated.headStyle = headStyleForPreset(preset);
+        updated.strokeStyle = strokeStyleForPreset(preset);
+        if (updated != current) {
+            cycleStack.execute(std::make_unique<UpdateAnnotationCommand>(
+                cycleDoc, 0, AnnotationItem{current}, AnnotationItem{updated}));
+            current = updated;
+        }
+        const auto* stored = std::get_if<ArrowAnnotation>(cycleDoc.at(0));
+        ok &= expect(stored != nullptr &&
+                         arrowLinePresetFromStyles(stored->headStyle, stored->strokeStyle) == preset,
+                     "Live preset update must persist selected preset on committed ArrowAnnotation");
+    }
+
+    // Rewind all 3 live transitions (DashedLine -> SolidLine -> DashedArrow -> SolidArrow) and replay
+    ok &= expect(cycleStack.undo() &&
+                     arrowLinePresetFromStyles(
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).headStyle,
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).strokeStyle) ==
+                         ArrowLinePreset::SolidLine,
+                 "Undo 1 restores SolidLine");
+    ok &= expect(cycleStack.undo() &&
+                     arrowLinePresetFromStyles(
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).headStyle,
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).strokeStyle) ==
+                         ArrowLinePreset::DashedArrow,
+                 "Undo 2 restores DashedArrow");
+    ok &= expect(cycleStack.undo() &&
+                     arrowLinePresetFromStyles(
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).headStyle,
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).strokeStyle) ==
+                         ArrowLinePreset::SolidArrow,
+                 "Undo 3 restores SolidArrow");
+    ok &= expect(cycleStack.redo() && cycleStack.redo() && cycleStack.redo() &&
+                     arrowLinePresetFromStyles(
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).headStyle,
+                         std::get<ArrowAnnotation>(*cycleDoc.at(0)).strokeStyle) ==
+                         ArrowLinePreset::DashedLine,
+                 "Redoing 3 transitions restores DashedLine");
+
+    // Verify all 4 presets round-trip through AppSettings INI persistence
+    {
+        namespace fs = std::filesystem;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path tempRoot =
+            fs::temp_directory_path() / ("aidiediepaste_p1_presets_" + std::to_string(stamp));
+        fs::create_directories(tempRoot / "app");
+        const auto loc = resolveConfigLocation(tempRoot / "app", tempRoot / "fallback");
+        for (const ArrowLinePreset preset : kAllPresets) {
+            {
+                AppSettings writer(loc);
+                writer.setAnnotationArrowLinePreset(preset);
+            }
+            {
+                AppSettings reader(loc);
+                ok &= expect(reader.annotationArrowLinePreset() == preset,
+                             "All 4 ArrowLinePresets must persist cleanly in settings.ini");
+            }
+        }
+        std::error_code ec;
+        fs::remove_all(tempRoot, ec);
+    }
+
+    return ok;
+}
+
+bool testTextFormatFontSizeAndResizableWidthEditing() {
+    bool ok = true;
+
+    // 1. Font size clamping (8..144) and custom numeric input parsing
+    ok &= expect(clampAnnotationFontSize(0) == 8, "clampAnnotationFontSize(0) must clamp to 8");
+    ok &= expect(clampAnnotationFontSize(8) == 8, "clampAnnotationFontSize(8) == 8");
+    ok &= expect(clampAnnotationFontSize(22) == 22, "clampAnnotationFontSize(22) == 22");
+    ok &= expect(clampAnnotationFontSize(144) == 144, "clampAnnotationFontSize(144) == 144");
+    ok &= expect(clampAnnotationFontSize(999) == 144, "clampAnnotationFontSize(999) must clamp to 144");
+
+    ok &= expect(parseCustomFontSize("22") == 22, "parseCustomFontSize('22') == 22");
+    ok &= expect(parseCustomFontSize("  48px  ") == 48, "parseCustomFontSize('  48px  ') == 48");
+    ok &= expect(parseCustomFontSize("96PX") == 96, "parseCustomFontSize('96PX') == 96");
+    ok &= expect(parseCustomFontSize("4") == 8, "parseCustomFontSize('4') clamps to 8");
+    ok &= expect(parseCustomFontSize("250") == 144, "parseCustomFontSize('250') clamps to 144");
+    ok &= expect(parseCustomFontSize("999999999999") == 144,
+                 "parseCustomFontSize huge integer saturates safely to 144");
+    ok &= expect(!parseCustomFontSize("").has_value(), "Empty font size input must be rejected");
+    ok &= expect(!parseCustomFontSize("   ").has_value(), "Whitespace input must be rejected");
+    ok &= expect(!parseCustomFontSize("0").has_value(), "Zero font size input must be rejected");
+    ok &= expect(!parseCustomFontSize("-12").has_value(), "Negative font size must be rejected");
+    ok &= expect(!parseCustomFontSize("12.5").has_value(), "Decimal font size must be rejected");
+    ok &= expect(!parseCustomFontSize("18pt").has_value(), "Unsupported unit must be rejected");
+    ok &= expect(!parseCustomFontSize("abc").has_value(), "Non-numeric input must be rejected");
+
+    // 2. TextAnnotation format flags, wrapWidthPx equality, and handle hit-testing / resize
+    AnnotationDocument doc;
+    CommandStack stack;
+    const TextAnnotation baseText{
+        .anchor = {100, 120},
+        .utf8Text = "Resizable multiline text sample",
+        .color = {239, 68, 68, 255},
+        .fontPixelSize = 24,
+        .fontFamily = "Segoe UI",
+        .measuredSize = {200, 40},
+        .wrapWidthPx = 200,
+        .bold = false,
+        .italic = false,
+        .underline = false,
+        .strikethrough = false,
+    };
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{baseText}));
+
+    // Handle centers & hit-testing when selected (left=100, right=300, midY=140)
+    ok &= expect(textHandleCenter(baseText, AnnotationHandle::TextLeft) == PhysicalPoint{100, 140},
+                 "TextLeft handle center must sit at (left, midY)");
+    ok &= expect(textHandleCenter(baseText, AnnotationHandle::TextRight) == PhysicalPoint{300, 140},
+                 "TextRight handle center must sit at (right, midY)");
+    ok &= expect(hitTestDocument(doc, {102, 140}, 0, 8, 6).handle == AnnotationHandle::TextLeft,
+                 "Selected TextAnnotation must hit TextLeft handle");
+    ok &= expect(hitTestDocument(doc, {298, 141}, 0, 8, 6).handle == AnnotationHandle::TextRight,
+                 "Selected TextAnnotation must hit TextRight handle");
+
+    // Drag TextRight wider (clamped inside selection [50, 500))
+    const PhysicalRect sel{50, 50, 450, 400};
+    const TextAnnotation widened =
+        resizeTextWidthByHandle(baseText, AnnotationHandle::TextRight, {620, 140}, sel, 48);
+    ok &= expect(widened.anchor == PhysicalPoint{100, 120} && widened.wrapWidthPx == 400,
+                 "TextRight resize must pin anchor.x and clamp right edge to selection right (500)");
+
+    // Drag TextRight narrower past minWidthPx
+    const TextAnnotation narrowed =
+        resizeTextWidthByHandle(baseText, AnnotationHandle::TextRight, {110, 140}, sel, 48);
+    ok &= expect(narrowed.anchor == PhysicalPoint{100, 120} && narrowed.wrapWidthPx == 48,
+                 "TextRight resize must enforce minWidthPx = 48");
+
+    // Drag TextLeft left -> right edge remains pinned at 300, left clamps at selection left (50)
+    const TextAnnotation leftExpanded =
+        resizeTextWidthByHandle(baseText, AnnotationHandle::TextLeft, {10, 140}, sel, 48);
+    ok &= expect(leftExpanded.anchor.x == 50 && leftExpanded.wrapWidthPx == 250 &&
+                     (leftExpanded.anchor.x + leftExpanded.wrapWidthPx) == 300,
+                 "TextLeft resize must pin right edge at 300 and clamp left edge to 50");
+
+    // Drag TextLeft past minWidthPx -> keeps right edge pinned at 300 and width == 48
+    const TextAnnotation leftMin =
+        resizeTextWidthByHandle(baseText, AnnotationHandle::TextLeft, {290, 140}, sel, 48);
+    ok &= expect(leftMin.anchor.x == 252 && leftMin.wrapWidthPx == 48 &&
+                     (leftMin.anchor.x + leftMin.wrapWidthPx) == 300,
+                 "TextLeft resize must keep right edge pinned at 300 when hitting minWidthPx");
+
+    // Negative-coordinate secondary monitor TextLeft / TextRight clamping
+    const PhysicalRect negSel{-1000, 0, 600, 400}; // [-1000, -400)
+    const TextAnnotation negText{
+        .anchor = {-800, 100},
+        .utf8Text = "Negative monitor text",
+        .color = {255, 255, 255, 255},
+        .fontPixelSize = 20,
+        .fontFamily = "Segoe UI",
+        .measuredSize = {150, 30},
+        .wrapWidthPx = 150,
+    };
+    const TextAnnotation negLeft =
+        resizeTextWidthByHandle(negText, AnnotationHandle::TextLeft, {-1200, 115}, negSel, 48);
+    ok &= expect(negLeft.anchor.x == -1000 && negLeft.wrapWidthPx == 350,
+                 "Negative-coordinate TextLeft resize must clamp cleanly to -1000 keeping right=-650");
+
+    // 3. Operator== detects bold/italic/underline/strikethrough/wrapWidthPx & UpdateAnnotationCommand Undo/Redo
+    TextAnnotation formatted = baseText;
+    formatted.bold = true;
+    formatted.underline = true;
+    formatted.fontPixelSize = 42;
+    formatted.wrapWidthPx = 320;
+    ok &= expect(formatted != baseText, "TextAnnotation operator== must detect format & wrapWidthPx changes");
+
+    stack.execute(std::make_unique<UpdateAnnotationCommand>(
+        doc, 0, AnnotationItem{baseText}, AnnotationItem{formatted}));
+    ok &= expect(*doc.at(0) == AnnotationItem{formatted},
+                 "UpdateAnnotationCommand applies TextAnnotation format, size, and wrapWidthPx");
+    ok &= expect(stack.undo() && *doc.at(0) == AnnotationItem{baseText},
+                 "Undo restores original unformatted TextAnnotation");
+    ok &= expect(stack.redo() && *doc.at(0) == AnnotationItem{formatted},
+                 "Redo re-applies formatted wrapped TextAnnotation");
+
+    // 4. AppSettings INI persistence for custom font sizes (8..144) and all 4 TextFormatStyle flags
+    {
+        namespace fs = std::filesystem;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path tempRoot =
+            fs::temp_directory_path() / ("aidiediepaste_p2_text_cfg_" + std::to_string(stamp));
+        fs::create_directories(tempRoot / "app");
+        const auto loc = resolveConfigLocation(tempRoot / "app", tempRoot / "fallback");
+
+        {
+            AppSettings writer(loc);
+            const TextFormatStyle defFmt = writer.annotationTextFormat();
+            ok &= expect(!defFmt.bold && !defFmt.italic && !defFmt.underline && !defFmt.strikethrough,
+                         "Fresh AppSettings text format flags must all default to false");
+
+            writer.setAnnotationFontSize(144);
+            writer.setAnnotationTextFormat(TextFormatStyle{
+                .bold = true,
+                .italic = false,
+                .underline = true,
+                .strikethrough = true,
+            });
+        }
+        {
+            AppSettings reader(loc);
+            ok &= expect(reader.annotationFontSize() == 144,
+                         "Custom font size 144 must persist in settings.ini");
+            const TextFormatStyle fmt = reader.annotationTextFormat();
+            ok &= expect(fmt.bold && !fmt.italic && fmt.underline && fmt.strikethrough,
+                         "All 4 TextFormatStyle flags must round-trip cleanly in settings.ini");
+
+            reader.setAnnotationFontSize(8);
+            reader.setAnnotationTextFormat(TextFormatStyle{
+                .bold = false,
+                .italic = true,
+                .underline = false,
+                .strikethrough = false,
+            });
+        }
+        {
+            AppSettings reader2(loc);
+            ok &= expect(reader2.annotationFontSize() == 8,
+                         "Minimum custom font size 8 must persist in settings.ini");
+            const TextFormatStyle fmt2 = reader2.annotationTextFormat();
+            ok &= expect(!fmt2.bold && fmt2.italic && !fmt2.underline && !fmt2.strikethrough,
+                         "Updated TextFormatStyle flags must round-trip cleanly in settings.ini");
+        }
+
+        std::error_code ec;
+        fs::remove_all(tempRoot, ec);
+    }
+
     return ok;
 }
 
@@ -556,6 +820,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testTextHitTestNegativeMoveZOrderAndMosaicExclusion();
     allPassed &= testUpdateAndDeleteCommandsPreserveZOrder();
     allPassed &= testArrowLinePresetsPlainLineHitTestAndUndoRedo();
+    allPassed &= testTextFormatFontSizeAndResizableWidthEditing();
 
     if (!allPassed) {
         return EXIT_FAILURE;

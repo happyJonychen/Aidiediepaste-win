@@ -33,6 +33,10 @@ add_library(aidiediepaste_core STATIC
     i18n/TranslationCatalog.cpp
     ocr/OcrTextPostProcessor.h
     ocr/OcrTextPostProcessor.cpp
+    ocr/DbNetPostProcessor.h
+    ocr/DbNetPostProcessor.cpp
+    ocr/CtcDecoder.h
+    ocr/CtcDecoder.cpp
 )
 
 target_include_directories(aidiediepaste_core

@@ -16,23 +16,24 @@ Build V1 features cleanly and completely while strictly preventing scope creep.
   - **Theme-Independent Light Surface**: Render the capture floating toolbar, style sub-bar, and custom dropdown/tooltip popups with a fixed light surface (white/near-white background, dark/black icons & text, subtle border/shadow) independent of Windows Light/Dark mode—never rely on inherited system `QPalette` colors that can render buttons invisible in Light mode.
   - **Icon-Only Actions**: Use clear, self-drawn `QPainter` vector icons without text labels on toolbar action buttons (do not introduce `Qt6Svg.dll` or external icon packs).
   - **Delayed Hover Tooltip (Localized UI)**: Show a crisp, theme-independent hover tooltip in the active UI language (`English` or `简体中文`) after a natural dwell delay (e.g., ~`700 ms`, avoiding flashes on quick mouse sweeps, with smooth switching between adjacent buttons once active), displaying the action name and shortcut, and hide immediately on leave, click, or session end.
-- Output actions on floating toolbar & shortcuts: **Copy to Clipboard (`Ctrl+C` / `Enter`)**, **Copy as File (`Ctrl+Shift+C`)**, **Recognize Text / OCR (`Ctrl+O`)**, **Save to File (PNG/JPEG, `Ctrl+S`)**, **Pin to Screen (`Ctrl+T`)**, and **Cancel (`Esc`)**.
+- Output actions on floating toolbar & shortcuts: **Copy to Clipboard (`Ctrl+C` / `Enter`)**, **Copy as File (`Ctrl+Shift+C`)**, **Recognize Text / OCR (`Ctrl+O`)**, **Scrolling Capture**, **Save to File (PNG/JPEG, `Ctrl+S`)**, **Pin to Screen (`Ctrl+T`)**, and **Cancel (`Esc`)**.
 
 ## 2. Non-Destructive Vector Annotation Engine
 - Store all annotations in `src/core/` as editable objects in a scene graph with a **Command-pattern Undo/Redo stack**.
 - Keep the base screenshot untouched until final Copy / Copy as File / Save / Pin rasterization.
 - **Interactive Editing of Committed Annotations (Box, Arrow/Line, Text)**:
-  - Committed **Box**, **Arrow/Line**, and **Text** objects support click-to-select (hit-testing), drag-to-move, handle-based geometry editing (Box 8-way resize handles, Arrow/Line start/end endpoint handles), double-click Text to re-edit inline, live style updates, and `Delete`/`Backspace` to remove the selected item.
+  - Committed **Box**, **Arrow/Line**, and **Text** objects support click-to-select (hit-testing), drag-to-move, handle-based geometry editing (Box 8-way resize handles, Arrow/Line start/end endpoint handles, Text resizable width box), double-click Text to re-edit inline, live style updates, and `Delete`/`Backspace` to remove the selected item.
   - All move, resize, edit, style-update, and delete operations execute via the Command-pattern Undo/Redo stack.
 - **V1 Annotation Tools**:
   1. **Box / Rectangle**: Configurable stroke color and line thickness.
   2. **Arrow / Line**: Clean anti-aliased directional arrow or plain line (no arrowhead) with solid or dashed stroke selected via a single compact merged dropdown (`Solid Arrow`, `Dashed Arrow`, `Solid Line`, `Dashed Line`), plus configurable color and line thickness.
-  3. **Text**: Click-to-place inline text editor (`QPlainTextEdit`/`QTextEdit` or custom overlay input), configurable font size and color, crisp HiDPI rendering. While `InlineTextEditor` is open, plain `Enter`/`Return` MUST insert a newline (never ending capture!), `Ctrl+Enter` commits only the text box (staying in capture), and `Esc` cancels only the text box.
+  3. **Text**: Click-to-place resizable inline text editor (`QPlainTextEdit` or custom overlay input) with draggable width handles and **automatic height expansion with line count** (never silently scrolling text out of view!), configurable **format dropdown** (Bold, Italic, Underline, Strikethrough), **font-size dropdown + custom numeric input**, color, and crisp HiDPI rendering. While `InlineTextEditor` is open, plain `Enter`/`Return` MUST insert a newline (never ending capture!), `Ctrl+Enter` commits only the text box (staying in capture), and `Esc` cancels only the text box.
   4. **Mosaic**: Drag-to-apply pixelation mosaic (brush and/or rectangular region) with configurable block size, fully integrated into Undo/Redo.
 
-## 3. Pin to Screen (Floating Image Windows) & Offline OCR
-- **Pin Windows**: Frameless, always-on-top floating windows displaying pinned captures or clipboard images, with smooth mixed-DPI dragging, mouse-wheel zoom, `Ctrl + Wheel` opacity, double-click / `Esc` close, and right-click menu (**Copy**, **Copy as File**, **Recognize Text (OCR)**, **Save**, **Close**).
-- **Offline Text Recognition (OCR)**: Available from both the capture toolbar (`Ctrl+O`) and `PinWindow` (`Ctrl+O`), executed asynchronously off the GUI thread via Windows built-in `Windows.Media.Ocr` (zero bundled models/DLLs, 100% offline). Present results in a lightweight preview window supporting partial selection, one-click Copy All, OCR language selection, clean CJK spacing post-processing, and helpful guidance if a Windows OCR language pack is missing.
+## 3. Pin to Screen, Offline OCR & Scrolling Capture
+- **Pin Windows**: Frameless, always-on-top floating windows displaying pinned captures or clipboard images, with smooth mixed-DPI dragging (zero DPI-seam scaling feedback loops), mouse-wheel zoom, `Ctrl + Wheel` opacity, double-click / `Esc` close, and right-click menu (**Copy**, **Copy as File**, **Recognize Text (OCR)**, **Save**, **Close**).
+- **Offline Text Recognition (OCR)**: Available from both the capture toolbar (`Ctrl+O`) and `PinWindow` (`Ctrl+O`), executed asynchronously off the GUI thread. During capture, OCR MUST keep the capture overlay open and display its result panel **outside** the selection rectangle so users can inspect/copy text while retaining their capture; supports partial selection, one-click Copy All, OCR language selection, and clean CJK spacing post-processing.
+- **Scrolling Capture**: Captures tall scrollable content inside a selected region via pure C++20 vertical stitching (resistant to sticky headers/scrollbars), supporting both auto-wheel scrolling and manual-wheel fallback under non-admin UIPI, releasing all intermediate frames immediately after completion.
 
 ## 4. Settings, Hotkeys, Language & Optional Startup
 - **Global Hotkeys**: Inspect and rebind system-wide shortcuts (**Capture Screen**, **Pin from Clipboard**, **Show/Hide All Pins**) with immediate conflict validation and live re-registration.
@@ -43,4 +44,4 @@ Build V1 features cleanly and completely while strictly preventing scope creep.
 - Persist all preferences via portable config storage (`<exe_dir>/config/settings.ini` when writable, with explicit user-notified fallback if read-only).
 
 ## 5. V1 Non-Goals (Do Not Implement in V1)
-- No GIF/MP4 screen recording, no scrolling capture, no cloud sync, no user accounts, and no macOS/Linux support.
+- No GIF/MP4 screen recording, no cloud sync, no user accounts, and no macOS/Linux support.

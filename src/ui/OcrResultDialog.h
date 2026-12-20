@@ -15,6 +15,7 @@ class QHideEvent;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
+class QScreen;
 
 namespace aidiediepaste::core {
 class AppSettings;
@@ -38,7 +39,9 @@ public:
                     QWidget* parent = nullptr);
     ~OcrResultDialog() override;
 
-    void startRecognition(QImage image);
+    void startRecognition(QImage image,
+                          const QRect& anchorLogicalRect = QRect(),
+                          QScreen* targetScreen = nullptr);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -61,10 +64,11 @@ private:
     void copyAllText();
     void copyAllAndClose();
     void updateActionButtons();
+    void updateEngineTag();
     void updateStatusLabel();
     void retranslateUi();
     void releaseResources();
-    void positionOnActiveScreenIfNeeded();
+    void positionForAnchorOrScreen(const QRect& anchorLogicalRect, QScreen* targetScreen);
 
     core::AppSettings& settings_;
     LocalizationManager& localization_;
@@ -72,6 +76,7 @@ private:
 
     QLabel* languageLabel_ = nullptr;
     QComboBox* languageCombo_ = nullptr;
+    QLabel* engineBadge_ = nullptr;
     QPlainTextEdit* textEdit_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QPushButton* copyAllButton_ = nullptr;
@@ -88,6 +93,7 @@ private:
 
     StatusKind statusKind_ = StatusKind::Idle;
     int recognizedCharCount_ = 0;
+    platform::OcrEngineKind activeEngine_ = platform::OcrEngineKind::None;
     platform::OcrErrorKind lastErrorKind_ = platform::OcrErrorKind::None;
     std::string lastErrorTag_;
 };

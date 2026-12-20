@@ -142,7 +142,27 @@ target_link_libraries(test_app_icon
 
 add_test(NAME app_icon_tests COMMAND test_app_icon)
 
-# Ensure Qt6Core runtime DLL is discoverable when running CTest from build dir.
+add_executable(test_rapid_ocr_e2e
+    test_rapid_ocr_e2e.cpp
+)
+
+target_compile_definitions(test_rapid_ocr_e2e
+    PRIVATE
+        AIDIEDIEPASTE_OCR_CACHE_DIR="${AIDIEDIEPASTE_OCR_CACHE_DIR}"
+)
+
+target_link_libraries(test_rapid_ocr_e2e
+    PRIVATE
+        aidiediepaste_platform
+        aidiediepaste_core
+        Qt6::Core
+        Qt6::Gui
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME rapid_ocr_e2e_tests COMMAND test_rapid_ocr_e2e)
+
+# Ensure Qt6Core runtime DLL (and QPA plugins for QGuiApplication font rendering) are discoverable.
 set_tests_properties(
     portable_config_tests
     capture_session_tests
@@ -157,4 +177,11 @@ set_tests_properties(
     app_icon_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+)
+
+set_tests_properties(
+    rapid_ocr_e2e_tests
+    PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
 )

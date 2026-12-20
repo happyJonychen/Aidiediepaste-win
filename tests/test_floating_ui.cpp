@@ -1,3 +1,4 @@
+#include "core/capture/CaptureKeyRouting.h"
 #include "core/capture/FloatingUiPlacement.h"
 
 #include <cstdlib>
@@ -194,6 +195,269 @@ bool testDropdownPositionPlacementAndFlip() {
     return ok;
 }
 
+bool testCapturePopupMousePressRouting() {
+    bool ok = true;
+
+    // 1. When no popup is open, every target passes through untouched.
+    ok &= expect(routeCapturePopupMousePress(false, CapturePopupMouseTarget::PopupSurface) ==
+                     CapturePopupMouseDecision::NoPopupOpen,
+                 "Closed popup must return NoPopupOpen for PopupSurface");
+    ok &= expect(routeCapturePopupMousePress(false, CapturePopupMouseTarget::ActiveTrigger) ==
+                     CapturePopupMouseDecision::NoPopupOpen,
+                 "Closed popup must return NoPopupOpen for ActiveTrigger");
+    ok &= expect(routeCapturePopupMousePress(false, CapturePopupMouseTarget::OverlayCanvas) ==
+                     CapturePopupMouseDecision::NoPopupOpen,
+                 "Closed popup must return NoPopupOpen for OverlayCanvas");
+    ok &= expect(routeCapturePopupMousePress(false, CapturePopupMouseTarget::OtherToolbarOrApp) ==
+                     CapturePopupMouseDecision::NoPopupOpen,
+                 "Closed popup must return NoPopupOpen for OtherToolbarOrApp");
+
+    // 2. Open popup: Pass-1 QWidgetWindow* or Pass-2 QWidget* inside popup MUST NOT dismiss popup.
+    ok &= expect(routeCapturePopupMousePress(true, CapturePopupMouseTarget::PopupSurface) ==
+                     CapturePopupMouseDecision::KeepPopupAndPass,
+                 "Click on popup surface (Pass-1 QWidgetWindow* or Pass-2 QWidget*) must keep popup open");
+
+    // 3. Open popup: Pass-1 styleBar QWidgetWindow* hit on active trigger or Pass-2 trigger click
+    //    MUST NOT dismiss on press so button clicked() cleanly toggles popup closed without bounce.
+    ok &= expect(routeCapturePopupMousePress(true, CapturePopupMouseTarget::ActiveTrigger) ==
+                     CapturePopupMouseDecision::KeepPopupAndPass,
+                 "Click on active popup trigger must keep popup open for toggle-on-release");
+
+    // 4. Open popup: click on capture canvas (Pass-1 overlay QWidgetWindow* or Pass-2 overlay)
+    //    MUST dismiss popup AND absorb the press (preventing stray stroke or deselection).
+    ok &= expect(routeCapturePopupMousePress(true, CapturePopupMouseTarget::OverlayCanvas) ==
+                     CapturePopupMouseDecision::DismissAndAbsorb,
+                 "Click on capture overlay canvas must dismiss popup and absorb event");
+
+    // 5. Open popup: click on another toolbar or style-bar control MUST dismiss popup AND pass
+    //    through so the clicked swatch / thickness / action executes in a single click.
+    ok &= expect(routeCapturePopupMousePress(true, CapturePopupMouseTarget::OtherToolbarOrApp) ==
+                     CapturePopupMouseDecision::DismissAndPassThrough,
+                 "Click on another toolbar control must dismiss popup and pass event through");
+
+    return ok;
+}
+
+bool testStyleBarNumericInputKeyRouting() {
+    bool ok = true;
+
+    // 1. Numeric input open (InlineTextEditor CLOSED):
+    //    Digits, Backspace, Delete, Enter, Esc targeted at StyleBarNumericInput MUST pass to widget.
+    for (const bool isEsc : {false, true}) {
+        for (const bool isEnter : {false, true}) {
+            const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                .hasActiveInlineText = false,
+                .inlineTextHasFocus = false,
+                .target = CaptureKeyEventTarget::StyleBarNumericInput,
+                .isEscape = isEsc,
+                .isReturnOrEnter = isEnter,
+                .isCtrlOnly = false,
+                .hasActiveStyleBarNumericInput = true,
+            });
+            ok &= expect(d == CaptureKeyRouteDecision::PassToWidget,
+                         "Keys targeted at StyleBarNumericInput must always pass directly to QLineEdit");
+        }
+    }
+
+    // 2. Numeric input open WHILE InlineTextEditor is ALSO open:
+    //    StyleBarNumericInput MUST take priority over InlineTextEditor (never stolen back!).
+    const auto whileInlineOpen = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::StyleBarNumericInput,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveStyleBarNumericInput = true,
+    });
+    ok &= expect(whileInlineOpen == CaptureKeyRouteDecision::PassToWidget,
+                 "StyleBarNumericInput must take key priority even while InlineTextEditor is open");
+
+    // 3. Focus drifted to another capture window while numeric input is active:
+    //    Esc cancels numeric input only, Enter commits numeric input only, other keys are consumed
+    //    (NEVER returns HandleCaptureShortcuts so Delete/Enter/Esc cannot mutate or close capture).
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = true,
+                     .isReturnOrEnter = false,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarNumericInput = true,
+                 }) == CaptureKeyRouteDecision::CancelStyleBarNumericInput,
+                 "Drifted Esc while numeric input active must cancel numeric input only");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarNumericInput = true,
+                 }) == CaptureKeyRouteDecision::CommitStyleBarNumericInput,
+                 "Drifted Enter while numeric input active must commit numeric input only");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = false,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarNumericInput = true,
+                 }) == CaptureKeyRouteDecision::ConsumeWithoutAction,
+                 "Drifted keys (e.g. Delete/Backspace) while numeric input active must not trigger capture shortcuts");
+
+    // 4. Both numeric input and InlineTextEditor closed -> normal capture shortcuts active.
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarNumericInput = false,
+                 }) == CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Normal capture shortcuts resume once numeric input and InlineTextEditor are closed");
+
+    return ok;
+}
+
+bool testOcrSidePanelPlacement() {
+    bool ok = true;
+    const LogicalRect monitor{0, 0, 1920, 1080};
+    const int panelW = 324;
+    const int panelH = 276;
+
+    // 1. Default: Right of selection when room exists
+    {
+        const LogicalRect sel{200, 180, 500, 320};
+        const LogicalRect bar{360, 508, 340, 40};
+        const LogicalRect placed =
+            computeOcrSidePanelRect(sel, bar, panelW, panelH, monitor, 8, 6);
+        ok &= expect(placed.left() == sel.right() + 8 && placed.top() == sel.top(),
+                     "OCR side panel should place right of selection when room exists");
+        ok &= expect(placed.right() <= monitor.right() - 6 && placed.bottom() <= monitor.bottom() - 6,
+                     "Right placement must stay within monitor margin");
+    }
+
+    // 2. Near right edge -> Left fallback
+    {
+        const LogicalRect sel{1400, 200, 480, 300};
+        const LogicalRect bar{1540, 508, 340, 40};
+        const LogicalRect placed =
+            computeOcrSidePanelRect(sel, bar, panelW, panelH, monitor, 8, 6);
+        ok &= expect(placed.right() == sel.left() - 8 && placed.top() == sel.top(),
+                     "OCR side panel should fall back left of selection when right side is tight");
+    }
+
+    // 3. Full width near top -> Below selection, stepping cleanly past actionBarRect
+    {
+        const LogicalRect sel{40, 60, 1840, 300};
+        const LogicalRect bar{40, 368, 400, 40};
+        const LogicalRect placed =
+            computeOcrSidePanelRect(sel, bar, panelW, panelH, monitor, 8, 6);
+        ok &= expect(placed.top() == bar.bottom() + 8,
+                     "Below fallback must step past actionBarRect without overlapping it");
+        ok &= expect(placed.top() >= sel.bottom() + 8,
+                     "Below fallback must stay strictly below selection");
+    }
+
+    // 4. Full width near bottom -> Above selection, stepping cleanly above actionBarRect
+    {
+        const LogicalRect sel{40, 640, 1840, 360};
+        const LogicalRect bar{40, 592, 400, 40};
+        const LogicalRect placed =
+            computeOcrSidePanelRect(sel, bar, panelW, panelH, monitor, 8, 6);
+        ok &= expect(placed.bottom() == bar.top() - 8,
+                     "Above fallback must step above actionBarRect without overlapping it");
+        ok &= expect(placed.bottom() <= sel.top() - 8,
+                     "Above fallback must stay strictly above selection");
+    }
+
+    // 5. Negative-coordinate secondary monitor (left of primary) clamping
+    {
+        const LogicalRect negMon{-1920, 0, 1920, 1080};
+        const LogicalRect sel{-1800, 120, 500, 300};
+        const LogicalRect placed =
+            computeOcrSidePanelRect(sel, LogicalRect{}, panelW, panelH, negMon, 8, 6);
+        ok &= expect(placed.left() == sel.right() + 8 &&
+                         placed.left() >= negMon.left() + 6 &&
+                         placed.right() <= negMon.right() - 6,
+                     "Negative-coordinate secondary monitor placement must stay clamped inside monitor");
+    }
+
+    return ok;
+}
+
+bool testOcrPanelKeyRouting() {
+    bool ok = true;
+
+    // 1. Ctrl+C / Enter / Backspace / text keys targeted at OcrPanelWidget must pass to panel
+    for (const bool isEnter : {false, true}) {
+        for (const bool isCtrl : {false, true}) {
+            const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                .hasActiveInlineText = false,
+                .inlineTextHasFocus = false,
+                .target = CaptureKeyEventTarget::OcrPanelWidget,
+                .isEscape = false,
+                .isReturnOrEnter = isEnter,
+                .isCtrlOnly = isCtrl,
+                .hasActiveStyleBarNumericInput = false,
+                .hasActiveOcrPanel = true,
+            });
+            ok &= expect(d == CaptureKeyRouteDecision::PassToWidget,
+                         "Non-Esc keys targeted at OcrPanelWidget must pass straight to panel");
+        }
+    }
+
+    // 2. Esc while OcrPanel is open closes ONLY OcrPanel (from panel OR overlay!)
+    for (const auto tgt :
+         {CaptureKeyEventTarget::OcrPanelWidget, CaptureKeyEventTarget::OtherCaptureObject}) {
+        const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+            .hasActiveInlineText = false,
+            .inlineTextHasFocus = false,
+            .target = tgt,
+            .isEscape = true,
+            .isReturnOrEnter = false,
+            .isCtrlOnly = false,
+            .hasActiveStyleBarNumericInput = false,
+            .hasActiveOcrPanel = true,
+        });
+        ok &= expect(d == CaptureKeyRouteDecision::CloseOcrPanel,
+                     "Esc while OcrPanel is open must return CloseOcrPanel without ending capture");
+    }
+
+    // 3. Overlay shortcuts still work when user focuses capture overlay while OcrPanel stays open
+    const auto overlayCtrlC = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = false,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::OtherCaptureObject,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = true,
+        .hasActiveStyleBarNumericInput = false,
+        .hasActiveOcrPanel = true,
+    });
+    ok &= expect(overlayCtrlC == CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Non-Esc keys on capture overlay while OcrPanel is open still handle capture shortcuts");
+
+    // 4. InlineTextEditor takes precedence over OcrPanel when editing text annotation
+    const auto inlineEsc = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::OcrPanelWidget,
+        .isEscape = true,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveStyleBarNumericInput = false,
+        .hasActiveOcrPanel = true,
+    });
+    ok &= expect(inlineEsc == CaptureKeyRouteDecision::CancelInlineText,
+                 "Active InlineTextEditor must take Esc precedence over background OcrPanel");
+
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -208,11 +472,15 @@ int main() {
     allPassed &= testHoverTimingActiveAndGraceWindowTransitions();
     allPassed &= testHoverTimingImmediateDismissResetsGraceWindow();
     allPassed &= testDropdownPositionPlacementAndFlip();
+    allPassed &= testCapturePopupMousePressRouting();
+    allPassed &= testStyleBarNumericInputKeyRouting();
+    allPassed &= testOcrSidePanelPlacement();
+    allPassed &= testOcrPanelKeyRouting();
 
     if (!allPassed) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All floating UI placement & hover timing tests passed.\n";
+    std::cout << "All floating UI placement, hover timing, and key routing tests passed.\n";
     return EXIT_SUCCESS;
 }

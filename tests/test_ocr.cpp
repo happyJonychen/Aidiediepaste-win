@@ -1,5 +1,7 @@
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
+#include "core/ocr/CtcDecoder.h"
+#include "core/ocr/DbNetPostProcessor.h"
 #include "core/ocr/OcrTextPostProcessor.h"
 
 #include <QCoreApplication>
@@ -219,6 +221,158 @@ bool testAppSettingsOcrLanguagePersistence() {
     return ok;
 }
 
+bool testDbNetPostProcessor() {
+    bool ok = true;
+
+    // 1. computeDetInputDimensions: multiples of 32 + maxSideLen cap + invalid rejection
+    {
+        ok &= expect(!computeDetInputDimensions(0, 100).isValid(), "Zero width invalid");
+        ok &= expect(!computeDetInputDimensions(100, -5).isValid(), "Negative height invalid");
+
+        const auto small = computeDetInputDimensions(100, 20, 1280);
+        ok &= expect(small.isValid() && small.scaledWidth == 100 && small.scaledHeight == 20 &&
+                         small.paddedWidth == 128 && small.paddedHeight == 32,
+                     "100x20 pads up to 128x32 without aspect distortion");
+
+        const auto large = computeDetInputDimensions(2560, 1280, 1280);
+        ok &= expect(large.isValid() && large.scaledWidth == 1280 && large.scaledHeight == 640 &&
+                         large.paddedWidth == 1280 && large.paddedHeight == 640,
+                     "2560x1280 caps proportionally at 1280x640");
+    }
+
+    // 2. extractDbNetTextBoxes: 3 text blobs + 1px noise + low-score blob + padding-zone ignored
+    {
+        constexpr int kMapW = 128;
+        constexpr int kMapH = 96;
+        constexpr int kValidW = 100;
+        constexpr int kValidH = 80;
+        std::vector<float> prob(static_cast<std::size_t>(kMapW * kMapH), 0.0f);
+
+        const auto fillBlob = [&](int x0, int y0, int x1, int y1, float val) {
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    prob[static_cast<std::size_t>(y * kMapW + x)] = val;
+                }
+            }
+        };
+
+        // Line 2 (lower Y)
+        fillBlob(10, 50, 70, 58, 0.85f);
+        // Line 1 right box
+        fillBlob(55, 14, 90, 22, 0.90f);
+        // Line 1 left box (same visual line as Line 1 right box)
+        fillBlob(8, 12, 42, 20, 0.88f);
+        // 1px noise speck (must be filtered)
+        fillBlob(2, 2, 2, 2, 0.95f);
+        // Low-confidence blob below boxScoreThreshold 0.50 (must be filtered)
+        fillBlob(10, 32, 30, 38, 0.35f);
+        // Blob strictly inside right padding zone [100..127] (must be ignored)
+        fillBlob(105, 10, 120, 20, 0.95f);
+
+        const auto boxes = extractDbNetTextBoxes(prob, kMapW, kMapH, kValidW, kValidH, 200, 160);
+        ok &= expect(boxes.size() == 3U, "Must extract exactly 3 valid text boxes (filtering noise/low-score/padding)");
+        for (const auto& b : boxes) {
+            ok &= expect(b.left() >= 0 && b.top() >= 0 && b.right() <= 200 && b.bottom() <= 160,
+                         "Unclipped boxes must clamp strictly inside [0, origW] x [0, origH]");
+        }
+
+        // Reading-order grouping: Line 1 (left then right), then Line 2
+        const auto lines = groupAndSortTextBoxes(boxes);
+        ok &= expect(lines.size() == 2U, "Boxes must group into 2 visual lines");
+        if (lines.size() == 2U) {
+            ok &= expect(lines[0].size() == 2U, "Line 1 must contain 2 boxes");
+            ok &= expect(lines[1].size() == 1U, "Line 2 must contain 1 box");
+            if (lines[0].size() == 2U) {
+                ok &= expect(lines[0][0].left() < lines[0][1].left(),
+                             "Line 1 boxes must sort left-to-right");
+            }
+            ok &= expect(lines[0][0].centerY() < lines[1][0].centerY(),
+                         "Lines must sort top-to-bottom");
+        }
+    }
+
+    // 3. joinOcrLineSegments: smart CJK/ASCII spacing + wide column gap
+    {
+        const std::vector<std::string> cjkTight = {"中文", "测试"};
+        const std::vector<int> smallGap = {4};
+        ok &= expectEq(joinOcrLineSegments(cjkTight, smallGap, 24),
+                       "中文测试",
+                       "Adjacent CJK segments with small gap join without space");
+
+        const std::vector<int> wideGap = {48};
+        ok &= expectEq(joinOcrLineSegments(cjkTight, wideGap, 24),
+                       "中文 测试",
+                       "CJK segments separated by wide column gap insert space");
+
+        const std::vector<std::string> asciiSegs = {"Hello", "World"};
+        ok &= expectEq(joinOcrLineSegments(asciiSegs, smallGap, 24),
+                       "Hello World",
+                       "ASCII segments join with single space");
+    }
+
+    return ok;
+}
+
+bool testCtcDecoder() {
+    bool ok = true;
+
+    // 1. Dictionary parsing (LF, CRLF, UTF-8 Chinese + ASCII)
+    {
+        const auto dict = parseCharacterDictionary("H\r\ne\nl\r\no\n中\n文\n");
+        ok &= expect(dict.size() == 6U, "Dictionary must parse 6 entries across LF/CRLF");
+        if (dict.size() == 6U) {
+            ok &= expectEq(dict[0], "H", "Entry 0 = H");
+            ok &= expectEq(dict[4], "中", "Entry 4 = 中");
+            ok &= expectEq(dict[5], "文", "Entry 5 = 文");
+        }
+    }
+
+    // 2. Greedy CTC decoding: blank skipping, consecutive duplicate collapsing, repeated char
+    //    across blank ("Hello"), and trailing space token at index N + 1
+    {
+        const std::vector<std::string> dict = {"H", "e", "l", "o", "中", "文"};
+        // Classes: 0=blank, 1=H, 2=e, 3=l, 4=o, 5=中, 6=文, 7=space (N + 2 = 8)
+        constexpr int kNumClasses = 8;
+        // Sequence: [H, H, blank, e, l, l, blank, l, o, space, 中, 文, blank]
+        const std::vector<int> seq = {1, 1, 0, 2, 3, 3, 0, 3, 4, 7, 5, 6, 0};
+        const int steps = static_cast<int>(seq.size());
+        std::vector<float> probs(static_cast<std::size_t>(steps * kNumClasses), 0.01f);
+        for (int t = 0; t < steps; ++t) {
+            probs[static_cast<std::size_t>(t * kNumClasses + seq[static_cast<std::size_t>(t)])] =
+                0.92f;
+        }
+
+        const auto res = decodeCtcGreedy(probs, steps, kNumClasses, dict, 0.50f);
+        ok &= expectEq(res.text, "Hello 中文", "CTC greedy decode with blank, duplicates, and space");
+        ok &= expect(res.meanScore > 0.90f && res.tokenCount == 8,
+                     "CTC mean score and emitted token count accurate");
+    }
+
+    // 3. Low-confidence rejection + raw logit softmax safety
+    {
+        const std::vector<std::string> dict = {"A", "B"};
+        constexpr int kNumClasses = 4;
+        // Raw logits where class 1 slightly edges out others (softmax prob ~ 0.35 < 0.50)
+        const std::vector<float> lowLogits = {
+            0.0f, 0.3f, 0.0f, 0.0f,
+        };
+        const auto lowRes = decodeCtcGreedy(lowLogits, 1, kNumClasses, dict, 0.50f);
+        ok &= expect(lowRes.text.empty() && lowRes.meanScore < 0.50f,
+                     "Low-confidence raw logits suppressed below minMeanScore");
+
+        // Strong raw logits (softmax prob > 0.99)
+        const std::vector<float> highLogits = {
+            -5.0f, 6.0f, -5.0f, -5.0f,
+            -5.0f, -5.0f, 6.0f, -5.0f,
+        };
+        const auto highRes = decodeCtcGreedy(highLogits, 2, kNumClasses, dict, 0.50f);
+        ok &= expectEq(highRes.text, "AB", "High-confidence raw logits decode cleanly");
+        ok &= expect(highRes.meanScore > 0.99f, "Softmax probability on strong logits > 0.99");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -228,11 +382,13 @@ int main(int argc, char* argv[]) {
     ok &= testComputeOcrTargetSize();
     ok &= testJoinOcrLines();
     ok &= testAppSettingsOcrLanguagePersistence();
+    ok &= testDbNetPostProcessor();
+    ok &= testCtcDecoder();
 
     if (!ok) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All OCR core and config tests passed.\n";
+    std::cout << "All OCR core, DBNet, CTC, and config tests passed.\n";
     return EXIT_SUCCESS;
 }

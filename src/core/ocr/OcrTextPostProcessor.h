@@ -29,4 +29,11 @@ struct OcrTargetDimensions {
 // - Skips empty lines and joins non-empty lines with '\n'.
 [[nodiscard]] std::string joinOcrLines(std::span<const std::vector<std::string>> linesOfWords);
 
+// Joins horizontally adjacent text boxes detected on the same visual line (e.g. PP-OCRv4 DBNet):
+// - Uses the same CJK/punctuation-aware space insertion as joinOcrLines(), AND always inserts a
+//   single space when horizontalGapsPx[i] > referenceLineHeightPx (preserving column/table separation).
+[[nodiscard]] std::string joinOcrLineSegments(std::span<const std::string> segments,
+                                              std::span<const int> horizontalGapsPx = {},
+                                              int referenceLineHeightPx = 0);
+
 } // namespace aidiediepaste::core

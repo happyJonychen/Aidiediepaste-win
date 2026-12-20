@@ -40,6 +40,7 @@ public:
     [[nodiscard]] const core::MonitorDescriptor& monitor() const noexcept { return monitor_; }
     [[nodiscard]] int handleHitRadiusPhysical() const noexcept;
     [[nodiscard]] int physicalFontSizeToLogical(int physicalFontPx) const noexcept;
+    [[nodiscard]] int physicalWidthToLogical(int physicalWidthPx) const noexcept;
 
     void setSelectionVisual(core::PhysicalRect globalSelection,
                             bool showHandles,
@@ -62,8 +63,12 @@ public:
     void beginInlineText(core::PhysicalPoint globalClickPos,
                          const QColor& textColor,
                          int fontLogicalPixelSize,
-                         const QString& initialText = QString());
-    void updateInlineTextStyle(const QColor& textColor, int fontLogicalPixelSize);
+                         core::TextFormatStyle textFormat = {},
+                         const QString& initialText = QString(),
+                         int initialWrapWidthLogical = 0);
+    void updateInlineTextStyle(const QColor& textColor,
+                               int fontLogicalPixelSize,
+                               core::TextFormatStyle textFormat);
     void focusInlineTextEditor();
     [[nodiscard]] std::optional<core::TextAnnotation> takeCommittedInlineText();
     void cancelInlineText();

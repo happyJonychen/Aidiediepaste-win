@@ -5,6 +5,8 @@
 
 #include <QCoreApplication>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -112,6 +115,255 @@ bool testPinInitialPlacement() {
                  "Oversized clipboard image must fit within 85% of monitor bounds");
     ok &= expect(hugeClip.bounds.x >= monitor.x && hugeClip.bounds.y >= monitor.y,
                  "Oversized clipboard image must stay inside monitor top-left");
+
+    return ok;
+}
+
+bool testPinWindowFirstPrinciplesSizing() {
+    bool ok = true;
+
+    const PhysicalSize img{600, 400};
+    constexpr std::array<double, 5> kDprs = {1.0, 1.25, 1.5, 1.75, 2.0};
+    constexpr std::array<double, 4> kScales = {0.5, 1.0, 1.5, 2.0};
+
+    for (const double dpr : kDprs) {
+        for (const double scale : kScales) {
+            const auto logical = computePinWindowLogicalSize(img, scale, dpr, 1);
+            const int expectedW =
+                std::max(kMinPinContentLogicalPx,
+                         static_cast<int>(std::lround(img.width * scale / dpr))) +
+                2;
+            const int expectedH =
+                std::max(kMinPinContentLogicalPx,
+                         static_cast<int>(std::lround(img.height * scale / dpr))) +
+                2;
+            ok &= expect(logical.width == expectedW && logical.height == expectedH,
+                         "computePinWindowLogicalSize must equal round(phys * scale / dpr) + 2*border");
+
+            const auto phys = computePinWindowPhysicalSize(img, scale, dpr, 1);
+            const int expectedPhysW = static_cast<int>(std::lround(logical.width * dpr));
+            const int expectedPhysH = static_cast<int>(std::lround(logical.height * dpr));
+            ok &= expect(phys.width == expectedPhysW && phys.height == expectedPhysH,
+                         "computePinWindowPhysicalSize must equal round(logicalSize * dpr)");
+        }
+    }
+
+    return ok;
+}
+
+bool testPinMixedDpiSeamOscillationStress() {
+    bool ok = true;
+
+    const PhysicalSize img{600, 400};
+    constexpr int kBorder = 1;
+
+    // Scenario A: Primary 4K @ 150% [0, 3840) + Right 1080p @ 100% [3840, 5760)
+    const std::vector<MonitorDescriptor> rightSeamMonitors = {
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY1)",
+            .physicalBounds = {0, 0, 3840, 2160},
+            .logicalBounds = {0, 0, 2560, 1440},
+            .devicePixelRatio = 1.5,
+            .isPrimary = true,
+        },
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY2)",
+            .physicalBounds = {3840, 0, 1920, 1080},
+            .logicalBounds = {3840, 0, 1920, 1080},
+            .devicePixelRatio = 1.0,
+            .isPrimary = false,
+        },
+    };
+
+    constexpr std::array<double, 5> kGrabRatios = {0.0, 0.2, 0.5, 0.8, 1.0};
+    constexpr std::array<double, 3> kScales = {0.75, 1.0, 1.5};
+
+    for (const double scale : kScales) {
+        const double immutableScale = scale;
+        const auto expLog150 = computePinWindowLogicalSize(img, immutableScale, 1.5, kBorder);
+        const auto expLog100 = computePinWindowLogicalSize(img, immutableScale, 1.0, kBorder);
+        const auto expPhys150 = computePinWindowPhysicalSize(img, immutableScale, 1.5, kBorder);
+        const auto expPhys100 = computePinWindowPhysicalSize(img, immutableScale, 1.0, kBorder);
+        const int minPhysW = std::min(expPhys150.width, expPhys100.width);
+        const int maxPhysW = std::max(expPhys150.width, expPhys100.width);
+        const int minPhysH = std::min(expPhys150.height, expPhys100.height);
+        const int maxPhysH = std::max(expPhys150.height, expPhys100.height);
+
+        for (const double rx : kGrabRatios) {
+            std::vector<int> cursorPathX;
+            cursorPathX.reserve(300);
+            // 100 slow 1-px steps forward across seam (3790 -> 3889)
+            for (int x = 3790; x < 3890; ++x) {
+                cursorPathX.push_back(x);
+            }
+            // 100 slow 1-px steps backward across seam (3889 -> 3790)
+            for (int x = 3889; x >= 3790; --x) {
+                cursorPathX.push_back(x);
+            }
+            // 100 rapid 1-px back-and-forth oscillations directly straddling 3839 <-> 3840
+            for (int i = 0; i < 100; ++i) {
+                cursorPathX.push_back((i % 2 == 0) ? 3839 : 3840);
+            }
+
+            std::optional<int> prevPhysX;
+            std::optional<int> prevCursorX;
+            for (const int cx : cursorPathX) {
+                const PinDragPlacement p = computePinDragPlacement(
+                    img, immutableScale, {cx, 500}, rx, 0.5, rightSeamMonitors, kBorder);
+
+                const bool onPrimary150 = (cx < 3840);
+                const double expectedDpr = onPrimary150 ? 1.5 : 1.0;
+                const auto expectedLog = onPrimary150 ? expLog150 : expLog100;
+                const auto expectedPhys = onPrimary150 ? expPhys150 : expPhys100;
+
+                ok &= expect(nearEq(immutableScale, scale), "scale must remain strictly invariant");
+                ok &= expect(nearEq(p.targetDpr, expectedDpr),
+                             "targetDpr must strictly track cursor-owned monitor DPR");
+                ok &= expect(p.logicalBounds.width == expectedLog.width &&
+                                 p.logicalBounds.height == expectedLog.height,
+                             "logicalBounds size must strictly equal first-principles formula at every step");
+                ok &= expect(p.physicalBounds.width == expectedPhys.width &&
+                                 p.physicalBounds.height == expectedPhys.height,
+                             "physicalBounds size must strictly match expected physical size");
+                ok &= expect(p.physicalBounds.width >= minPhysW &&
+                                 p.physicalBounds.width <= maxPhysW &&
+                                 p.physicalBounds.height >= minPhysH &&
+                                 p.physicalBounds.height <= maxPhysH,
+                             "Zero runaway enlargement or drift allowed across 300 seam steps");
+
+                if (prevPhysX.has_value() && prevCursorX.has_value() &&
+                    std::abs(cx - *prevCursorX) <= 1) {
+                    const int stepDeltaX = std::abs(p.physicalBounds.x - *prevPhysX);
+                    ok &= expect(stepDeltaX <= 3,
+                                 "1-px seam crossing must stay smooth without coordinate jump");
+                }
+                prevPhysX = p.physicalBounds.x;
+                prevCursorX = cx;
+            }
+        }
+    }
+
+    // Scenario B: Negative-offset Left 1080p @ 100% [-1920, 0) <-> Primary 4K @ 150% [0, 3840)
+    const std::vector<MonitorDescriptor> negativeLeftMonitors = {
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY_LEFT)",
+            .physicalBounds = {-1920, 0, 1920, 1080},
+            .logicalBounds = {-1920, 0, 1920, 1080},
+            .devicePixelRatio = 1.0,
+            .isPrimary = false,
+        },
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY_PRIMARY)",
+            .physicalBounds = {0, 0, 3840, 2160},
+            .logicalBounds = {0, 0, 2560, 1440},
+            .devicePixelRatio = 1.5,
+            .isPrimary = true,
+        },
+    };
+    const auto negLog100 = computePinWindowLogicalSize(img, 1.0, 1.0, kBorder);
+    const auto negLog150 = computePinWindowLogicalSize(img, 1.0, 1.5, kBorder);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int step = 0; step < 100; ++step) {
+            const int cx = (pass == 0) ? (-50 + step) : (49 - step);
+            const PinDragPlacement p = computePinDragPlacement(
+                img, 1.0, {cx, 400}, 0.5, 0.5, negativeLeftMonitors, kBorder);
+            const bool onLeft100 = (cx < 0);
+            const auto expectedLog = onLeft100 ? negLog100 : negLog150;
+            ok &= expect(nearEq(p.targetDpr, onLeft100 ? 1.0 : 1.5),
+                         "Negative-offset seam must select exact cursor monitor DPR");
+            ok &= expect(p.logicalBounds.width == expectedLog.width &&
+                             p.logicalBounds.height == expectedLog.height,
+                         "Negative-offset seam must keep exact first-principles logical size");
+        }
+    }
+
+    // Scenario C: Vertical negative-Y fractional seam (Top 125% [-1440, 0) <-> Bottom 175% [0, 2160))
+    const std::vector<MonitorDescriptor> verticalFractionalMonitors = {
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY_TOP)",
+            .physicalBounds = {0, -1440, 2560, 1440},
+            .logicalBounds = {0, -1152, 2048, 1152},
+            .devicePixelRatio = 1.25,
+            .isPrimary = false,
+        },
+        MonitorDescriptor{
+            .id = R"(\\.\DISPLAY_BOTTOM)",
+            .physicalBounds = {0, 0, 3840, 2160},
+            .logicalBounds = {0, 0, 2194, 1234},
+            .devicePixelRatio = 1.75,
+            .isPrimary = true,
+        },
+    };
+    const auto vLog125 = computePinWindowLogicalSize(img, 1.0, 1.25, kBorder);
+    const auto vLog175 = computePinWindowLogicalSize(img, 1.0, 1.75, kBorder);
+    for (int step = 0; step < 100; ++step) {
+        const int cy = -50 + step;
+        const PinDragPlacement p = computePinDragPlacement(
+            img, 1.0, {800, cy}, 0.5, 0.5, verticalFractionalMonitors, kBorder);
+        const bool onTop125 = (cy < 0);
+        const auto expectedLog = onTop125 ? vLog125 : vLog175;
+        ok &= expect(nearEq(p.targetDpr, onTop125 ? 1.25 : 1.75),
+                     "Vertical fractional mixed-DPI seam must track cursor monitor DPR");
+        ok &= expect(p.logicalBounds.width == expectedLog.width &&
+                         p.logicalBounds.height == expectedLog.height,
+                     "Vertical fractional mixed-DPI seam must keep exact logical size");
+    }
+
+    return ok;
+}
+
+bool testPinAdversarialDpiChangeAndSeamZoom() {
+    bool ok = true;
+
+    const PhysicalSize img{600, 400};
+    constexpr double kScale = 1.0;
+    constexpr int kBorder = 1;
+
+    // Adversarial WM_DPICHANGED stress: repeatedly feed 1.5x-compounded OS suggested rects
+    // across 100 alternating 96 <-> 144 DPI transitions; verify zero size amplification.
+    PhysicalRect current{3500, 300, 602, 402};
+    PhysicalRect poisonedSuggested = current;
+    for (int i = 0; i < 100; ++i) {
+        const double newDpr = (i % 2 == 0) ? 1.5 : 1.0;
+        // Simulate Windows scaling lParam rect by 1.5x every iteration (worst-case runaway).
+        poisonedSuggested = {
+            poisonedSuggested.x,
+            poisonedSuggested.y,
+            std::min(50000, static_cast<int>(std::lround(poisonedSuggested.width * 1.5))),
+            std::min(50000, static_cast<int>(std::lround(poisonedSuggested.height * 1.5))),
+        };
+        const PhysicalRect corrected = computePinDpiChangeRect(
+            img, kScale, newDpr, current, poisonedSuggested, kBorder);
+        const PhysicalSize expected = computePinWindowPhysicalSize(img, kScale, newDpr, kBorder);
+        ok &= expect(corrected.width == expected.width && corrected.height == expected.height,
+                     "computePinDpiChangeRect must ignore compounded suggestedRect dimensions");
+        current = corrected;
+    }
+
+    // Physical wheel zoom anchored at cursor point & Reset 100% centered on current rect
+    const PhysicalRect baseRect{3500, 300, 602, 402};
+    const PhysicalPoint cursorAnchor{3650, 400}; // ~25% across
+    const PhysicalRect zoomed =
+        computePinScalePhysicalRect(img, 2.0, 1.0, baseRect, cursorAnchor, 0.25, 0.25, kBorder);
+    const PhysicalSize expectedZoom = computePinWindowPhysicalSize(img, 2.0, 1.0, kBorder);
+    ok &= expect(zoomed.width == expectedZoom.width && zoomed.height == expectedZoom.height,
+                 "computePinScalePhysicalRect must match exact physical size at 200%");
+    const int expectedZoomX =
+        cursorAnchor.x - static_cast<int>(std::lround(0.25 * expectedZoom.width));
+    const int expectedZoomY =
+        cursorAnchor.y - static_cast<int>(std::lround(0.25 * expectedZoom.height));
+    ok &= expect(zoomed.x == expectedZoomX && zoomed.y == expectedZoomY,
+                 "Wheel zoom must keep cursor anchor pinned in physical coordinates");
+
+    const PhysicalRect reset =
+        computePinScalePhysicalRect(img, 1.0, 1.5, zoomed, std::nullopt, 0.5, 0.5, kBorder);
+    const PhysicalSize expectedReset = computePinWindowPhysicalSize(img, 1.0, 1.5, kBorder);
+    ok &= expect(reset.width == expectedReset.width && reset.height == expectedReset.height,
+                 "Reset 100% must restore exact physical size on 150% monitor");
+    const int zoomedCenterX = zoomed.x + zoomed.width / 2;
+    const int resetCenterX = reset.x + reset.width / 2;
+    ok &= expect(std::abs(zoomedCenterX - resetCenterX) <= 1,
+                 "Reset 100% must preserve physical center within 1 px");
 
     return ok;
 }
@@ -505,6 +757,9 @@ int main(int argc, char* argv[]) {
     bool ok = true;
     ok &= testPinScaleOpacityAndFilters();
     ok &= testPinInitialPlacement();
+    ok &= testPinWindowFirstPrinciplesSizing();
+    ok &= testPinMixedDpiSeamOscillationStress();
+    ok &= testPinAdversarialDpiChangeAndSeamZoom();
     ok &= testHotkeyParsingAndValidation();
     ok &= testAppSettingsThreeHotkeyPersistence();
     ok &= testCaptureShortcutParsingAndValidation();

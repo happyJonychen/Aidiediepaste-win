@@ -25,6 +25,9 @@ public:
     WinOcrService& operator=(const WinOcrService&) = delete;
 
     [[nodiscard]] std::vector<OcrLanguageInfo> availableLanguages() const override;
+    // Queries installed Windows.Media.Ocr languages on the calling background worker thread
+    // (initializes WinRT MTA for the call scope; never call from the GUI thread).
+    [[nodiscard]] static std::vector<OcrLanguageInfo> queryInstalledLanguagesOnWorkerThread();
     void recognizeAsync(OcrRequest request, OcrCallback onDone) override;
     void cancelPending(std::uint64_t newGeneration) override;
     void shutdown() override;

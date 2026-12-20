@@ -78,10 +78,21 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 ### Bundled in `imageformats/qjpeg.dll`
 - `libjpeg-turbo 3.2.1` (`BundledLibjpeg`) — `IJG AND BSD-3-Clause` (permissive, commercial-safe)
 
-## 4. Compliance Verification Checklist
+## 4. Offline OCR Runtime & PP-OCRv4 Models (Added in V0.5.0-P3)
+
+| Shipped File | Source & Pinned Version | Concluded License | SHA-256 (Verified by `fetch-ocr-assets.ps1`) | Compliance Mechanism |
+| :--- | :--- | :--- | :--- | :--- |
+| `onnxruntime.dll` | Official Microsoft NuGet `Microsoft.ML.OnnxRuntime 1.20.1` (`win-x64`, `.nupkg` SHA-256 `9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c`) | `MIT` | `4cb41e89b8bf30578e1dd95e9c40292d61974a4bfcd666409302c4f0c5aa8ce0` | Dynamically loaded via `LoadLibraryExW`; `THIRD_PARTY_LICENSES/ONNXRUNTIME-MIT.txt` shipped |
+| `ocr/ch_PP-OCRv4_det_infer.onnx` | PaddleOCR PP-OCRv4 Mobile (ONNX via `SWHL/RapidOCR`) | `Apache-2.0` | `d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9` | Attribution in `THIRD_PARTY_LICENSES/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt` + `LICENSE` |
+| `ocr/ch_PP-OCRv4_rec_infer.onnx` | PaddleOCR PP-OCRv4 Mobile (ONNX via `SWHL/RapidOCR`) | `Apache-2.0` | `48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b` | Attribution in `THIRD_PARTY_LICENSES/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt` + `LICENSE` |
+
+- **PE Import Closure (`dumpbin /dependents onnxruntime.dll`)**: Imports strictly `KERNEL32.dll`, `ADVAPI32.dll`, already-bundled MSVC CRT DLLs (`MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`), and Windows 10/11 OS API Sets (`api-ms-win-crt-*.dll`, `api-ms-win-core-path-l1-1-0.dll`). Zero OpenCV DLLs, zero `onnxruntime_providers_shared.dll`, and zero unaudited dependencies. Total audited portable binaries: **13**.
+
+## 5. Compliance Verification Checklist
 - [x] CMake enforces `TYPE == SHARED_LIBRARY` on `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`.
-- [x] `scripts/package-portable.ps1` enforces a strict fail-closed allowlist of deployed Qt & MSVC CRT DLLs/plugins.
-- [x] CI and Release workflows verify PE DLL closure (`dumpbin /dependents`) and `SHA256SUMS.txt` integrity automatically.
-- [x] `LICENSE` (Apache-2.0) and `THIRD_PARTY_LICENSES/` (`README.txt`, `LGPL-3.0-only.txt`, `GPL-3.0-only.txt`, `QT_BUNDLED_NOTICES.txt`) are bundled in every portable release.
+- [x] `scripts/package-portable.ps1` enforces a strict fail-closed allowlist of **13** deployed binaries (`Aidiediepaste.exe`, 6 Qt DLLs/plugins, 5 MSVC CRT DLLs, and `onnxruntime.dll`) plus both PP-OCRv4 ONNX models.
+- [x] `scripts/fetch-ocr-assets.ps1` enforces fail-closed SHA-256 verification on ONNX Runtime NuGet, `onnxruntime.dll`, and both PP-OCRv4 models.
+- [x] CI and Release workflows verify PE DLL closure (`dumpbin /dependents` across all 13 binaries including `onnxruntime.dll`) and `SHA256SUMS.txt` integrity automatically.
+- [x] `LICENSE` (Apache-2.0) and `THIRD_PARTY_LICENSES/` (`README.txt`, `LGPL-3.0-only.txt`, `GPL-3.0-only.txt`, `QT_BUNDLED_NOTICES.txt`, `ONNXRUNTIME-MIT.txt`, `PADDLEOCR-RAPIDOCR-APACHE-2.0.txt`) are bundled in every portable release.
 - [x] About dialog explicitly states Qt LGPLv3 usage, relinking freedom, and links to Qt 6.12.1 corresponding source.
 - [x] Zero GPL-only, AGPL, SSPL, Business Source License, or non-commercial dependencies.

@@ -89,6 +89,8 @@ Qt::CursorShape cursorForAnnotationHandle(core::AnnotationHandle handle) {
         return Qt::SizeVerCursor;
     case core::AnnotationHandle::BoxLeft:
     case core::AnnotationHandle::BoxRight:
+    case core::AnnotationHandle::TextLeft:
+    case core::AnnotationHandle::TextRight:
         return Qt::SizeHorCursor;
     case core::AnnotationHandle::Body:
     case core::AnnotationHandle::ArrowStart:
@@ -152,7 +154,19 @@ int CaptureOverlayWidget::physicalFontSizeToLogical(int physicalFontPx) const no
     const qreal scaleY = height() > 0
         ? static_cast<qreal>(monitor_.physicalBounds.height) / static_cast<qreal>(height())
         : monitor_.devicePixelRatio;
-    return std::max(10, static_cast<int>(std::lround(physicalFontPx / std::max(0.1, scaleY))));
+    return core::clampAnnotationFontSize(
+        static_cast<int>(std::lround(physicalFontPx / std::max(0.1, scaleY))));
+}
+
+int CaptureOverlayWidget::physicalWidthToLogical(int physicalWidthPx) const noexcept {
+    if (physicalWidthPx <= 0) {
+        return 0;
+    }
+    const qreal scaleX = width() > 0
+        ? static_cast<qreal>(monitor_.physicalBounds.width) / static_cast<qreal>(width())
+        : monitor_.devicePixelRatio;
+    return std::max(core::kMinTextWrapWidthLogicalPx,
+                    static_cast<int>(std::lround(physicalWidthPx / std::max(0.1, scaleX))));
 }
 
 void CaptureOverlayWidget::setSelectionVisual(core::PhysicalRect globalSelection,
@@ -389,7 +403,9 @@ void CaptureOverlayWidget::setSelectedAnnotationChrome(
 void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
                                            const QColor& textColor,
                                            int fontLogicalPixelSize,
-                                           const QString& initialText) {
+                                           core::TextFormatStyle textFormat,
+                                           const QString& initialText,
+                                           int initialWrapWidthLogical) {
     cancelInlineText();
 
     const core::PhysicalRect overlap = globalSelection_.intersected(monitor_.physicalBounds);
@@ -410,10 +426,22 @@ void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
         static_cast<int>(std::ceil(monitor_.globalPhysicalToLocalLogicalX(overlap.right())));
     const int selY2 =
         static_cast<int>(std::ceil(monitor_.globalPhysicalToLocalLogicalY(overlap.bottom())));
-    const QRect maxBounds(selX1, selY1, std::max(48, selX2 - selX1), std::max(24, selY2 - selY1));
+    const QRect selectionBounds(selX1,
+                                selY1,
+                                std::max(core::kMinTextWrapWidthLogicalPx, selX2 - selX1),
+                                std::max(24, selY2 - selY1));
+    const QRect monitorBounds =
+        rect().isValid() ? rect().adjusted(4, 4, -4, -4) : selectionBounds;
 
-    inlineTextEditor_ = new InlineTextEditor(
-        QPoint(clickX, clickY), maxBounds, textColor, fontLogicalPixelSize, this, initialText);
+    inlineTextEditor_ = new InlineTextEditor(QPoint(clickX, clickY),
+                                             selectionBounds,
+                                             monitorBounds,
+                                             textColor,
+                                             fontLogicalPixelSize,
+                                             textFormat,
+                                             this,
+                                             initialText,
+                                             initialWrapWidthLogical);
     connect(inlineTextEditor_,
             &InlineTextEditor::commitRequested,
             this,
@@ -426,13 +454,14 @@ void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
     inlineTextEditor_->show();
     inlineTextEditor_->raise();
     activateWindow();
-    inlineTextEditor_->setFocus(Qt::MouseFocusReason);
+    inlineTextEditor_->focusEditor(Qt::MouseFocusReason);
 }
 
 void CaptureOverlayWidget::updateInlineTextStyle(const QColor& textColor,
-                                                 int fontLogicalPixelSize) {
+                                                 int fontLogicalPixelSize,
+                                                 core::TextFormatStyle textFormat) {
     if (inlineTextEditor_) {
-        inlineTextEditor_->applyStyle(textColor, fontLogicalPixelSize);
+        inlineTextEditor_->applyStyle(textColor, fontLogicalPixelSize, textFormat);
     }
 }
 
@@ -445,7 +474,7 @@ void CaptureOverlayWidget::focusInlineTextEditor() {
         activateWindow();
     }
     if (!inlineTextHasFocus()) {
-        inlineTextEditor_->setFocus(Qt::OtherFocusReason);
+        inlineTextEditor_->focusEditor(Qt::OtherFocusReason);
     }
 }
 
@@ -458,6 +487,8 @@ std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineTex
     const QPoint originLogical = inlineTextEditor_->textOriginInParent();
     const QColor color = inlineTextEditor_->textColor();
     const int logicalFontPx = inlineTextEditor_->fontLogicalPixelSize();
+    const core::TextFormatStyle textFormat = inlineTextEditor_->textFormat();
+    const int wrapWidthLogical = inlineTextEditor_->effectiveWrapWidthLogical();
 
     inlineTextEditor_->hide();
     inlineTextEditor_->deleteLater();
@@ -470,10 +501,17 @@ std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineTex
         return std::nullopt;
     }
 
+    const qreal scaleX = width() > 0
+        ? static_cast<qreal>(monitor_.physicalBounds.width) / static_cast<qreal>(width())
+        : monitor_.devicePixelRatio;
     const qreal scaleY = height() > 0
         ? static_cast<qreal>(monitor_.physicalBounds.height) / static_cast<qreal>(height())
         : monitor_.devicePixelRatio;
-    const int physicalFontPx = std::max(8, static_cast<int>(std::lround(logicalFontPx * scaleY)));
+    const int physicalFontPx = std::max(
+        core::kMinAnnotationFontSizePx, static_cast<int>(std::lround(logicalFontPx * scaleY)));
+    const int physicalWrapW = wrapWidthLogical > 0
+        ? std::max(1, static_cast<int>(std::lround(wrapWidthLogical * scaleX)))
+        : 0;
 
     const core::PhysicalPoint anchorPhys = monitor_.localLogicalToGlobalPhysical(
         static_cast<double>(originLogical.x()), static_cast<double>(originLogical.y()));
@@ -489,6 +527,8 @@ std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineTex
     };
     annotation.fontPixelSize = physicalFontPx;
     annotation.fontFamily = "Segoe UI";
+    annotation.wrapWidthPx = physicalWrapW;
+    annotation.setFormatStyle(textFormat);
     annotation.measuredSize = AnnotationRenderer::measureTextPhysicalSize(annotation);
     return annotation;
 }
@@ -507,14 +547,7 @@ bool CaptureOverlayWidget::hasInlineTextEditor() const noexcept {
 }
 
 bool CaptureOverlayWidget::inlineTextHasFocus() const noexcept {
-    if (!inlineTextEditor_) {
-        return false;
-    }
-    if (inlineTextEditor_->hasFocus()) {
-        return true;
-    }
-    const QWidget* focused = QApplication::focusWidget();
-    return focused != nullptr && isInlineTextWidget(focused);
+    return inlineTextEditor_ && inlineTextEditor_->hasEditorFocus();
 }
 
 bool CaptureOverlayWidget::isInlineTextWidget(const QObject* obj) const noexcept {
@@ -747,6 +780,10 @@ void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(QPointF(tx1, ty1), QPointF(tx2, ty2)), 2.0, 2.0);
         }
+        if (!eff.isEmpty()) {
+            drawCircularHandle(core::textHandleCenter(*text, core::AnnotationHandle::TextLeft));
+            drawCircularHandle(core::textHandleCenter(*text, core::AnnotationHandle::TextRight));
+        }
     }
 
     painter.restore();
@@ -954,30 +991,6 @@ void CaptureOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
 void CaptureOverlayWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     emit pointerDoubleClicked(localEventToGlobalPhysical(event->position()), event->button());
     event->accept();
-}
-
-Qt::CursorShape cursorForAnnotationHandle(core::AnnotationHandle handle) {
-    switch (handle) {
-    case core::AnnotationHandle::BoxTopLeft:
-    case core::AnnotationHandle::BoxBottomRight:
-        return Qt::SizeFDiagCursor;
-    case core::AnnotationHandle::BoxTopRight:
-    case core::AnnotationHandle::BoxBottomLeft:
-        return Qt::SizeBDiagCursor;
-    case core::AnnotationHandle::BoxTop:
-    case core::AnnotationHandle::BoxBottom:
-        return Qt::SizeVerCursor;
-    case core::AnnotationHandle::BoxLeft:
-    case core::AnnotationHandle::BoxRight:
-        return Qt::SizeHorCursor;
-    case core::AnnotationHandle::Body:
-    case core::AnnotationHandle::ArrowStart:
-    case core::AnnotationHandle::ArrowEnd:
-        return Qt::SizeAllCursor;
-    case core::AnnotationHandle::None:
-        return Qt::CrossCursor;
-    }
-    return Qt::CrossCursor;
 }
 
 } // namespace aidiediepaste::ui

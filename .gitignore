@@ -26,5 +26,8 @@ compile_commands.json
 *.log
 *.tmp
 
+# Downloaded third-party OCR runtime & model cache (fetched via scripts/fetch-ocr-assets.ps1)
+/third_party/ocr-cache/
+
 # Agent files
 .agent/

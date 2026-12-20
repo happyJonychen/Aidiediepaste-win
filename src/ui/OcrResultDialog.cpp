@@ -1,5 +1,6 @@
 #include "ui/OcrResultDialog.h"
 
+#include "core/capture/FloatingUiPlacement.h"
 #include "core/config/AppSettings.h"
 #include "core/i18n/TranslationCatalog.h"
 #include "ui/ClipboardFileHelper.h"
@@ -21,6 +22,7 @@
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <QtLogging>
 
 #include <algorithm>
@@ -98,6 +100,10 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
             &OcrResultDialog::onLanguageActivated);
     topRow->addWidget(languageCombo_, 1);
 
+    engineBadge_ = new QLabel(this);
+    engineBadge_->setVisible(false);
+    topRow->addWidget(engineBadge_, 0, Qt::AlignVCenter);
+
     root->addLayout(topRow);
 
     // Center: editable text area for easy full or partial copying
@@ -152,7 +158,9 @@ OcrResultDialog::~OcrResultDialog() {
     releaseResources();
 }
 
-void OcrResultDialog::startRecognition(QImage image) {
+void OcrResultDialog::startRecognition(QImage image,
+                                       const QRect& anchorLogicalRect,
+                                       QScreen* targetScreen) {
     sourceImage_ = std::move(image);
     selectedLanguageTag_ = settings_.ocrLanguageTag();
 
@@ -162,7 +170,7 @@ void OcrResultDialog::startRecognition(QImage image) {
     }
 
     populateLanguageCombo();
-    positionOnActiveScreenIfNeeded();
+    positionForAnchorOrScreen(anchorLogicalRect, targetScreen);
 
     if (isMinimized()) {
         showNormal();
@@ -192,16 +200,19 @@ void OcrResultDialog::releaseResources() {
     ocrService_.cancelPending(requestGeneration_);
     isRecognizing_ = false;
     sourceImage_ = QImage();
+    ocrService_.releaseIdleResources();
     updateActionButtons();
 }
 
-void OcrResultDialog::positionOnActiveScreenIfNeeded() {
-    if (hasBeenPositioned_) {
-        return;
+void OcrResultDialog::positionForAnchorOrScreen(const QRect& anchorLogicalRect,
+                                                QScreen* targetScreen) {
+    QScreen* screen = targetScreen;
+    if (screen == nullptr && !anchorLogicalRect.isEmpty()) {
+        screen = QGuiApplication::screenAt(anchorLogicalRect.center());
     }
-    hasBeenPositioned_ = true;
-
-    QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
+    if (screen == nullptr) {
+        screen = QGuiApplication::screenAt(QCursor::pos());
+    }
     if (screen == nullptr) {
         screen = QGuiApplication::primaryScreen();
     }
@@ -211,6 +222,33 @@ void OcrResultDialog::positionOnActiveScreenIfNeeded() {
 
     const QRect avail = screen->availableGeometry();
     const QSize sz = size();
+
+    if (!anchorLogicalRect.isEmpty()) {
+        const core::LogicalRect anchor{
+            anchorLogicalRect.x(),
+            anchorLogicalRect.y(),
+            anchorLogicalRect.width(),
+            anchorLogicalRect.height(),
+        };
+        const core::LogicalRect mon{avail.x(), avail.y(), avail.width(), avail.height()};
+        const core::LogicalRect placed = core::computeOcrSidePanelRect(
+            anchor, core::LogicalRect{}, sz.width(), sz.height(), mon, 10, 8);
+        if (windowHandle() == nullptr) {
+            createWinId();
+        }
+        if (windowHandle() != nullptr && windowHandle()->screen() != screen) {
+            windowHandle()->setScreen(screen);
+        }
+        move(placed.x, placed.y);
+        hasBeenPositioned_ = true;
+        return;
+    }
+
+    if (hasBeenPositioned_) {
+        return;
+    }
+    hasBeenPositioned_ = true;
+
     const int x = avail.x() + std::max(0, (avail.width() - sz.width()) / 2);
     const int y = avail.y() + std::max(0, (avail.height() - sz.height()) / 2);
     move(x, y);
@@ -257,6 +295,10 @@ void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
 
     isRecognizing_ = false;
 
+    if (result.engineKind != platform::OcrEngineKind::None) {
+        activeEngine_ = result.engineKind;
+    }
+
     if (!result.availableLanguages.empty() ||
         result.errorKind == platform::OcrErrorKind::NoLanguagePackInstalled) {
         availableLanguages_ = std::move(result.availableLanguages);
@@ -291,6 +333,7 @@ void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
         }
     }
 
+    updateEngineTag();
     updateStatusLabel();
     updateActionButtons();
 }
@@ -389,6 +432,27 @@ void OcrResultDialog::updateActionButtons() {
     copyAndCloseButton_->setEnabled(canCopy);
 }
 
+void OcrResultDialog::updateEngineTag() {
+    if (engineBadge_ == nullptr) {
+        return;
+    }
+    if (activeEngine_ == platform::OcrEngineKind::RapidOcr) {
+        engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagRapid));
+        engineBadge_->setStyleSheet(QStringLiteral(
+            "QLabel { background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; "
+            "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
+        engineBadge_->setVisible(true);
+    } else if (activeEngine_ == platform::OcrEngineKind::WindowsOcr) {
+        engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagWindows));
+        engineBadge_->setStyleSheet(QStringLiteral(
+            "QLabel { background-color: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; "
+            "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
+        engineBadge_->setVisible(true);
+    } else {
+        engineBadge_->setVisible(false);
+    }
+}
+
 void OcrResultDialog::updateStatusLabel() {
     switch (statusKind_) {
     case StatusKind::Idle:
@@ -459,6 +523,7 @@ void OcrResultDialog::retranslateUi() {
     copyAllButton_->setText(localization_.tr(core::TextKey::OcrButtonCopyAll));
     copyAndCloseButton_->setText(localization_.tr(core::TextKey::OcrButtonCopyAndClose));
     closeButton_->setText(localization_.tr(core::TextKey::QtButtonClose));
+    updateEngineTag();
     updateStatusLabel();
 }
 

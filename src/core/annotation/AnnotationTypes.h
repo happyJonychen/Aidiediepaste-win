@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -191,6 +192,71 @@ struct ArrowAnnotation {
     [[nodiscard]] constexpr bool operator==(const ArrowAnnotation&) const noexcept = default;
 };
 
+inline constexpr int kMinAnnotationFontSizePx = 8;
+inline constexpr int kMaxAnnotationFontSizePx = 144;
+inline constexpr int kDefaultAnnotationFontSizePx = 18;
+inline constexpr int kMinTextWrapWidthLogicalPx = 48;
+
+[[nodiscard]] constexpr int clampAnnotationFontSize(int sizePx) noexcept {
+    return std::clamp(sizePx, kMinAnnotationFontSizePx, kMaxAnnotationFontSizePx);
+}
+
+// Parses trimmed ASCII positive integer font size (optional trailing case-insensitive "px"),
+// clamping valid positive integers to [8, 144]. Returns std::nullopt on empty, zero, negative,
+// or non-numeric input.
+[[nodiscard]] constexpr std::optional<int> parseCustomFontSize(std::string_view text) noexcept {
+    const auto isWs = [](char ch) noexcept {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+    while (!text.empty() && isWs(text.front())) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && isWs(text.back())) {
+        text.remove_suffix(1);
+    }
+    if (text.size() >= 2u) {
+        const char c1 = text[text.size() - 2u];
+        const char c2 = text[text.size() - 1u];
+        if ((c1 == 'p' || c1 == 'P') && (c2 == 'x' || c2 == 'X')) {
+            text.remove_suffix(2);
+            while (!text.empty() && isWs(text.back())) {
+                text.remove_suffix(1);
+            }
+        }
+    }
+    if (text.empty()) {
+        return std::nullopt;
+    }
+
+    int value = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+        const int digit = ch - '0';
+        if (value <= kMaxAnnotationFontSizePx) {
+            value = value * 10 + digit;
+        }
+    }
+    if (value <= 0) {
+        return std::nullopt;
+    }
+    return clampAnnotationFontSize(value);
+}
+
+struct TextFormatStyle {
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strikethrough = false;
+
+    [[nodiscard]] constexpr bool anyActive() const noexcept {
+        return bold || italic || underline || strikethrough;
+    }
+
+    [[nodiscard]] constexpr bool operator==(const TextFormatStyle&) const noexcept = default;
+};
+
 struct TextAnnotation {
     PhysicalPoint anchor; // Top-left in global physical pixels
     std::string utf8Text;
@@ -198,6 +264,22 @@ struct TextAnnotation {
     int fontPixelSize = 24; // Physical pixel font height
     std::string fontFamily = "Segoe UI";
     PhysicalSize measuredSize{0, 0}; // Exact physical text box size populated by UI renderer
+    int wrapWidthPx = 0;             // 0 = auto-expand width; > 0 = explicit wrapped width in physical px
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strikethrough = false;
+
+    [[nodiscard]] constexpr TextFormatStyle formatStyle() const noexcept {
+        return {bold, italic, underline, strikethrough};
+    }
+
+    constexpr void setFormatStyle(TextFormatStyle fmt) noexcept {
+        bold = fmt.bold;
+        italic = fmt.italic;
+        underline = fmt.underline;
+        strikethrough = fmt.strikethrough;
+    }
 
     [[nodiscard]] bool operator==(const TextAnnotation&) const noexcept = default;
 };
@@ -267,7 +349,10 @@ using AnnotationItem =
         return {};
     }
     if (!text.measuredSize.isEmpty()) {
-        return {text.anchor.x, text.anchor.y, text.measuredSize.width, text.measuredSize.height};
+        const int boxW = (text.wrapWidthPx > 0)
+            ? std::max(text.wrapWidthPx, text.measuredSize.width)
+            : text.measuredSize.width;
+        return {text.anchor.x, text.anchor.y, boxW, text.measuredSize.height};
     }
 
     int lines = 1;
@@ -283,8 +368,10 @@ using AnnotationItem =
         }
     }
     maxLineChars = std::max(maxLineChars, currentLineChars);
-    const int px = std::max(8, text.fontPixelSize);
-    const int estW = std::max(px * 2, maxLineChars * px + px);
+    const int px = std::max(kMinAnnotationFontSizePx, text.fontPixelSize);
+    const int estW = (text.wrapWidthPx > 0)
+        ? text.wrapWidthPx
+        : std::max(px * 2, maxLineChars * px + px);
     const int estH = static_cast<int>(std::ceil(lines * px * 1.45));
     return {text.anchor.x, text.anchor.y, estW, estH};
 }

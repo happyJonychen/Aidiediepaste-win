@@ -5,7 +5,7 @@
 #include "platform/windows/SingleInstanceGuard.h"
 #include "platform/windows/WinClipboardService.h"
 #include "platform/windows/WinHotkeyManager.h"
-#include "platform/windows/WinOcrService.h"
+#include "platform/windows/HybridOcrService.h"
 #include "platform/windows/WinPinWindowHelper.h"
 #include "platform/windows/WinStartupManager.h"
 #include "platform/windows/WinSubElementDetector.h"
@@ -69,10 +69,16 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinClipboardService clipboardService;
     aidiediepaste::platform::WinPinWindowHelper pinWindowHelper;
     aidiediepaste::platform::WinStartupManager startupManager;
-    aidiediepaste::platform::WinOcrService ocrService;
+    aidiediepaste::platform::HybridOcrService ocrService;
 
     aidiediepaste::ui::CaptureController captureController(
-        settings, localization, screenCapturer, windowDetector, subElementDetector, clipboardService);
+        settings,
+        localization,
+        screenCapturer,
+        windowDetector,
+        subElementDetector,
+        clipboardService,
+        ocrService);
     aidiediepaste::ui::PinManager pinManager(
         settings, localization, clipboardService, pinWindowHelper);
     aidiediepaste::ui::OcrResultDialog ocrDialog(settings, localization, ocrService);
@@ -130,10 +136,6 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::CaptureController::pinImageReady,
                      &pinManager,
                      &aidiediepaste::ui::PinManager::pinFromCapture);
-    QObject::connect(&captureController,
-                     &aidiediepaste::ui::CaptureController::ocrImageReady,
-                     &ocrDialog,
-                     &aidiediepaste::ui::OcrResultDialog::startRecognition);
     QObject::connect(&pinManager,
                      &aidiediepaste::ui::PinManager::ocrImageReady,
                      &ocrDialog,

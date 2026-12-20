@@ -587,6 +587,7 @@ struct AsyncWaitState {
     result.recognizedText = core::joinOcrLines(linesOfWords);
     result.ok = true;
     result.errorKind = OcrErrorKind::None;
+    result.engineKind = OcrEngineKind::WindowsOcr;
     return result;
 }
 
@@ -603,6 +604,30 @@ WinOcrService::~WinOcrService() {
 std::vector<OcrLanguageInfo> WinOcrService::availableLanguages() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return cachedLanguages_;
+}
+
+std::vector<OcrLanguageInfo> WinOcrService::queryInstalledLanguagesOnWorkerThread() {
+    const HRESULT initHr = ::RoInitialize(RO_INIT_MULTITHREADED);
+    const bool shouldUninit = SUCCEEDED(initHr);
+    if (FAILED(initHr) && initHr != RPC_E_CHANGED_MODE) {
+        return {};
+    }
+
+    std::vector<OcrLanguageInfo> langs;
+    {
+        ComPtr<ABI::Windows::Media::Ocr::IOcrEngineStatics> ocrStatics;
+        if (SUCCEEDED(::RoGetActivationFactory(
+                HStringReference(RuntimeClass_Windows_Media_Ocr_OcrEngine).Get(),
+                IID_PPV_ARGS(&ocrStatics))) &&
+            ocrStatics) {
+            langs = queryAvailableLanguages(ocrStatics.Get());
+        }
+    }
+
+    if (shouldUninit) {
+        ::RoUninitialize();
+    }
+    return langs;
 }
 
 void WinOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {

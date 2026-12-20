@@ -22,6 +22,8 @@ enum class AnnotationHandle {
     BoxBottomRight,
     ArrowStart,
     ArrowEnd,
+    TextLeft,
+    TextRight,
 };
 
 struct AnnotationHitResult {
@@ -51,8 +53,15 @@ struct AnnotationHitResult {
     return handle == AnnotationHandle::ArrowStart || handle == AnnotationHandle::ArrowEnd;
 }
 
+[[nodiscard]] constexpr bool isTextResizeHandle(AnnotationHandle handle) noexcept {
+    return handle == AnnotationHandle::TextLeft || handle == AnnotationHandle::TextRight;
+}
+
 [[nodiscard]] PhysicalPoint boxHandleCenter(const BoxAnnotation& box,
                                             AnnotationHandle handle) noexcept;
+
+[[nodiscard]] PhysicalPoint textHandleCenter(const TextAnnotation& text,
+                                             AnnotationHandle handle) noexcept;
 
 [[nodiscard]] AnnotationHandle hitTestAnnotationHandles(const AnnotationItem& item,
                                                         PhysicalPoint pt,
@@ -86,5 +95,13 @@ struct AnnotationHitResult {
                                                 AnnotationHandle handle,
                                                 PhysicalPoint targetPt,
                                                 const PhysicalRect& clampBounds) noexcept;
+
+// Resizes committed TextAnnotation wrapWidthPx via TextLeft (pins right edge) or TextRight
+// (pins left edge), clamped within clampBounds and enforcing minWidthPx.
+[[nodiscard]] TextAnnotation resizeTextWidthByHandle(const TextAnnotation& original,
+                                                     AnnotationHandle handle,
+                                                     PhysicalPoint targetPt,
+                                                     const PhysicalRect& clampBounds,
+                                                     int minWidthPx) noexcept;
 
 } // namespace aidiediepaste::core

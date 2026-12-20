@@ -1,0 +1,24 @@
+PaddleOCR (PP-OCRv4 Mobile) & RapidOCR ONNX Model Attribution
+=============================================================
+
+Shipped Model Files (under ocr/):
+  - ocr/ch_PP-OCRv4_det_infer.onnx  (PP-OCRv4 mobile text detection)
+  - ocr/ch_PP-OCRv4_rec_infer.onnx  (PP-OCRv4 mobile text recognition)
+
+Upstream Projects:
+  - PaddleOCR (Baidu, Inc.): https://github.com/PaddlePaddle/PaddleOCR
+    Licensed under the Apache License, Version 2.0.
+  - RapidOCR (RapidAI / SWHL): https://github.com/RapidAI/RapidOCR
+    ONNX-converted PP-OCRv4 inference models distributed at:
+    https://huggingface.co/SWHL/RapidOCR
+    Licensed under the Apache License, Version 2.0.
+
+License:
+  Both PaddleOCR and RapidOCR are licensed under the Apache License, Version 2.0
+  (SPDX: Apache-2.0). The full text of the Apache License, Version 2.0 is
+  included in ../LICENSE at the root of this distribution.
+
+  Unless required by applicable law or agreed to in writing, software and models
+  distributed under the License are distributed on an "AS IS" BASIS, WITHOUT
+  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See ../LICENSE
+  for the specific language governing permissions and limitations under the License.

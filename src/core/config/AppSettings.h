@@ -81,6 +81,9 @@ public:
     [[nodiscard]] ArrowLinePreset annotationArrowLinePreset() const;
     void setAnnotationArrowLinePreset(ArrowLinePreset preset);
 
+    [[nodiscard]] TextFormatStyle annotationTextFormat() const;
+    void setAnnotationTextFormat(TextFormatStyle format);
+
     // Typed OCR preferences (persisted under [Ocr]/language, default "auto").
     [[nodiscard]] std::string ocrLanguageTag() const;
     void setOcrLanguageTag(std::string_view tag);

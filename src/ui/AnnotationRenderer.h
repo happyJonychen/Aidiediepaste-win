@@ -4,8 +4,10 @@
 #include "core/annotation/AnnotationTypes.h"
 #include "core/capture/GeometryTypes.h"
 
+#include <QFont>
 #include <QImage>
 #include <QPainter>
+#include <QString>
 
 #include <cstddef>
 #include <optional>
@@ -18,6 +20,12 @@ class MosaicCache;
 // and final Copy/Save flattening (CaptureController::composeCroppedSelection) for 100% WYSIWYG.
 class AnnotationRenderer {
 public:
+    // Shared exact QFont builder used by InlineTextEditor, measureTextPhysicalSize(), and renderText().
+    [[nodiscard]] static QFont buildTextFont(
+        int pixelSize,
+        core::TextFormatStyle format = {},
+        const QString& primaryFamily = QStringLiteral("Segoe UI"));
+
     [[nodiscard]] static core::PhysicalSize measureTextPhysicalSize(
         const core::TextAnnotation& text);
 

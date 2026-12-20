@@ -10,6 +10,7 @@
 #include <QPalette>
 #include <QPen>
 #include <QPolygonF>
+#include <QStringList>
 #include <QTextDocument>
 #include <QTextOption>
 
@@ -119,6 +120,25 @@ void renderArrow(QPainter& painter,
     painter.restore();
 }
 
+void configureTextDocument(QTextDocument& doc, const core::TextAnnotation& text) {
+    const QFont font = AnnotationRenderer::buildTextFont(
+        text.fontPixelSize,
+        text.formatStyle(),
+        QString::fromStdString(text.fontFamily));
+
+    doc.setDocumentMargin(0.0);
+    doc.setDefaultFont(font);
+    QTextOption opt = doc.defaultTextOption();
+    opt.setWrapMode(text.wrapWidthPx > 0 ? QTextOption::WrapAtWordBoundaryOrAnywhere
+                                         : QTextOption::NoWrap);
+    doc.setDefaultTextOption(opt);
+    doc.setPlainText(QString::fromUtf8(text.utf8Text.data(),
+                                       static_cast<qsizetype>(text.utf8Text.size())));
+    if (text.wrapWidthPx > 0) {
+        doc.setTextWidth(static_cast<qreal>(text.wrapWidthPx));
+    }
+}
+
 void renderText(QPainter& painter,
                 const core::TextAnnotation& text,
                 core::PhysicalPoint origin) {
@@ -126,18 +146,10 @@ void renderText(QPainter& painter,
         return;
     }
 
-    QFont font(QString::fromStdString(text.fontFamily));
-    font.setPixelSize(std::max(1, text.fontPixelSize));
-
-    // Using QTextDocument matches QPlainTextEdit's exact CJK/Latin baseline & multiline spacing.
+    // Using QTextDocument with the exact same QFont + WrapMode as InlineTextEditor preserves
+    // pixel-for-pixel CJK/Latin baseline, wrapping, and formatting parity.
     QTextDocument doc;
-    doc.setDocumentMargin(0.0);
-    doc.setDefaultFont(font);
-    QTextOption opt = doc.defaultTextOption();
-    opt.setWrapMode(QTextOption::NoWrap);
-    doc.setDefaultTextOption(opt);
-    doc.setPlainText(QString::fromUtf8(text.utf8Text.data(),
-                                       static_cast<qsizetype>(text.utf8Text.size())));
+    configureTextDocument(doc, text);
 
     painter.save();
     painter.setRenderHint(QPainter::TextAntialiasing, true);
@@ -220,27 +232,42 @@ void renderMosaic(QPainter& painter,
 
 } // namespace
 
+QFont AnnotationRenderer::buildTextFont(int pixelSize,
+                                        core::TextFormatStyle format,
+                                        const QString& primaryFamily) {
+    QFont font;
+    QStringList families;
+    if (!primaryFamily.isEmpty()) {
+        families << primaryFamily;
+    } else {
+        families << QStringLiteral("Segoe UI");
+    }
+    if (families.front().compare(QStringLiteral("Microsoft YaHei UI"), Qt::CaseInsensitive) != 0) {
+        families << QStringLiteral("Microsoft YaHei UI");
+    }
+    font.setFamilies(families);
+    font.setPixelSize(std::max(1, pixelSize));
+    font.setBold(format.bold);
+    font.setItalic(format.italic);
+    font.setUnderline(format.underline);
+    font.setStrikeOut(format.strikethrough);
+    return font;
+}
+
 core::PhysicalSize AnnotationRenderer::measureTextPhysicalSize(const core::TextAnnotation& text) {
     if (text.utf8Text.empty() || text.fontPixelSize <= 0) {
         return {};
     }
 
-    QFont font(QString::fromStdString(text.fontFamily));
-    font.setPixelSize(std::max(1, text.fontPixelSize));
-
     QTextDocument doc;
-    doc.setDocumentMargin(0.0);
-    doc.setDefaultFont(font);
-    QTextOption opt = doc.defaultTextOption();
-    opt.setWrapMode(QTextOption::NoWrap);
-    doc.setDefaultTextOption(opt);
-    doc.setPlainText(QString::fromUtf8(text.utf8Text.data(),
-                                       static_cast<qsizetype>(text.utf8Text.size())));
+    configureTextDocument(doc, text);
 
     const QSizeF sz = doc.size();
+    const int measuredW = std::max(1, static_cast<int>(std::ceil(sz.width())));
+    const int measuredH = std::max(1, static_cast<int>(std::ceil(sz.height())));
     return {
-        std::max(1, static_cast<int>(std::ceil(sz.width()))),
-        std::max(1, static_cast<int>(std::ceil(sz.height()))),
+        text.wrapWidthPx > 0 ? std::max(text.wrapWidthPx, measuredW) : measuredW,
+        measuredH,
     };
 }
 

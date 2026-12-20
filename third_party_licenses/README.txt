@@ -58,3 +58,26 @@ under the Microsoft Visual Studio License Terms (REDIST.TXT). They are NOT
 licensed under the Apache-2.0 or LGPLv3 licenses; do not modify, disassemble,
 or redistribute them except as permitted by the Microsoft Visual Studio
 License Terms.
+
+3. ONNX Runtime (MIT License)
+-----------------------------
+For built-in offline OCR inference, this distribution bundles the unmodified
+CPU-only Windows x64 shared library from the official Microsoft.ML.OnnxRuntime
+1.20.1 NuGet package, dynamically loaded at runtime only when OCR is invoked:
+
+  - onnxruntime.dll  (Microsoft.ML.OnnxRuntime 1.20.1 — MIT)
+
+Full License Notice Included in This Directory:
+  - ONNXRUNTIME-MIT.txt
+
+4. PaddleOCR PP-OCRv4 / RapidOCR ONNX Models (Apache-2.0)
+---------------------------------------------------------
+For high-accuracy offline Chinese/English text detection and recognition, this
+distribution bundles unmodified PP-OCRv4 mobile inference models converted to
+ONNX by RapidAI/RapidOCR:
+
+  - ocr/ch_PP-OCRv4_det_infer.onnx  (PaddleOCR PP-OCRv4 / RapidOCR — Apache-2.0)
+  - ocr/ch_PP-OCRv4_rec_infer.onnx  (PaddleOCR PP-OCRv4 / RapidOCR — Apache-2.0)
+
+Full Attribution & License Notice Included in This Directory:
+  - PADDLEOCR-RAPIDOCR-APACHE-2.0.txt (full Apache-2.0 text in ../LICENSE)

@@ -7,6 +7,7 @@
 #include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
 #include "core/hotkeys/HotkeyBinding.h"
+#include "platform/IOcrService.h"
 #include "platform/IScreenCapturer.h"
 #include "ui/CaptureHistoryStorage.h"
 
@@ -39,6 +40,7 @@ namespace aidiediepaste::ui {
 class ActionTooltip;
 class AnnotationStyleBar;
 class CaptureActionBar;
+class CaptureOcrPanel;
 class CaptureOverlayWidget;
 class LocalizationManager;
 
@@ -56,6 +58,7 @@ public:
                       platform::IWindowDetector& windowDetector,
                       platform::ISubElementDetector& subElementDetector,
                       platform::IClipboardService& clipboard,
+                      platform::IOcrService& ocrService,
                       QObject* parent = nullptr);
     ~CaptureController() override;
 
@@ -89,7 +92,6 @@ signals:
     void pinImageReady(const QImage& image,
                        const QRect& selectionLogicalDesktop,
                        QScreen* targetScreen);
-    void ocrImageReady(const QImage& image);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -151,7 +153,8 @@ private:
         const std::optional<QColor>& newColor,
         std::optional<int> newStrokeLogical,
         std::optional<int> newFontLogical,
-        std::optional<core::ArrowLinePreset> newArrowPreset = std::nullopt);
+        std::optional<core::ArrowLinePreset> newArrowPreset = std::nullopt,
+        std::optional<core::TextFormatStyle> newTextFormat = std::nullopt);
     void validateSelectionAfterHistoryChange();
     void performUndo();
     void performRedo();
@@ -169,6 +172,10 @@ private:
     void commitSave();
     void commitPin();
     void commitOcr();
+    void repositionOcrPanel();
+    void closeOcrPanel(bool restoreOverlayFocus);
+    void restoreFocusToActiveOverlay();
+    void handleOcrRecognitionFinished(std::uint64_t generation, platform::OcrResultData result);
     void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
 
     core::AppSettings& settings_;
@@ -177,6 +184,7 @@ private:
     platform::IWindowDetector& windowDetector_;
     platform::ISubElementDetector& subElementDetector_;
     platform::IClipboardService& clipboard_;
+    platform::IOcrService& ocrService_;
 
     core::CaptureSession session_;
     core::AnnotationDocument annotationDoc_;
@@ -186,7 +194,8 @@ private:
     QColor annotationColor_{0xEF, 0x44, 0x44};
     int strokeWidthLogical_ = 4;
     core::ArrowLinePreset arrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
-    int fontSizeLogical_ = 18;
+    core::TextFormatStyle textFormat_{};
+    int fontSizeLogical_ = core::kDefaultAnnotationFontSizePx;
     int mosaicBlockSizePx_ = 12;
     int mosaicBrushWidthLogical_ = 28;
     core::MosaicShape mosaicShape_ = core::MosaicShape::Brush;
@@ -211,6 +220,8 @@ private:
     QPointer<ActionTooltip> tooltip_;
     QPointer<CaptureActionBar> actionBar_;
     QPointer<AnnotationStyleBar> styleBar_;
+    QPointer<CaptureOcrPanel> ocrPanel_;
+    std::uint64_t ocrRequestGeneration_ = 0;
 
     // Run-scoped disk-backed capture history (metadata & editable vector annotations only in RAM)
     core::CaptureHistoryStore historyStore_;

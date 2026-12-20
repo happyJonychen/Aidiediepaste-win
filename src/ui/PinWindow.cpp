@@ -9,10 +9,10 @@
 
 #include <QAction>
 #include <QContextMenuEvent>
-#include <QCursor>
 #include <QFont>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QHideEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -32,8 +32,20 @@
 namespace aidiediepaste::ui {
 namespace {
 
-constexpr int kBorderPx = 1;
+constexpr int kBorderPx = core::kDefaultPinBorderLogicalPx;
 constexpr int kHudDurationMs = 900;
+
+struct ScopedBool {
+    bool& flag;
+    bool previous = false;
+
+    explicit ScopedBool(bool& target) noexcept : flag(target), previous(target) {
+        flag = true;
+    }
+    ~ScopedBool() { flag = previous; }
+    ScopedBool(const ScopedBool&) = delete;
+    ScopedBool& operator=(const ScopedBool&) = delete;
+};
 
 // Scans alpha channel only if format supports alpha; returns true on first non-opaque pixel.
 bool hasTransparentPixels(const QImage& image) {
@@ -118,7 +130,10 @@ PinWindow::PinWindow(QImage image,
         }
     }
 
-    setGeometry(QRect(initialTopLeftLogical, winSize));
+    {
+        const ScopedBool guard(applyingGeometry_);
+        setGeometry(QRect(initialTopLeftLogical, winSize));
+    }
 }
 
 void PinWindow::ensureTopmostStyle() {
@@ -138,12 +153,15 @@ double PinWindow::currentScreenDpr() const noexcept {
 }
 
 QSize PinWindow::computeWindowLogicalSize(double scale, double dpr) const noexcept {
-    const double safeDpr = dpr > 0.1 ? dpr : 1.0;
-    const int contentW = std::max(
-        16, static_cast<int>(std::lround(static_cast<double>(image_.width()) * scale / safeDpr)));
-    const int contentH = std::max(
-        16, static_cast<int>(std::lround(static_cast<double>(image_.height()) * scale / safeDpr)));
-    return {contentW + kBorderPx * 2, contentH + kBorderPx * 2};
+    const core::PinWindowLogicalSize sz =
+        core::computePinWindowLogicalSize(imagePhysicalSize(), scale, dpr, kBorderPx);
+    return {sz.width, sz.height};
+}
+
+void PinWindow::clearDragState() noexcept {
+    dragging_ = false;
+    dragMonitors_.clear();
+    lastAppliedPhysicalRect_.reset();
 }
 
 void PinWindow::showEvent(QShowEvent* event) {
@@ -157,30 +175,79 @@ void PinWindow::showEvent(QShowEvent* event) {
     }
 }
 
+void PinWindow::hideEvent(QHideEvent* event) {
+    clearDragState();
+    QWidget::hideEvent(event);
+}
+
+bool PinWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
+    if (eventType == "windows_generic_MSG" && message != nullptr) {
+        platform::DpiChangedEvent dpiEvent{};
+        if (pinHelper_.tryParseDpiChangedMessage(message, dpiEvent)) {
+            if (result != nullptr) {
+                *result = 0;
+            }
+            // During drag or programmatic physical placement, discard Windows's suggestedRect
+            // so WM_DPICHANGED can never compound scaling across mixed-DPI monitor seams;
+            // the accompanying WM_WINDOWPOSCHANGED syncs Qt's screen & backing store cleanly.
+            if (applyingGeometry_ || dragging_) {
+                return true;
+            }
+
+            // Stationary pin (e.g., OS display scaling change or Win+Shift+Arrow):
+            // recompute exact physical dimensions from immutable (imagePhysSize, scale_, newDpr).
+            const std::uintptr_t nativeId = static_cast<std::uintptr_t>(winId());
+            const auto currentPhys = pinHelper_.windowPhysicalRect(nativeId);
+            const core::PhysicalRect targetRect = core::computePinDpiChangeRect(
+                imagePhysicalSize(),
+                scale_,
+                dpiEvent.newDpr,
+                currentPhys.value_or(core::PhysicalRect{}),
+                dpiEvent.suggestedPhysicalRect,
+                kBorderPx);
+            if (!targetRect.isEmpty()) {
+                {
+                    const ScopedBool guard(applyingGeometry_);
+                    pinHelper_.setWindowPhysicalRect(nativeId, targetRect, false);
+                }
+                update();
+            }
+            return true;
+        }
+    }
+    return QWidget::nativeEvent(eventType, message, result);
+}
+
 void PinWindow::onScreenChanged(QScreen* newScreen) {
-    if (adjustingForDpr_ || newScreen == nullptr) {
+    if (applyingGeometry_ || dragging_ || newScreen == nullptr) {
         return;
     }
-    adjustingForDpr_ = true;
 
     const double dpr =
         newScreen->devicePixelRatio() > 0.1 ? newScreen->devicePixelRatio() : 1.0;
-    const QSize desiredSize = computeWindowLogicalSize(scale_, dpr);
-    if (size() != desiredSize) {
-        if (dragging_) {
-            const QPoint cursorGlobal = QCursor::pos();
-            const int newX =
-                cursorGlobal.x() - static_cast<int>(std::lround(dragRatioX_ * desiredSize.width()));
-            const int newY = cursorGlobal.y() -
-                             static_cast<int>(std::lround(dragRatioY_ * desiredSize.height()));
-            setGeometry(QRect(QPoint(newX, newY), desiredSize));
-        } else {
-            resize(desiredSize);
+    const std::uintptr_t nativeId = static_cast<std::uintptr_t>(winId());
+    if (const auto currentPhys = pinHelper_.windowPhysicalRect(nativeId)) {
+        const core::PhysicalSize targetSize =
+            core::computePinWindowPhysicalSize(imagePhysicalSize(), scale_, dpr, kBorderPx);
+        if (currentPhys->width != targetSize.width || currentPhys->height != targetSize.height) {
+            const core::PhysicalRect targetRect = core::computePinDpiChangeRect(
+                imagePhysicalSize(), scale_, dpr, *currentPhys, {}, kBorderPx);
+            if (!targetRect.isEmpty()) {
+                {
+                    const ScopedBool guard(applyingGeometry_);
+                    pinHelper_.setWindowPhysicalRect(nativeId, targetRect, false);
+                }
+                update();
+            }
         }
+        return;
     }
 
-    ensureTopmostStyle();
-    adjustingForDpr_ = false;
+    const QSize desiredSize = computeWindowLogicalSize(scale_, dpr);
+    if (size() != desiredSize) {
+        const ScopedBool guard(applyingGeometry_);
+        resize(desiredSize);
+    }
 }
 
 void PinWindow::paintEvent(QPaintEvent* /*event*/) {
@@ -236,8 +303,26 @@ void PinWindow::paintEvent(QPaintEvent* /*event*/) {
 void PinWindow::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
         dragging_ = true;
-        dragRatioX_ = width() > 0 ? std::clamp(event->position().x() / width(), 0.0, 1.0) : 0.5;
-        dragRatioY_ = height() > 0 ? std::clamp(event->position().y() / height(), 0.0, 1.0) : 0.5;
+        dragMonitors_ = pinHelper_.enumerateMonitors();
+        lastAppliedPhysicalRect_.reset();
+
+        const auto cursorPhys = pinHelper_.currentCursorPhysicalPos();
+        const auto winPhys = pinHelper_.windowPhysicalRect(static_cast<std::uintptr_t>(winId()));
+        if (cursorPhys.has_value() && winPhys.has_value() && !winPhys->isEmpty()) {
+            dragRatioX_ = std::clamp(
+                static_cast<double>(cursorPhys->x - winPhys->x) / static_cast<double>(winPhys->width),
+                0.0,
+                1.0);
+            dragRatioY_ = std::clamp(
+                static_cast<double>(cursorPhys->y - winPhys->y) / static_cast<double>(winPhys->height),
+                0.0,
+                1.0);
+        } else {
+            dragRatioX_ = width() > 0 ? std::clamp(event->position().x() / width(), 0.0, 1.0) : 0.5;
+            dragRatioY_ =
+                height() > 0 ? std::clamp(event->position().y() / height(), 0.0, 1.0) : 0.5;
+        }
+
         raise();
         activateWindow();
         setFocus(Qt::MouseFocusReason);
@@ -248,11 +333,52 @@ void PinWindow::mousePressEvent(QMouseEvent* event) {
 }
 
 void PinWindow::mouseMoveEvent(QMouseEvent* event) {
-    if (dragging_ && (event->buttons() & Qt::LeftButton)) {
+    if (dragging_) {
+        if ((event->buttons() & Qt::LeftButton) == 0) {
+            clearDragState();
+            QWidget::mouseMoveEvent(event);
+            return;
+        }
+
+        if (const auto cursorPhys = pinHelper_.currentCursorPhysicalPos()) {
+            const core::PinDragPlacement placement = core::computePinDragPlacement(
+                imagePhysicalSize(),
+                scale_,
+                *cursorPhys,
+                dragRatioX_,
+                dragRatioY_,
+                dragMonitors_,
+                kBorderPx);
+            if (!lastAppliedPhysicalRect_.has_value() ||
+                *lastAppliedPhysicalRect_ != placement.physicalBounds) {
+                bool applied = false;
+                {
+                    const ScopedBool guard(applyingGeometry_);
+                    applied = pinHelper_.setWindowPhysicalRect(
+                        static_cast<std::uintptr_t>(winId()), placement.physicalBounds, false);
+                }
+                if (applied) {
+                    lastAppliedPhysicalRect_ = placement.physicalBounds;
+                } else {
+                    const ScopedBool guard(applyingGeometry_);
+                    setGeometry(QRect(placement.logicalBounds.x,
+                                      placement.logicalBounds.y,
+                                      placement.logicalBounds.width,
+                                      placement.logicalBounds.height));
+                }
+            }
+            event->accept();
+            return;
+        }
+
+        const QSize desired = computeWindowLogicalSize(scale_, currentScreenDpr());
         const QPoint globalPt = event->globalPosition().toPoint();
-        const int newX = globalPt.x() - static_cast<int>(std::lround(dragRatioX_ * width()));
-        const int newY = globalPt.y() - static_cast<int>(std::lround(dragRatioY_ * height()));
-        move(newX, newY);
+        const int newX = globalPt.x() - static_cast<int>(std::lround(dragRatioX_ * desired.width()));
+        const int newY = globalPt.y() - static_cast<int>(std::lround(dragRatioY_ * desired.height()));
+        {
+            const ScopedBool guard(applyingGeometry_);
+            setGeometry(QRect(QPoint(newX, newY), desired));
+        }
         event->accept();
         return;
     }
@@ -261,7 +387,24 @@ void PinWindow::mouseMoveEvent(QMouseEvent* event) {
 
 void PinWindow::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && dragging_) {
-        dragging_ = false;
+        clearDragState();
+
+        const std::uintptr_t nativeId = static_cast<std::uintptr_t>(winId());
+        const auto restingMon = pinHelper_.monitorForWindow(nativeId);
+        const auto currentPhys = pinHelper_.windowPhysicalRect(nativeId);
+        if (restingMon.has_value() && currentPhys.has_value()) {
+            const core::PhysicalSize targetPhys = core::computePinWindowPhysicalSize(
+                imagePhysicalSize(), scale_, restingMon->devicePixelRatio, kBorderPx);
+            if (currentPhys->width != targetPhys.width ||
+                currentPhys->height != targetPhys.height) {
+                const ScopedBool guard(applyingGeometry_);
+                pinHelper_.setWindowPhysicalRect(
+                    nativeId,
+                    {currentPhys->x, currentPhys->y, targetPhys.width, targetPhys.height},
+                    false);
+            }
+        }
+        ensureTopmostStyle();
         event->accept();
         return;
     }
@@ -270,7 +413,7 @@ void PinWindow::mouseReleaseEvent(QMouseEvent* event) {
 
 void PinWindow::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
-        dragging_ = false;
+        clearDragState();
         close();
         event->accept();
         return;
@@ -317,7 +460,10 @@ void PinWindow::keyPressEvent(QKeyEvent* event) {
         return;
     }
     if (event->key() == Qt::Key_O && cleanMods == Qt::ControlModifier) {
-        emit ocrRequested(image_);
+        QScreen* hostScreen = (windowHandle() != nullptr && windowHandle()->screen() != nullptr)
+            ? windowHandle()->screen()
+            : screen();
+        emit ocrRequested(image_, geometry(), hostScreen);
         event->accept();
         return;
     }
@@ -334,7 +480,12 @@ void PinWindow::contextMenuEvent(QContextMenuEvent* event) {
     connect(copyAsFileAct, &QAction::triggered, this, &PinWindow::copyAsFile);
 
     auto* ocrAct = menu.addAction(localization_.tr(core::TextKey::PinMenuOcr));
-    connect(ocrAct, &QAction::triggered, this, [this]() { emit ocrRequested(image_); });
+    connect(ocrAct, &QAction::triggered, this, [this]() {
+        QScreen* hostScreen = (windowHandle() != nullptr && windowHandle()->screen() != nullptr)
+            ? windowHandle()->screen()
+            : screen();
+        emit ocrRequested(image_, geometry(), hostScreen);
+    });
 
     auto* saveAct = menu.addAction(localization_.tr(core::TextKey::PinMenuSaveAs));
     connect(saveAct, &QAction::triggered, this, &PinWindow::saveToFile);
@@ -379,21 +530,69 @@ void PinWindow::leaveEvent(QEvent* event) {
 void PinWindow::applyScale(double newScale, std::optional<QPointF> anchorLocalPos) {
     const double clamped = core::clampPinScale(newScale);
     const QSize oldSize = size();
-    const QSize newSize = computeWindowLogicalSize(clamped, currentScreenDpr());
     scale_ = clamped;
 
-    if (anchorLocalPos.has_value() && oldSize.width() > 0 && oldSize.height() > 0) {
-        const double rx = std::clamp(anchorLocalPos->x() / oldSize.width(), 0.0, 1.0);
-        const double ry = std::clamp(anchorLocalPos->y() / oldSize.height(), 0.0, 1.0);
-        const QPoint anchorGlobal = mapToGlobal(anchorLocalPos->toPoint());
-        const int newX = anchorGlobal.x() - static_cast<int>(std::lround(rx * newSize.width()));
-        const int newY = anchorGlobal.y() - static_cast<int>(std::lround(ry * newSize.height()));
-        setGeometry(QRect(QPoint(newX, newY), newSize));
-    } else {
-        const QPoint center = geometry().center();
-        const QPoint topLeft(center.x() - newSize.width() / 2,
-                             center.y() - newSize.height() / 2);
-        setGeometry(QRect(topLeft, newSize));
+    const std::uintptr_t nativeId = static_cast<std::uintptr_t>(winId());
+    const auto windowMon = pinHelper_.monitorForWindow(nativeId);
+    const double targetDpr =
+        (windowMon.has_value() && windowMon->devicePixelRatio > 0.1)
+            ? windowMon->devicePixelRatio
+            : currentScreenDpr();
+
+    bool appliedPhys = false;
+    if (const auto currentPhys = pinHelper_.windowPhysicalRect(nativeId)) {
+        std::optional<core::PhysicalPoint> anchorPhys;
+        double rx = 0.5;
+        double ry = 0.5;
+        if (anchorLocalPos.has_value()) {
+            if (const auto cursorPhys = pinHelper_.currentCursorPhysicalPos()) {
+                anchorPhys = *cursorPhys;
+                rx = std::clamp(
+                    static_cast<double>(cursorPhys->x - currentPhys->x) /
+                        static_cast<double>(currentPhys->width),
+                    0.0,
+                    1.0);
+                ry = std::clamp(
+                    static_cast<double>(cursorPhys->y - currentPhys->y) /
+                        static_cast<double>(currentPhys->height),
+                    0.0,
+                    1.0);
+            } else if (oldSize.width() > 0 && oldSize.height() > 0) {
+                rx = std::clamp(anchorLocalPos->x() / oldSize.width(), 0.0, 1.0);
+                ry = std::clamp(anchorLocalPos->y() / oldSize.height(), 0.0, 1.0);
+                anchorPhys = core::PhysicalPoint{
+                    currentPhys->x + static_cast<int>(std::lround(rx * currentPhys->width)),
+                    currentPhys->y + static_cast<int>(std::lround(ry * currentPhys->height)),
+                };
+            }
+        }
+
+        const core::PhysicalRect targetRect = core::computePinScalePhysicalRect(
+            imagePhysicalSize(), scale_, targetDpr, *currentPhys, anchorPhys, rx, ry, kBorderPx);
+        if (!targetRect.isEmpty()) {
+            const ScopedBool guard(applyingGeometry_);
+            appliedPhys = pinHelper_.setWindowPhysicalRect(nativeId, targetRect, false);
+        }
+    }
+
+    if (!appliedPhys) {
+        const QSize newSize = computeWindowLogicalSize(scale_, targetDpr);
+        const ScopedBool guard(applyingGeometry_);
+        if (anchorLocalPos.has_value() && oldSize.width() > 0 && oldSize.height() > 0) {
+            const double rx = std::clamp(anchorLocalPos->x() / oldSize.width(), 0.0, 1.0);
+            const double ry = std::clamp(anchorLocalPos->y() / oldSize.height(), 0.0, 1.0);
+            const QPoint anchorGlobal = mapToGlobal(anchorLocalPos->toPoint());
+            const int newX =
+                anchorGlobal.x() - static_cast<int>(std::lround(rx * newSize.width()));
+            const int newY =
+                anchorGlobal.y() - static_cast<int>(std::lround(ry * newSize.height()));
+            setGeometry(QRect(QPoint(newX, newY), newSize));
+        } else {
+            const QPoint center = geometry().center();
+            const QPoint topLeft(center.x() - newSize.width() / 2,
+                                 center.y() - newSize.height() / 2);
+            setGeometry(QRect(topLeft, newSize));
+        }
     }
 
     showHudMessage(HudKind::Zoom,
