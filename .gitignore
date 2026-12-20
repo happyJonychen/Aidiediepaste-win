@@ -30,4 +30,4 @@ compile_commands.json
 /third_party/ocr-cache/
 
 # Agent files
-.agent/
+.agents/
