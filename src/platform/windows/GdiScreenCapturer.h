@@ -12,6 +12,7 @@ public:
     ~GdiScreenCapturer() override = default;
 
     [[nodiscard]] ScreenCaptureResult captureAllMonitors() override;
+    [[nodiscard]] QImage capturePhysicalRect(core::PhysicalRect rect) override;
     [[nodiscard]] core::PhysicalPoint currentCursorPhysicalPos() const override;
 };
 

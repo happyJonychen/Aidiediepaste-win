@@ -44,6 +44,7 @@ signals:
     void redoRequested();
     void pinRequested();
     void ocrRequested();
+    void scrollCaptureRequested();
     void copyRequested();
     void copyAsFileRequested();
     void saveRequested();

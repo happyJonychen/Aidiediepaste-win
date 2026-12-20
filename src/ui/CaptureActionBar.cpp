@@ -144,6 +144,20 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
     connect(ocrButton, &QAbstractButton::clicked, this, &CaptureActionBar::ocrRequested);
     extensionLayout_->addWidget(ocrButton);
 
+    auto* scrollButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::ScrollCapture,
+                              localization_.tr(core::TextKey::ToolScrollName),
+                              localization_.tr(core::TextKey::ToolScrollTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolScrollName,
+        core::TextKey::ToolScrollTooltip);
+    connect(scrollButton,
+            &QAbstractButton::clicked,
+            this,
+            &CaptureActionBar::scrollCaptureRequested);
+    extensionLayout_->addWidget(scrollButton);
+
     auto* saveButton = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Save,
                               localization_.tr(core::TextKey::ToolSaveName),

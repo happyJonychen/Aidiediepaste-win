@@ -17,6 +17,8 @@ add_library(aidiediepaste_core STATIC
     capture/SubElementFilter.cpp
     capture/CaptureHistory.h
     capture/CaptureHistory.cpp
+    capture/ScrollStitcher.h
+    capture/ScrollStitcher.cpp
     annotation/AnnotationTypes.h
     annotation/AnnotationDocument.h
     annotation/AnnotationDocument.cpp

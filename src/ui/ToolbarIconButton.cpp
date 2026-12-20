@@ -255,6 +255,23 @@ void ToolbarIconButton::drawIcon(QPainter& painter,
         break;
     }
 
+    case ToolbarIconKind::ScrollCapture: {
+        QPen scrollPen(fg, 1.45 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(scrollPen);
+        // Open-bottom scrolling page frame with centered vertical downward scroll arrow & chevron.
+        painter.drawLine(pt(3.2, 10.0), pt(3.2, 2.4));
+        painter.drawLine(pt(3.2, 2.4), pt(12.8, 2.4));
+        painter.drawLine(pt(12.8, 2.4), pt(12.8, 10.0));
+        // Vertical scroll shaft + lower chevron extending downward
+        painter.drawLine(pt(8.0, 5.0), pt(8.0, 13.6));
+        painter.drawLine(pt(5.4, 11.0), pt(8.0, 13.6));
+        painter.drawLine(pt(10.6, 11.0), pt(8.0, 13.6));
+        // Subtle second chevron above for unmistakable vertical scroll motion
+        painter.drawLine(pt(5.9, 7.6), pt(8.0, 9.7));
+        painter.drawLine(pt(10.1, 7.6), pt(8.0, 9.7));
+        break;
+    }
+
     case ToolbarIconKind::Save: {
         QPen savePen(fg, 1.45 * (s / 16.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(savePen);

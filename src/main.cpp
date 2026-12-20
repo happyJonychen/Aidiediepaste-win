@@ -7,6 +7,7 @@
 #include "platform/windows/WinHotkeyManager.h"
 #include "platform/windows/HybridOcrService.h"
 #include "platform/windows/WinPinWindowHelper.h"
+#include "platform/windows/WinScrollHelper.h"
 #include "platform/windows/WinStartupManager.h"
 #include "platform/windows/WinSubElementDetector.h"
 #include "platform/windows/WinWindowDetector.h"
@@ -17,6 +18,8 @@
 #include "ui/LocalizationManager.h"
 #include "ui/OcrResultDialog.h"
 #include "ui/PinManager.h"
+#include "ui/ScrollCaptureController.h"
+#include "ui/ScrollPreviewDialog.h"
 #include "ui/TrayController.h"
 
 #include <QApplication>
@@ -68,6 +71,7 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinSubElementDetector subElementDetector;
     aidiediepaste::platform::WinClipboardService clipboardService;
     aidiediepaste::platform::WinPinWindowHelper pinWindowHelper;
+    aidiediepaste::platform::WinScrollHelper scrollHelper;
     aidiediepaste::platform::WinStartupManager startupManager;
     aidiediepaste::platform::HybridOcrService ocrService;
 
@@ -79,6 +83,10 @@ int main(int argc, char* argv[]) {
         subElementDetector,
         clipboardService,
         ocrService);
+    aidiediepaste::ui::ScrollCaptureController scrollController(
+        localization, screenCapturer, scrollHelper);
+    aidiediepaste::ui::ScrollPreviewDialog scrollPreviewDialog(
+        settings, localization, clipboardService);
     aidiediepaste::ui::PinManager pinManager(
         settings, localization, clipboardService, pinWindowHelper);
     aidiediepaste::ui::OcrResultDialog ocrDialog(settings, localization, ocrService);
@@ -87,8 +95,11 @@ int main(int argc, char* argv[]) {
         settings,
         localization,
         hotkeyManager,
-        [&captureController](aidiediepaste::platform::IHotkeyManager::TriggerTimePoint t0) {
-            captureController.startCaptureFromHotkey(t0);
+        [&captureController, &scrollController](
+            aidiediepaste::platform::IHotkeyManager::TriggerTimePoint t0) {
+            if (!scrollController.isActive()) {
+                captureController.startCaptureFromHotkey(t0);
+            }
         },
         [&pinManager](aidiediepaste::platform::IHotkeyManager::TriggerTimePoint /*t0*/) {
             pinManager.pinFromClipboard();
@@ -102,7 +113,9 @@ int main(int argc, char* argv[]) {
         localization,
         hotkeyCoordinator,
         startupManager,
-        [&captureController]() { return captureController.isSessionActive(); });
+        [&captureController, &scrollController]() {
+            return captureController.isSessionActive() || scrollController.isActive();
+        });
 
     const QString startupHotkeyWarnings = hotkeyCoordinator.registerStartupHotkeys();
 
@@ -114,7 +127,11 @@ int main(int argc, char* argv[]) {
     QObject::connect(&trayController,
                      &aidiediepaste::ui::TrayController::captureRequested,
                      &captureController,
-                     &aidiediepaste::ui::CaptureController::startCaptureFromTrayMenu);
+                     [&captureController, &scrollController]() {
+                         if (!scrollController.isActive()) {
+                             captureController.startCaptureFromTrayMenu();
+                         }
+                     });
     QObject::connect(&trayController,
                      &aidiediepaste::ui::TrayController::pinClipboardRequested,
                      &pinManager,
@@ -136,6 +153,34 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::CaptureController::pinImageReady,
                      &pinManager,
                      &aidiediepaste::ui::PinManager::pinFromCapture);
+    QObject::connect(&captureController,
+                     &aidiediepaste::ui::CaptureController::scrollCaptureRequested,
+                     &scrollController,
+                     &aidiediepaste::ui::ScrollCaptureController::startScrollCapture);
+    QObject::connect(&scrollController,
+                     &aidiediepaste::ui::ScrollCaptureController::scrollCaptureStarted,
+                     &scrollPreviewDialog,
+                     &QWidget::close);
+    QObject::connect(&scrollController,
+                     &aidiediepaste::ui::ScrollCaptureController::scrollCaptureCompleted,
+                     &scrollPreviewDialog,
+                     &aidiediepaste::ui::ScrollPreviewDialog::showPreview);
+    QObject::connect(&scrollController,
+                     &aidiediepaste::ui::ScrollCaptureController::statusNotification,
+                     &trayController,
+                     &aidiediepaste::ui::TrayController::showNotification);
+    QObject::connect(&scrollPreviewDialog,
+                     &aidiediepaste::ui::ScrollPreviewDialog::pinImageReady,
+                     &pinManager,
+                     &aidiediepaste::ui::PinManager::pinFromCapture);
+    QObject::connect(&scrollPreviewDialog,
+                     &aidiediepaste::ui::ScrollPreviewDialog::ocrImageReady,
+                     &ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::startRecognition);
+    QObject::connect(&scrollPreviewDialog,
+                     &aidiediepaste::ui::ScrollPreviewDialog::statusNotification,
+                     &trayController,
+                     &aidiediepaste::ui::TrayController::showNotification);
     QObject::connect(&pinManager,
                      &aidiediepaste::ui::PinManager::ocrImageReady,
                      &ocrDialog,
@@ -155,6 +200,8 @@ int main(int argc, char* argv[]) {
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         hotkeyManager.unregisterAll();
+        scrollController.cancelCapture();
+        scrollPreviewDialog.close();
         captureController.endSession();
         ocrDialog.close();
         ocrService.shutdown();

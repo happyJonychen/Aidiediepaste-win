@@ -45,14 +45,18 @@ void PinManager::pinFromCapture(QImage image,
 
     core::LogicalRect avail{};
     if (screen != nullptr) {
-        const QRect g = screen->geometry();
+        const QRect g =
+            selectionLogicalDesktop.isEmpty() ? screen->availableGeometry() : screen->geometry();
         avail = {g.x(), g.y(), g.width(), g.height()};
     }
 
-    const core::LogicalRect preferred{selectionLogicalDesktop.x(),
+    std::optional<core::LogicalRect> preferred;
+    if (!selectionLogicalDesktop.isEmpty()) {
+        preferred = core::LogicalRect{selectionLogicalDesktop.x(),
                                       selectionLogicalDesktop.y(),
                                       selectionLogicalDesktop.width(),
                                       selectionLogicalDesktop.height()};
+    }
     const auto placement = core::computeInitialPinPlacement(
         {image.width(), image.height()}, dpr, avail, preferred);
 

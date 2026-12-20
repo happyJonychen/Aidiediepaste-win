@@ -94,6 +94,18 @@ target_link_libraries(test_capture_history
 
 add_test(NAME capture_history_tests COMMAND test_capture_history)
 
+add_executable(test_scroll_stitcher
+    test_scroll_stitcher.cpp
+)
+
+target_link_libraries(test_scroll_stitcher
+    PRIVATE
+        aidiediepaste_core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME scroll_stitcher_tests COMMAND test_scroll_stitcher)
+
 add_executable(test_i18n
     test_i18n.cpp
 )
@@ -172,6 +184,7 @@ set_tests_properties(
     startup_command_tests
     temp_file_cleanup_tests
     capture_history_tests
+    scroll_stitcher_tests
     i18n_tests
     ocr_tests
     app_icon_tests

@@ -92,6 +92,8 @@ signals:
     void pinImageReady(const QImage& image,
                        const QRect& selectionLogicalDesktop,
                        QScreen* targetScreen);
+    void scrollCaptureRequested(core::PhysicalRect targetRect,
+                                core::MonitorDescriptor activeMonitor);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -172,6 +174,7 @@ private:
     void commitSave();
     void commitPin();
     void commitOcr();
+    void commitScrollCapture();
     void repositionOcrPanel();
     void closeOcrPanel(bool restoreOverlayFocus);
     void restoreFocusToActiveOverlay();

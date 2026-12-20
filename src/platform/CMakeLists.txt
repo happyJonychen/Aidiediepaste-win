@@ -3,6 +3,7 @@ add_library(aidiediepaste_platform STATIC
     IHotkeyManager.h
     IClipboardService.h
     IPinWindowHelper.h
+    IScrollHelper.h
     IStartupManager.h
     ISubElementDetector.h
     IWindowDetector.h
@@ -17,6 +18,8 @@ add_library(aidiediepaste_platform STATIC
     windows/WinClipboardService.cpp
     windows/WinPinWindowHelper.h
     windows/WinPinWindowHelper.cpp
+    windows/WinScrollHelper.h
+    windows/WinScrollHelper.cpp
     windows/WinStartupManager.h
     windows/WinStartupManager.cpp
     windows/WinSubElementDetector.h

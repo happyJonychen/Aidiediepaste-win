@@ -625,6 +625,7 @@ bool testCaptureShortcutParsingAndValidation() {
         "Ctrl+Shift+Z",
         "Shift+Ctrl+Z",
         "Ctrl+O",
+        "Ctrl+L",
     };
     for (const char* reserved : reservedList) {
         const auto resPrev = validateCaptureShortcutSet(CaptureShortcutSet{reserved, "."});

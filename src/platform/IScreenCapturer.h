@@ -26,6 +26,7 @@ public:
     virtual ~IScreenCapturer() = default;
 
     [[nodiscard]] virtual ScreenCaptureResult captureAllMonitors() = 0;
+    [[nodiscard]] virtual QImage capturePhysicalRect(core::PhysicalRect rect) = 0;
     [[nodiscard]] virtual core::PhysicalPoint currentCursorPhysicalPos() const = 0;
 };
 

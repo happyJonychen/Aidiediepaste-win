@@ -14,6 +14,7 @@ enum class ToolbarIconKind {
     Redo,
     Pin,
     Ocr,
+    ScrollCapture,
     Save,
     CopyAsFile,
     Cancel,

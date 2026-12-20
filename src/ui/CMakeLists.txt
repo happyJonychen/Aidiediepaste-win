@@ -47,6 +47,12 @@ add_library(aidiediepaste_ui STATIC
     SettingsDialog.cpp
     OcrResultDialog.h
     OcrResultDialog.cpp
+    ScrollCaptureHud.h
+    ScrollCaptureHud.cpp
+    ScrollCaptureController.h
+    ScrollCaptureController.cpp
+    ScrollPreviewDialog.h
+    ScrollPreviewDialog.cpp
 )
 
 target_include_directories(aidiediepaste_ui

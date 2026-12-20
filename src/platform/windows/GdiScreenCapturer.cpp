@@ -235,6 +235,76 @@ ScreenCaptureResult GdiScreenCapturer::captureAllMonitors() {
     return result;
 }
 
+QImage GdiScreenCapturer::capturePhysicalRect(core::PhysicalRect rect) {
+    if (rect.isEmpty()) {
+        return {};
+    }
+
+    ScopedScreenDC screenDC(::GetDC(nullptr));
+    if (screenDC.hdc == nullptr) {
+        return {};
+    }
+
+    ScopedMemoryDC memDC(::CreateCompatibleDC(screenDC.hdc));
+    if (memDC.hdc == nullptr) {
+        return {};
+    }
+
+    const int physW = rect.width;
+    const int physH = rect.height;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = physW;
+    bmi.bmiHeader.biHeight = -physH; // Top-down DIB matches QImage scanline order
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HBITMAP rawBitmap =
+        ::CreateDIBSection(screenDC.hdc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    if (rawBitmap == nullptr || dibBits == nullptr) {
+        return {};
+    }
+    ScopedGdiObject bitmapGuard(rawBitmap);
+
+    HGDIOBJ previousObj = ::SelectObject(memDC.hdc, rawBitmap);
+    const BOOL bltOk = ::BitBlt(memDC.hdc,
+                                0,
+                                0,
+                                physW,
+                                physH,
+                                screenDC.hdc,
+                                rect.x,
+                                rect.y,
+                                SRCCOPY | CAPTUREBLT);
+    ::SelectObject(memDC.hdc, previousObj);
+
+    if (bltOk == FALSE) {
+        return {};
+    }
+
+    QImage image(physW, physH, QImage::Format_RGB32);
+    if (image.isNull()) {
+        return {};
+    }
+
+    const std::size_t rowBytes = static_cast<std::size_t>(physW) * 4u;
+    if (static_cast<std::size_t>(image.bytesPerLine()) == rowBytes) {
+        std::memcpy(image.bits(), dibBits, rowBytes * static_cast<std::size_t>(physH));
+    } else {
+        const auto* srcBytes = static_cast<const unsigned char*>(dibBits);
+        for (int y = 0; y < physH; ++y) {
+            std::memcpy(image.scanLine(y),
+                        srcBytes + static_cast<std::size_t>(y) * rowBytes,
+                        rowBytes);
+        }
+    }
+
+    return image;
+}
+
 core::PhysicalPoint GdiScreenCapturer::currentCursorPhysicalPos() const {
     POINT pt{};
     if (::GetCursorPos(&pt) != FALSE) {

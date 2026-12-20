@@ -223,6 +223,9 @@ std::optional<TextKey> reservedCaptureComboReasonKey(const ParsedHotkey& parsed)
         if (parsed.primaryKey == "O") {
             return TextKey::CaptureReservedOcr;
         }
+        if (parsed.primaryKey == "L") {
+            return TextKey::CaptureReservedScrollCapture;
+        }
     }
     if (parsed.ctrl && !parsed.alt && parsed.shift) {
         if (parsed.primaryKey == "C") {

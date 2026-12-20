@@ -298,6 +298,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     connect(actionBar_, &CaptureActionBar::redoRequested, this, &CaptureController::performRedo);
     connect(actionBar_, &CaptureActionBar::pinRequested, this, &CaptureController::commitPin);
     connect(actionBar_, &CaptureActionBar::ocrRequested, this, &CaptureController::commitOcr);
+    connect(actionBar_,
+            &CaptureActionBar::scrollCaptureRequested,
+            this,
+            &CaptureController::commitScrollCapture);
     connect(actionBar_, &CaptureActionBar::copyRequested, this, &CaptureController::commitCopy);
     connect(actionBar_,
             &CaptureActionBar::copyAsFileRequested,
@@ -830,6 +834,10 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         }
         if (key == Qt::Key_O && cleanMods == Qt::ControlModifier) {
             commitOcr();
+            return true;
+        }
+        if (key == Qt::Key_L && cleanMods == Qt::ControlModifier) {
+            commitScrollCapture();
             return true;
         }
     }
@@ -2795,6 +2803,44 @@ void CaptureController::handleOcrRecognitionFinished(std::uint64_t generation,
     if (result.ok && !result.recognizedText.empty()) {
         ocrPanel_->focusEditor();
     }
+}
+
+void CaptureController::commitScrollCapture() {
+    if (!session_.isActive() || !session_.hasSelection()) {
+        return;
+    }
+
+    commitActiveInlineText();
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
+    if (isDrawingAnnotation_) {
+        cancelActiveStroke();
+    }
+
+    const core::PhysicalRect sel = session_.selection();
+    const core::MonitorDescriptor* targetMon = session_.monitorForRect(sel);
+    if (targetMon == nullptr) {
+        return;
+    }
+
+    // Clamp to a single active monitor so scrolling capture keeps uniform DPI and clean borders.
+    const core::PhysicalRect clamped = sel.intersected(targetMon->physicalBounds);
+    constexpr int kMinScrollRegionPx = 64;
+    if (clamped.width < kMinScrollRegionPx || clamped.height < kMinScrollRegionPx) {
+        emit statusNotification(
+            localization_.tr(core::TextKey::ScrollHudTitle),
+            localization_.tr(core::TextKey::ScrollErrRegionTooSmall),
+            true);
+        return;
+    }
+
+    const core::MonitorDescriptor monitorCopy = *targetMon;
+    // Immediately destroy all capture overlays/toolbars and release full-screen buffers before
+    // capturing Frame 0 of the live underlying desktop window.
+    endSession();
+
+    emit scrollCaptureRequested(clamped, monitorCopy);
 }
 
 } // namespace aidiediepaste::ui

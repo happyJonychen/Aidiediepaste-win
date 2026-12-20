@@ -22,16 +22,19 @@
   - **截图历史（默认 `,` / `.`，可在设置中自定义）**：截图过程中可前后回溯近期已完成的截图，继续调整选区与矢量标注（基于 `%TEMP%` 磁盘缓存并随退出自动清理，空闲内存保持 `≤ 35 MB`）；在设置中的 **截图内快捷键（仅截图时生效）** 可自由修改或清空，不占用全局快捷键。
   - **复制图像为文件（`Ctrl+Shift+C`）**：在后台线程将截图暂存为 PNG 并通过 `CF_HDROP` 写入剪贴板，可直接粘贴到文件资源管理器文件夹或支持文件粘贴的应用。
   - **跨主题一致的浅色纯图标工具栏**：固定浅色高对比度悬浮截图工具栏与样式子栏，采用自定义矢量图标与双语悬停提示（功能名称 + 快捷键），在 Windows 浅色与深色模式下均保持清晰一致。
-- **内置离线文字识别 / OCR（Beta）**：
-  - 支持在截图工具栏点击 OCR 图标或按 **`Ctrl+O`**（以及在贴图窗口按 `Ctrl+O` 或右键菜单）离线提取文字，直接调用 Windows 系统内置 `Windows.Media.Ocr` 引擎，**0 MB 体积膨胀**，支持中日韩无多余空格拼接及可编辑结果窗口与识别语言即时切换。
-  - *Beta 说明*：当前文字识别功能处于 **Beta** 阶段，依托 Windows 内置 OCR 引擎，在复杂背景、过小/低对比度文字或艺术字体场景下的识别准确率仍有限。
+- **高精度内置离线文字识别 / OCR（`Ctrl+O`）**：
+  - 内置 **100% 离线 RapidOCR**，基于 **PP-OCRv4 Mobile** ONNX 模型（`Apache-2.0`）与动态按需加载的 **ONNX Runtime**（`MIT`，零 OpenCV DLL、冷启动零开销），在中英文混排、代码片段、深色终端及小字号界面文字上具备高准确率；当模型文件缺失或用户选择非中英文 Windows 语言包时自动无感回退至 `Windows.Media.Ocr`。
+  - **截图内非关闭式外部侧栏**：在截图时按 `Ctrl+O` 或点击工具栏 OCR 图标，原冻结截图、选区、标注与工具栏保持完全打开，并在选区外侧弹出跨主题一致的浅色 `文字识别结果` 面板 —— 支持划选部分文字 `Ctrl+C`、一键 `复制全部`、调整选区后点击 `重新识别`，以及按 `Esc` 优先仅关闭识别面板；面板关闭或空闲后自动释放 ONNX 会话，托盘空闲内存回落 `≤ 35 MB`。
+- **滚动截屏（`Ctrl+L`，Beta）**：
+  - *Beta 功能*：通过 **`Ctrl+L`** 或截图工具栏滚动截屏图标，对长网页、长文档、聊天记录与代码视图进行垂直长图拼接 —— 采用纯 C++20 吸顶导航栏/吸底栏与滚动条抗干扰拼接算法（零 OpenCV，最高支持 `20,000 px` 高度上限）。
+  - 支持按区域高度自适应的自动滚动、位于选区外侧的鼠标穿透边框与防截入外部悬浮 HUD（含实时缩略预览）、非管理员下遇到提权窗口时自动切换 **手动滚轮拼接模式**，以及轻量级预览导出窗口（一键 `复制`、`复制为文件`、`另存为`、`贴图`、`OCR`）。
 - **非破坏性矢量标注、二次编辑与撤销/重做**：
-  - 支持 **矩形框**（空心矩形）、**箭头 / 直线**（紧凑浅色下拉菜单切换 `实线箭头`、`虚线箭头`、`实线`、`虚线`）、**文字**（多行行内编辑，原生支持中日韩输入法 IME）和 **马赛克**（惰性离屏像素化缓存，支持画笔与矩形框选两种模式）。
-  - **已提交标注的交互式二次编辑**：对 **矩形框**、**箭头 / 直线** 和 **文字** 标注均支持单击选中、拖动移位、8 个矩形控制点或 2 个端点缩放、双击文字行内重新编辑、通过样式栏实时修改颜色/粗细/线型/字号，以及按 `Delete` / `Backspace` 删除。
+  - 支持 **矩形框**（空心矩形）、**箭头 / 直线**（紧凑浅色下拉菜单切换 `实线箭头`、`虚线箭头`、`实线`、`虚线`）、**文字**（可拖拽 8 手柄调节宽度的自动增高行内文本框，彻底杜绝打字静默滚出视野、原生支持中日韩输入法 IME，提供固定浅色 **粗体 / 斜体 / 下划线 / 删除线** 格式下拉菜单及 **字号预设下拉 + `8–144 px` 自定义数字输入**）和 **马赛克**（惰性离屏像素化缓存，支持画笔与矩形框选两种模式）。
+  - **已提交标注的交互式二次编辑**：对 **矩形框**、**箭头 / 直线** 和 **文字** 标注均支持单击选中、拖动移位、8 个矩形控制点 / 2 个端点 / 左右文本换行宽度手柄缩放（实时自动折行重排）、双击文字零跳动行内重新编辑、通过样式栏实时修改颜色/粗细/线型/格式/自定义字号，以及按 `Delete` / `Backspace` 删除。
   - 基于命令模式的 **撤销 / 重做**（`Ctrl+Z` / `Ctrl+Y`），完整覆盖绘制、移动、缩放、重编辑、改样式与删除操作，确保预览、剪贴板、复制文件、保存文件与贴图窗口 100% 所见即所得。
 - **屏幕贴图（Pin to Screen）**：
-  - 支持截图时直接贴图（`Ctrl+T`）或从 Windows 剪贴板贴图（`F3`，完整保留 PNG 透明通道）。
-  - 始终置顶（`WS_EX_TOPMOST`）且不占用任务栏与 `Alt+Tab` 列表（`WS_EX_TOOLWINDOW`），支持跨混合 DPI 显示器流畅拖动、滚轮缩放（`< 100%` 平滑抗锯齿、`100%` 1:1 物理像素点对点、`> 100%` 像素锐利最近邻插值）、`Ctrl + 滚轮` 调节透明度、`Ctrl+O` 离线文字识别（Beta）、`Ctrl+Shift+C` 复制为文件，以及 `Shift+F3` 一键显示/隐藏全部贴图。
+  - 支持截图时直接贴图（`Ctrl+T`）、从滚动截屏预览贴图或从 Windows 剪贴板贴图（`F3`，完整保留 PNG 透明通道）。
+  - 始终置顶（`WS_EX_TOPMOST`）且不占用任务栏与 `Alt+Tab` 列表（`WS_EX_TOOLWINDOW`），支持跨不同 DPI 显示器稳定单调拖动（无疯狂放大抖动）、滚轮缩放（`< 100%` 平滑抗锯齿、`100%` 1:1 物理像素点对点、`> 100%` 像素锐利最近邻插值）、`Ctrl + 滚轮` 调节透明度、`Ctrl+O` 贴图旁离线文字识别、`Ctrl+Shift+C` 复制为文件，以及 `Shift+F3` 一键显示/隐藏全部贴图。
 - **中英文双语界面**：
   - 默认 **自动（跟随系统）**，依据 Windows 显示语言自动匹配，并可在设置中随时实时切换 **English** / **简体中文**，无需重启。
 - **全新几何折纸“A”品牌图标**：
@@ -39,7 +42,7 @@
 - **自定义快捷键与可选非管理员开机自启**：
   - 在 `设置...` 中无需重启即可实时修改 **全局快捷键**（`F1`–`F24`、`PrintScreen`、`Delete` 及修饰键组合）与 **截图内历史快捷键**（不注册全局热键），采用显式点击录制交互（打开设置不会禁用全局热键），支持自动冲突检测与安全回滚。
   - **可选非管理员开机自启**：在设置中提供默认关闭的当前用户 `HKCU\...\Run` 开关（无需管理员/UAC，未启用时零注册表写入）。
-- **零安装绿色便携版**：解压即用 —— 内置经过许可证审计的 Qt 6.12.1 DLL 与应用本地（App-Local）MSVC 运行库 DLL，无需额外安装 VC++ Redistributable，也无需管理员权限。配置文件默认保存于 `<程序目录>/config/settings.ini`（若所在目录只读，将自动回退至 `%LOCALAPPDATA%\Aidiediepaste\config\settings.ini` 并明确提示用户）。
+- **零安装绿色便携版**：解压即用（压缩包约 30–35 MB，100% 离线，无需管理员权限）—— 本地内置经过许可证审计的 Qt 6.12.1 DLL、应用本地（App-Local）MSVC 运行库 DLL、动态加载的 `onnxruntime.dll`（`MIT`）以及离线 PP-OCRv4 识别模型（`Apache-2.0`），无需安装 VC++ Redistributable 或联网下载。配置文件默认保存于 `<程序目录>/config/settings.ini`（若所在目录只读，将自动回退至 `%LOCALAPPDATA%\Aidiediepaste\config\settings.ini` 并明确提示用户）。
 
 ---
 
@@ -79,15 +82,17 @@
 | 截图 | `,` / `.` *（可在设置中自定义）* | 切换到上一条 / 下一条截图历史（仅截图内生效，支持继续编辑选区与标注） |
 | 截图 | `Enter` / `Ctrl+C` / 双击空白区域 | 复制选区到剪贴板并结束截图 |
 | 截图 | `Ctrl+Shift+C` | 复制选区为 PNG 文件（`CF_HDROP`），可直接粘贴到文件夹或应用 |
-| 截图 | `Ctrl+O` | 离线文字识别 / OCR *（Beta）* |
+| 截图 | `Ctrl+O` | 离线文字识别（PP-OCRv4），在选区外侧弹出非关闭式结果面板 |
+| 截图 | `Ctrl+L` | 对当前选区启动 **滚动截屏** *（Beta）* |
 | 截图 | `Ctrl+S` | 将选区保存为 PNG 或 JPEG |
 | 截图 | `Ctrl+T` | 将选区直接贴图到屏幕 |
 | 截图 | `Ctrl+Z` / `Ctrl+Y`（`Ctrl+Shift+Z`） | 撤销 / 重做标注 |
-| 截图（标注编辑） | 单击 / 拖动手柄 / `Delete` 或 `Backspace` | 选中并移动 / 调整矩形框或箭头直线端点 / 删除选中标注 |
-| 截图（文字编辑） | 双击文字 / `Enter` / `Ctrl+Enter` / `Esc` | 行内重新编辑 / 换行 / 提交文字 / 仅取消当前文字编辑 |
-| 截图 | 鼠标右键 / `Esc` | 逐级回退（文字编辑 → 取消选中 → 退出工具 → 清除选区 → 取消截图） |
+| 截图（标注编辑） | 单击 / 拖动手柄 / `Delete` 或 `Backspace` | 选中并移动 / 调整矩形框、箭头端点或文本换行宽度 / 删除选中标注 |
+| 截图（文字编辑） | 双击文字 / `Enter` / `Ctrl+Enter` / `Esc` | 行内重新编辑 / 换行（自动增高） / 提交文字 / 仅取消当前文字编辑 |
+| 截图 | 鼠标右键 / `Esc` | 逐级回退（OCR 面板 / 编辑 / 文字 → 取消选中 → 退出工具 → 清除选区 → 取消截图） |
+| 滚动截屏 *（Beta）* | `Enter` 或 `Space` / `Esc` | 完成拼接并打开预览 / 取消滚动截屏 |
 | 贴图窗口 | 鼠标滚轮 / `Ctrl + 滚轮` | 缩放（`10%–800%`） / 调节透明度（`15%–100%`） |
-| 贴图窗口 | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+O` / `Ctrl+S` | 复制贴图 / 复制为 PNG 文件（`CF_HDROP`） / 离线文字识别（OCR — Beta） / 另存为 PNG 或 JPEG |
+| 贴图窗口 | `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+O` / `Ctrl+S` | 复制贴图 / 复制为 PNG 文件（`CF_HDROP`） / 离线文字识别（OCR） / 另存为 PNG 或 JPEG |
 | 贴图窗口 | 双击 / `Esc` | 关闭当前贴图窗口 |
 
 ---
@@ -105,16 +110,20 @@
 请在 **x64 Native Tools Command Prompt for VS** 中（或先执行 `vcvarsall.bat x64` 后）运行：
 
 ```powershell
-# 1. 配置并构建 Release 版本（开启 /W4 并将警告视为错误）
+# 1. 下载并 SHA-256 校验离线 RapidOCR 运行库与 PP-OCRv4 模型至 third_party/ocr-cache/
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch-ocr-assets.ps1
+
+# 2. 配置并构建 Release 版本（开启 /W4 并将警告视为错误）
 cmake --preset windows-x64-release `
   -DCMAKE_PREFIX_PATH="C:\Qt\6.12.1\msvc2022_64" `
-  -DAIDIEDIEPASTE_WARNINGS_AS_ERRORS=ON
+  -DAIDIEDIEPASTE_WARNINGS_AS_ERRORS=ON `
+  -DAIDIEDIEPASTE_REQUIRE_RAPIDOCR=ON
 cmake --build --preset windows-x64-release
 
-# 2. 运行全部单元测试
+# 3. 运行全部单元测试与离线 OCR 端到端测试
 ctest --preset windows-x64-release --output-on-failure
 
-# 3. 打包绿色便携 ZIP 与 SHA256SUMS.txt（自动打包审计过的 Qt DLL 与 App-Local MSVC CRT）
+# 4. 打包绿色便携 ZIP 与 SHA256SUMS.txt（打包 13 个审计二进制 + 2 个 PP-OCRv4 ONNX 模型）
 powershell -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 `
   -BuildDir build\windows-x64-release `
   -QtDir "C:\Qt\6.12.1\msvc2022_64"
@@ -129,4 +138,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 `
 - **Aidiediepaste** 项目源代码采用 **Apache License, Version 2.0** 协议开源 —— 详见 [LICENSE](LICENSE)。
 - **Qt 6.12.1**（`Qt6Core.dll`、`Qt6Gui.dll`、`Qt6Widgets.dll`、`platforms/qwindows.dll`、`styles/qmodernwindowsstyle.dll`、`imageformats/qjpeg.dll`）严格以 **LGPL-3.0-only** 协议动态链接，无任何防重新链接或 DRM 限制，用户可自由替换为接口兼容的修改版 Qt DLL。对应的未修改 Qt 6.12.1 源码可从 [download.qt.io/official_releases/qt/6.12/6.12.1/](https://download.qt.io/official_releases/qt/6.12/6.12.1/) 公开获取。
 - **Microsoft Visual C++ Redistributable Runtime**（`msvcp140.dll`、`msvcp140_1.dll`、`msvcp140_2.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`）依据 Microsoft Visual Studio 许可条款（`REDIST.TXT`）以未修改形式随应用本地分发。
-- 完整的第三方声明与许可证文本位于 [third_party_licenses/](third_party_licenses/)，Qt 6.12.1 许可审计记录详见 [docs/licensing-audit-qt-6.12.1.md](docs/licensing-audit-qt-6.12.1.md)。
+- **ONNX Runtime 1.20.1**（`onnxruntime.dll`，来自微软官方 NuGet `Microsoft.ML.OnnxRuntime`）依据 **MIT 协议** 在运行时按需动态加载 —— 详见 [third_party_licenses/ONNXRUNTIME-MIT.txt](third_party_licenses/ONNXRUNTIME-MIT.txt)。
+- **PaddleOCR PP-OCRv4 Mobile / RapidOCR ONNX 模型**（`ocr/ch_PP-OCRv4_det_infer.onnx`、`ocr/ch_PP-OCRv4_rec_infer.onnx`）依据 **Apache License, Version 2.0** 协议随包分发 —— 详见 [third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt](third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt)。
+- 完整的第三方声明与许可证文本位于 [third_party_licenses/](third_party_licenses/)，运行时与依赖许可审计记录详见 [docs/licensing-audit-qt-6.12.1.md](docs/licensing-audit-qt-6.12.1.md)。
