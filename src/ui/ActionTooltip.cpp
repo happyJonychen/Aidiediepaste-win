@@ -86,8 +86,8 @@ QSize ActionTooltip::sizeHint() const {
     const QFontMetrics fm(toolbar_theme::uiFont(toolbar_theme::kTooltipFontPx));
     const int textW = fm.horizontalAdvance(text_);
     const int textH = fm.height();
-    return {textW + toolbar_theme::kTooltipPaddingH * 2 + 2,
-            textH + toolbar_theme::kTooltipPaddingV * 2 + 2};
+    return {textW + toolbar_theme::kTooltipPaddingH * 2 + 4,
+            textH + toolbar_theme::kTooltipPaddingV * 2 + 4};
 }
 
 void ActionTooltip::paintEvent(QPaintEvent* /*event*/) {

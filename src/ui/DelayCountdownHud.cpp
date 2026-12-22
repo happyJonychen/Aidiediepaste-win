@@ -21,7 +21,7 @@
 namespace aidiediepaste::ui {
 namespace {
 
-constexpr int kPillHeightPx = 38;
+constexpr int kPillHeightPx = 42;
 constexpr int kTopMarginPx = 20;
 constexpr int kDotWidgetSizePx = 14;
 constexpr int kCancelBtnSizePx = 24;
@@ -42,9 +42,9 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         const QPointF center(width() * 0.5, height() * 0.5);
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0xDB, 0xEA, 0xFE));
+        p.setBrush(toolbar_theme::primaryHoverBg());
         p.drawEllipse(center, 6.5, 6.5);
-        p.setBrush(QColor(0x25, 0x63, 0xEB));
+        p.setBrush(toolbar_theme::primaryFg());
         p.drawEllipse(center, 3.5, 3.5);
     }
 };
@@ -163,7 +163,7 @@ DelayCountdownHud::DelayCountdownHud(LocalizationManager& localization, QWidget*
     setFixedHeight(kPillHeightPx);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(13, 0, 8, 0);
+    layout->setContentsMargins(15, 0, 10, 0);
     layout->setSpacing(8);
 
     indicatorDot_ = new AccentDotWidget(this);
@@ -172,7 +172,7 @@ DelayCountdownHud::DelayCountdownHud(LocalizationManager& localization, QWidget*
     countdownLabel_ = new QLabel(this);
     countdownLabel_->setFont(toolbar_theme::uiFont(13, QFont::DemiBold));
     countdownLabel_->setStyleSheet(
-        QStringLiteral("QLabel { color: #18181B; background: transparent; }"));
+        QStringLiteral("QLabel { color: #252348; background: transparent; }"));
     countdownLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     countdownLabel_->setFocusPolicy(Qt::NoFocus);
     countdownLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -241,8 +241,8 @@ void DelayCountdownHud::updateStableGeometry() {
     const int stableLabelW = fm.horizontalAdvance(widestText) + 4;
     countdownLabel_->setFixedWidth(stableLabelW);
 
-    const int totalW = 13 + kDotWidgetSizePx + 8 + stableLabelW + 8 +
-                       toolbar_theme::kDividerWidth + 8 + kCancelBtnSizePx + 8;
+    const int totalW = 15 + kDotWidgetSizePx + 8 + stableLabelW + 8 +
+                       toolbar_theme::kDividerWidth + 8 + kCancelBtnSizePx + 10;
     setFixedSize(totalW, kPillHeightPx);
 }
 

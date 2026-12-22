@@ -23,7 +23,7 @@ class ToolbarDivider final : public QWidget {
 public:
     explicit ToolbarDivider(QWidget* parent = nullptr)
         : QWidget(parent) {
-        setFixedSize(toolbar_theme::kDividerWidth, toolbar_theme::kDividerHeight);
+        setFixedSize(toolbar_theme::kDividerContainerWidth, toolbar_theme::kDividerHeight);
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         setFocusPolicy(Qt::NoFocus);
         setAutoFillBackground(false);
@@ -32,7 +32,14 @@ public:
 protected:
     void paintEvent(QPaintEvent* /*event*/) override {
         QPainter painter(this);
-        painter.fillRect(rect(), toolbar_theme::dividerColor());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const qreal x = static_cast<qreal>(width()) * 0.5;
+        QPen pen(toolbar_theme::dividerColor(),
+                 static_cast<qreal>(toolbar_theme::kDividerWidth),
+                 Qt::SolidLine,
+                 Qt::RoundCap);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(x, 1.0), QPointF(x, static_cast<qreal>(height()) - 1.0));
     }
 };
 
@@ -54,9 +61,9 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
 
     auto* mainLayout = new QHBoxLayout(this);
     mainLayout->setContentsMargins(toolbar_theme::kBarMarginH,
-                                   toolbar_theme::kBarMarginV,
+                                   toolbar_theme::kBarMarginTop,
                                    toolbar_theme::kBarMarginH,
-                                   toolbar_theme::kBarMarginV);
+                                   toolbar_theme::kBarMarginBottom);
     mainLayout->setSpacing(toolbar_theme::kBarSpacing);
 
     const auto registerButton = [this](ToolbarIconButton* btn,
@@ -88,8 +95,6 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
     mosaicButton_ = addToolButton(
         ToolbarIconKind::Mosaic, core::TextKey::ToolMosaic, core::AnnotationTool::Mosaic);
 
-    mainLayout->addWidget(new ToolbarDivider(this));
-
     undoButton_ = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Undo,
                               localization_.tr(core::TextKey::ToolUndoName),
@@ -116,11 +121,25 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
 
     mainLayout->addWidget(new ToolbarDivider(this));
 
-    // Extension slot preserved for Pin and future output actions.
+    // Extension slot preserved for Scroll Capture, Pin, OCR, and future output actions.
     extensionLayout_ = new QHBoxLayout();
     extensionLayout_->setContentsMargins(0, 0, 0, 0);
     extensionLayout_->setSpacing(toolbar_theme::kBarSpacing);
     mainLayout->addLayout(extensionLayout_);
+
+    auto* scrollButton = registerButton(
+        new ToolbarIconButton(ToolbarIconKind::ScrollCapture,
+                              localization_.tr(core::TextKey::ToolScrollName),
+                              localization_.tr(core::TextKey::ToolScrollTooltip),
+                              ToolbarButtonRole::Normal,
+                              this),
+        core::TextKey::ToolScrollName,
+        core::TextKey::ToolScrollTooltip);
+    connect(scrollButton,
+            &QAbstractButton::clicked,
+            this,
+            &CaptureActionBar::scrollCaptureRequested);
+    extensionLayout_->addWidget(scrollButton);
 
     auto* pinButton = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Pin,
@@ -143,20 +162,6 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
         core::TextKey::ToolOcrTooltip);
     connect(ocrButton, &QAbstractButton::clicked, this, &CaptureActionBar::ocrRequested);
     extensionLayout_->addWidget(ocrButton);
-
-    auto* scrollButton = registerButton(
-        new ToolbarIconButton(ToolbarIconKind::ScrollCapture,
-                              localization_.tr(core::TextKey::ToolScrollName),
-                              localization_.tr(core::TextKey::ToolScrollTooltip),
-                              ToolbarButtonRole::Normal,
-                              this),
-        core::TextKey::ToolScrollName,
-        core::TextKey::ToolScrollTooltip);
-    connect(scrollButton,
-            &QAbstractButton::clicked,
-            this,
-            &CaptureActionBar::scrollCaptureRequested);
-    extensionLayout_->addWidget(scrollButton);
 
     auto* saveButton = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Save,
@@ -283,7 +288,7 @@ ToolbarIconButton* CaptureActionBar::buttonAtLocalPos(const QPoint& pos) const {
 
 void CaptureActionBar::paintEvent(QPaintEvent* /*event*/) {
     QPainter painter(this);
-    toolbar_theme::paintRoundedSurface(painter, rect());
+    toolbar_theme::paintRoundedSurface(painter, rect(), toolbar_theme::kActionBarRadius);
 }
 
 bool CaptureActionBar::event(QEvent* event) {

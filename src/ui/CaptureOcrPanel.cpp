@@ -92,8 +92,10 @@ protected:
             } else {
                 if (isDown()) {
                     bg = toolbar_theme::pressedBg();
+                    fg = toolbar_theme::iconHover();
                 } else if (hovered_) {
                     bg = toolbar_theme::hoverBg();
+                    fg = toolbar_theme::iconHover();
                 }
             }
         }
@@ -101,7 +103,7 @@ protected:
         if (bg.alpha() > 0) {
             p.setPen(Qt::NoPen);
             p.setBrush(bg);
-            p.drawRoundedRect(r, 5.0, 5.0);
+            p.drawRoundedRect(r, 7.0, 7.0);
         }
 
         QPen pen(fg, 1.55, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
@@ -193,7 +195,7 @@ CaptureOcrPanel::CaptureOcrPanel(LocalizationManager& localization,
 
     titleLabel_ = new QLabel(this);
     titleLabel_->setFont(toolbar_theme::uiFont(13, QFont::DemiBold));
-    titleLabel_->setStyleSheet(QStringLiteral("QLabel { color: #18181B; background: transparent; }"));
+    titleLabel_->setStyleSheet(QStringLiteral("QLabel { color: #252348; background: transparent; }"));
     headerRow->addWidget(titleLabel_);
 
     engineBadge_ = new QLabel(this);
@@ -224,16 +226,16 @@ CaptureOcrPanel::CaptureOcrPanel(LocalizationManager& localization,
     textEdit_->setFont(toolbar_theme::uiFont(13, QFont::Normal));
     textEdit_->setStyleSheet(QStringLiteral(
         "QPlainTextEdit {"
-        "  background-color: #F8FAFC;"
-        "  color: #18181B;"
-        "  border: 1px solid #E2E8F0;"
-        "  border-radius: 5px;"
+        "  background-color: #F7F8FC;"
+        "  color: #252348;"
+        "  border: 1px solid #E3E5F0;"
+        "  border-radius: 7px;"
         "  padding: 6px 7px;"
-        "  selection-background-color: #BFDBFE;"
-        "  selection-color: #18181B;"
+        "  selection-background-color: #DFE3FC;"
+        "  selection-color: #252348;"
         "}"
         "QPlainTextEdit:focus {"
-        "  border: 1px solid #2563EB;"
+        "  border: 1px solid #4C45B8;"
         "  background-color: #FFFFFF;"
         "}"
         "QScrollBar:vertical {"
@@ -242,12 +244,12 @@ CaptureOcrPanel::CaptureOcrPanel(LocalizationManager& localization,
         "  margin: 2px 1px 2px 0px;"
         "}"
         "QScrollBar::handle:vertical {"
-        "  background: #CBD5E1;"
+        "  background: #D2D5E3;"
         "  border-radius: 3px;"
         "  min-height: 24px;"
         "}"
         "QScrollBar::handle:vertical:hover {"
-        "  background: #94A3B8;"
+        "  background: #9CA0B8;"
         "}"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
         "  height: 0px;"
@@ -263,31 +265,31 @@ CaptureOcrPanel::CaptureOcrPanel(LocalizationManager& localization,
     statusLabel_ = new QLabel(this);
     statusLabel_->setFont(toolbar_theme::uiFont(11, QFont::Normal));
     statusLabel_->setWordWrap(true);
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #64748B; background: transparent; }"));
+    statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #6D708C; background: transparent; }"));
     footerRow->addWidget(statusLabel_, 1);
 
     copyAllButton_ = new QPushButton(this);
     copyAllButton_->setCursor(Qt::PointingHandCursor);
     copyAllButton_->setFocusPolicy(Qt::NoFocus);
-    copyAllButton_->setFont(toolbar_theme::uiFont(12, QFont::Medium));
-    copyAllButton_->setFixedHeight(27);
+    copyAllButton_->setFont(toolbar_theme::uiFont(12, QFont::DemiBold));
+    copyAllButton_->setFixedHeight(28);
     copyAllButton_->setStyleSheet(QStringLiteral(
         "QPushButton {"
-        "  background-color: #2563EB;"
+        "  background-color: #F25C3B;"
         "  color: #FFFFFF;"
         "  border: none;"
-        "  border-radius: 5px;"
+        "  border-radius: 7px;"
         "  padding: 0px 12px;"
         "}"
         "QPushButton:hover {"
-        "  background-color: #1D4ED8;"
+        "  background-color: #E34625;"
         "}"
         "QPushButton:pressed {"
-        "  background-color: #1E40AF;"
+        "  background-color: #CC3A1B;"
         "}"
         "QPushButton:disabled {"
-        "  background-color: #E2E8F0;"
-        "  color: #94A3B8;"
+        "  background-color: #E7E9F5;"
+        "  color: #A0A4BC;"
         "}"));
     connect(copyAllButton_, &QPushButton::clicked, this, &CaptureOcrPanel::copyAllText);
     footerRow->addWidget(copyAllButton_, 0, Qt::AlignRight);
@@ -496,22 +498,22 @@ void CaptureOcrPanel::updateEngineTag() {
         engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagRapid));
         engineBadge_->setStyleSheet(QStringLiteral(
             "QLabel {"
-            "  background-color: #EFF6FF;"
-            "  color: #1D4ED8;"
-            "  border: 1px solid #BFDBFE;"
-            "  border-radius: 4px;"
-            "  padding: 1px 5px;"
+            "  background-color: #ECEEFE;"
+            "  color: #312B8A;"
+            "  border: 1px solid #CFD3F8;"
+            "  border-radius: 6px;"
+            "  padding: 1px 6px;"
             "}"));
         engineBadge_->setVisible(true);
     } else if (activeEngine_ == platform::OcrEngineKind::WindowsOcr) {
         engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagWindows));
         engineBadge_->setStyleSheet(QStringLiteral(
             "QLabel {"
-            "  background-color: #F1F5F9;"
-            "  color: #475569;"
-            "  border: 1px solid #CBD5E1;"
-            "  border-radius: 4px;"
-            "  padding: 1px 5px;"
+            "  background-color: #F3F4FA;"
+            "  color: #5A5D7A;"
+            "  border: 1px solid #E1E3EE;"
+            "  border-radius: 6px;"
+            "  padding: 1px 6px;"
             "}"));
         engineBadge_->setVisible(true);
     } else {
@@ -527,20 +529,20 @@ void CaptureOcrPanel::updateStatusLabel() {
     switch (statusKind_) {
     case StatusKind::Idle:
         statusLabel_->clear();
-        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #64748B; background: transparent; }"));
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #6D708C; background: transparent; }"));
         return;
     case StatusKind::Recognizing:
         statusLabel_->setText(localization_.tr(core::TextKey::OcrStatusRecognizing));
-        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #2563EB; background: transparent; }"));
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #3B349E; background: transparent; }"));
         return;
     case StatusKind::RecognizedCount:
         statusLabel_->setText(
             localization_.tr(core::TextKey::OcrStatusRecognizedCountShort).arg(recognizedCharCount_));
-        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #64748B; background: transparent; }"));
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #6D708C; background: transparent; }"));
         return;
     case StatusKind::NoText:
         statusLabel_->setText(localization_.tr(core::TextKey::OcrStatusNoTextShort));
-        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #64748B; background: transparent; }"));
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: #6D708C; background: transparent; }"));
         return;
     case StatusKind::Copied:
         statusLabel_->setText(localization_.tr(core::TextKey::OcrStatusCopiedShort));

@@ -44,7 +44,7 @@ constexpr int kOptionHeight = 22;
 constexpr int kPresetTriggerWidth = 46;
 constexpr int kPopupRowHeight = 28;
 constexpr int kFontPopupRowHeight = 24;
-constexpr int kPopupPadding = 4;
+constexpr int kPopupPadding = 6;
 constexpr int kPopupMinWidth = 128;
 constexpr int kFormatPopupMinWidth = 136;
 constexpr int kFontPopupWidth = 76;
@@ -251,23 +251,25 @@ protected:
 
         if (popupOpen_) {
             bg = toolbar_theme::checkedBg();
-            border = toolbar_theme::checkedBorder();
+            border = toolbar_theme::checkedBorderSoft();
             fg = toolbar_theme::checkedFg();
         } else if (isDown()) {
             bg = toolbar_theme::pressedBg();
             border = toolbar_theme::surfaceBorder();
+            fg = toolbar_theme::iconHover();
         } else if (hovered_) {
             bg = toolbar_theme::hoverBg();
             border = toolbar_theme::surfaceBorder();
+            fg = toolbar_theme::iconHover();
         } else {
-            bg = QColor(0xF8, 0xFA, 0xFC);
+            bg = toolbar_theme::subtleBg();
             border = toolbar_theme::dividerColor();
         }
 
         const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         painter.setBrush(bg);
         painter.setPen(QPen(border, 1.0));
-        painter.drawRoundedRect(pillRect, 4.0, 4.0);
+        painter.drawRoundedRect(pillRect, 6.0, 6.0);
 
         const QRectF previewRect(5.0, 3.0, 24.0, static_cast<qreal>(height()) - 6.0);
         drawPresetPreview(painter, previewRect, preset_, fg);
@@ -354,7 +356,7 @@ protected:
             QColor fg = toolbar_theme::textPrimary();
             QFont::Weight weight = QFont::Normal;
             if (isSelected) {
-                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::checkedPressedBg()
                                              : toolbar_theme::checkedBg();
                 fg = toolbar_theme::checkedFg();
                 weight = QFont::DemiBold;
@@ -367,7 +369,7 @@ protected:
             if (rowBg.isValid()) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(rowBg);
-                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+                painter.drawRoundedRect(rowRect, 6.0, 6.0);
             }
 
             const QRectF previewRect(rowRect.left() + 8.0, rowRect.top() + 5.0, 28.0, rowRect.height() - 10.0);
@@ -526,8 +528,8 @@ protected:
         const bool active = popupOpen_ || format_.anyActive();
 
         if (active) {
-            bg = isDown() ? toolbar_theme::primaryPressedBg() : toolbar_theme::checkedBg();
-            border = toolbar_theme::checkedBorder();
+            bg = isDown() ? toolbar_theme::checkedPressedBg() : toolbar_theme::checkedBg();
+            border = toolbar_theme::checkedBorderSoft();
             fg = toolbar_theme::checkedFg();
         } else if (isDown()) {
             bg = toolbar_theme::pressedBg();
@@ -536,14 +538,14 @@ protected:
             bg = toolbar_theme::hoverBg();
             border = toolbar_theme::surfaceBorder();
         } else {
-            bg = QColor(0xF8, 0xFA, 0xFC);
+            bg = toolbar_theme::subtleBg();
             border = toolbar_theme::dividerColor();
         }
 
         const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         painter.setBrush(bg);
         painter.setPen(QPen(border, 1.0));
-        painter.drawRoundedRect(pillRect, 4.0, 4.0);
+        painter.drawRoundedRect(pillRect, 6.0, 6.0);
 
         QFont previewFont =
             toolbar_theme::uiFont(12, format_.bold ? QFont::Bold : QFont::Medium);
@@ -640,7 +642,7 @@ protected:
             QColor rowBg;
             QColor fg = toolbar_theme::textPrimary();
             if (row.checked) {
-                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::checkedPressedBg()
                                              : toolbar_theme::checkedBg();
                 fg = toolbar_theme::checkedFg();
             } else if (pressedIndex_ == i) {
@@ -652,7 +654,7 @@ protected:
             if (rowBg.isValid()) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(rowBg);
-                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+                painter.drawRoundedRect(rowRect, 6.0, 6.0);
             }
 
             QFont rowFont = toolbar_theme::uiFont(12, i == 0 ? QFont::Bold : QFont::Normal);
@@ -824,7 +826,7 @@ protected:
         painter.setRenderHint(QPainter::TextAntialiasing, true);
 
         const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, 0.0, -0.5);
-        constexpr qreal rad = 4.0;
+        constexpr qreal rad = 6.0;
         QPainterPath path;
         path.moveTo(r.right(), r.top());
         path.lineTo(r.left() + rad, r.top());
@@ -897,7 +899,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        constexpr qreal rad = 4.0;
+        constexpr qreal rad = 6.0;
         QPainterPath path;
         path.moveTo(r.left(), r.top());
         path.lineTo(r.right() - rad, r.top());
@@ -907,12 +909,12 @@ protected:
         path.lineTo(r.left(), r.bottom());
         path.closeSubpath();
 
-        QColor bg = QColor(0xF8, 0xFA, 0xFC);
+        QColor bg = toolbar_theme::subtleBg();
         QColor border = toolbar_theme::swatchBorderDefault();
         QColor chevColor = toolbar_theme::textMuted();
         if (popupOpen_) {
             bg = toolbar_theme::checkedBg();
-            border = toolbar_theme::checkedBorder();
+            border = toolbar_theme::checkedBorderSoft();
             chevColor = toolbar_theme::checkedFg();
         } else if (isDown()) {
             bg = toolbar_theme::pressedBg();
@@ -986,7 +988,7 @@ protected:
             QColor fg = toolbar_theme::textPrimary();
             QFont::Weight weight = QFont::Normal;
             if (isSelected) {
-                rowBg = (pressedIndex_ == i) ? toolbar_theme::primaryPressedBg()
+                rowBg = (pressedIndex_ == i) ? toolbar_theme::checkedPressedBg()
                                              : toolbar_theme::checkedBg();
                 fg = toolbar_theme::checkedFg();
                 weight = QFont::DemiBold;
@@ -999,7 +1001,7 @@ protected:
             if (rowBg.isValid()) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(rowBg);
-                painter.drawRoundedRect(rowRect, 4.0, 4.0);
+                painter.drawRoundedRect(rowRect, 6.0, 6.0);
             }
 
             const QRectF textRect(
@@ -1117,9 +1119,9 @@ public:
         setPalette(pal);
 
         setStyleSheet(QStringLiteral(
-            "QLineEdit { background-color: #FFFFFF; color: #18181B; "
-            "border: 1.5px solid #2563EB; border-radius: 4px; padding: 0px 2px; "
-            "selection-background-color: #2563EB; selection-color: #FFFFFF; }"));
+            "QLineEdit { background-color: #FFFFFF; color: #252348; "
+            "border: 1.5px solid #4C45B8; border-radius: 6px; padding: 0px 2px; "
+            "selection-background-color: #4C45B8; selection-color: #FFFFFF; }"));
     }
 
     void commitAndClose() {
@@ -1363,8 +1365,8 @@ protected:
         QFont::Weight weight = QFont::Medium;
 
         if (active_) {
-            bg = isDown() ? toolbar_theme::primaryPressedBg() : toolbar_theme::checkedBg();
-            border = toolbar_theme::checkedBorder();
+            bg = isDown() ? toolbar_theme::checkedPressedBg() : toolbar_theme::checkedBg();
+            border = toolbar_theme::checkedBorderSoft();
             fg = toolbar_theme::checkedFg();
             weight = QFont::DemiBold;
         } else if (isDown()) {
@@ -1374,14 +1376,14 @@ protected:
             bg = toolbar_theme::hoverBg();
             border = toolbar_theme::surfaceBorder();
         } else {
-            bg = QColor(0xF8, 0xFA, 0xFC);
+            bg = toolbar_theme::subtleBg();
             border = toolbar_theme::dividerColor();
         }
 
         const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         painter.setBrush(bg);
         painter.setPen(QPen(border, 1.0));
-        painter.drawRoundedRect(pillRect, 4.0, 4.0);
+        painter.drawRoundedRect(pillRect, 6.0, 6.0);
 
         painter.setFont(toolbar_theme::uiFont(kStyleOptionFontPx, weight));
         painter.setPen(fg);
@@ -1418,7 +1420,7 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
     setFocusPolicy(Qt::NoFocus);
 
     auto* root = new QHBoxLayout(this);
-    root->setContentsMargins(8, 5, 8, 5);
+    root->setContentsMargins(9, 6, 9, 7);
     root->setSpacing(10);
 
     // 0. Arrow / Line merged preset dropdown trigger (leftmost when Arrow tool is active)
@@ -2295,7 +2297,7 @@ void AnnotationStyleBar::retranslateUi() {
 
 void AnnotationStyleBar::paintEvent(QPaintEvent* /*event*/) {
     QPainter painter(this);
-    toolbar_theme::paintRoundedSurface(painter, rect());
+    toolbar_theme::paintRoundedSurface(painter, rect(), toolbar_theme::kStyleBarRadius);
 }
 
 bool AnnotationStyleBar::event(QEvent* event) {

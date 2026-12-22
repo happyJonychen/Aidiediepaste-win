@@ -27,8 +27,8 @@ enum class ToolbarButtonRole {
     PrimaryConfirm,
 };
 
-// Custom-painted uniform 30x30 logical px icon-only button for CaptureActionBar.
-// Draws crisp DPR-aware vector icons directly via QPainter using CaptureToolbarTheme
+// Custom-painted icon-only button for CaptureActionBar (32x32 logical px; 34x32 for PrimaryConfirm).
+// Draws crisp DPR-aware monoline vector icons directly via QPainter using CaptureToolbarTheme
 // with zero QPalette / native style dependence and zero text labels.
 class ToolbarIconButton final : public QAbstractButton {
     Q_OBJECT

@@ -45,9 +45,9 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
 
         const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        p.setPen(QPen(QColor(0xE2, 0xE8, 0xF0), 1.0));
-        p.setBrush(QColor(0xF8, 0xFA, 0xFC));
-        p.drawRoundedRect(frame, 5.0, 5.0);
+        p.setPen(QPen(toolbar_theme::surfaceBorder(), 1.0));
+        p.setBrush(toolbar_theme::subtleBg());
+        p.drawRoundedRect(frame, 7.0, 7.0);
 
         if (thumb_.isNull()) {
             return;
@@ -91,12 +91,12 @@ ScrollCaptureHud::ScrollCaptureHud(LocalizationManager& localization, QWidget* p
 
     titleLabel_ = new QLabel(this);
     titleLabel_->setFont(toolbar_theme::uiFont(13, QFont::DemiBold));
-    titleLabel_->setStyleSheet(QStringLiteral("QLabel { color: #18181B; background: transparent; }"));
+    titleLabel_->setStyleSheet(QStringLiteral("QLabel { color: #252348; background: transparent; }"));
     root->addWidget(titleLabel_);
 
     dimensionsLabel_ = new QLabel(this);
     dimensionsLabel_->setFont(toolbar_theme::uiFont(11, QFont::Medium));
-    dimensionsLabel_->setStyleSheet(QStringLiteral("QLabel { color: #475569; background: transparent; }"));
+    dimensionsLabel_->setStyleSheet(QStringLiteral("QLabel { color: #5A5D7A; background: transparent; }"));
     root->addWidget(dimensionsLabel_);
 
     statusLabel_ = new QLabel(this);
@@ -115,14 +115,14 @@ ScrollCaptureHud::ScrollCaptureHud(LocalizationManager& localization, QWidget* p
     pauseResumeButton_->setFixedHeight(27);
     pauseResumeButton_->setStyleSheet(QStringLiteral(
         "QPushButton {"
-        "  background-color: #F1F5F9;"
-        "  color: #18181B;"
-        "  border: 1px solid #CBD5E1;"
-        "  border-radius: 5px;"
+        "  background-color: #F7F8FC;"
+        "  color: #252348;"
+        "  border: 1px solid #E1E3EE;"
+        "  border-radius: 7px;"
         "}"
-        "QPushButton:hover { background-color: #E2E8F0; }"
-        "QPushButton:pressed { background-color: #CBD5E1; }"
-        "QPushButton:disabled { background-color: #F8FAFC; color: #94A3B8; border-color: #E2E8F0; }"));
+        "QPushButton:hover { background-color: #ECEEFE; border-color: #CFD3F8; color: #312B8A; }"
+        "QPushButton:pressed { background-color: #DFE3FC; border-color: #BFC3F5; color: #242059; }"
+        "QPushButton:disabled { background-color: #F7F8FC; color: #B4B8CC; border-color: #E8EAF5; }"));
     connect(pauseResumeButton_,
             &QPushButton::clicked,
             this,
@@ -142,7 +142,7 @@ ScrollCaptureHud::ScrollCaptureHud(LocalizationManager& localization, QWidget* p
         "  background-color: #FEF2F2;"
         "  color: #DC2626;"
         "  border: 1px solid #FECACA;"
-        "  border-radius: 5px;"
+        "  border-radius: 7px;"
         "}"
         "QPushButton:hover { background-color: #FEE2E2; }"
         "QPushButton:pressed { background-color: #FECACA; }"));
@@ -155,14 +155,14 @@ ScrollCaptureHud::ScrollCaptureHud(LocalizationManager& localization, QWidget* p
     finishButton_->setFixedHeight(28);
     finishButton_->setStyleSheet(QStringLiteral(
         "QPushButton {"
-        "  background-color: #2563EB;"
+        "  background-color: #F25C3B;"
         "  color: #FFFFFF;"
         "  border: none;"
-        "  border-radius: 5px;"
+        "  border-radius: 7px;"
         "}"
-        "QPushButton:hover { background-color: #1D4ED8; }"
-        "QPushButton:pressed { background-color: #1E40AF; }"
-        "QPushButton:disabled { background-color: #CBD5E1; color: #94A3B8; }"));
+        "QPushButton:hover { background-color: #E34625; }"
+        "QPushButton:pressed { background-color: #CC3A1B; }"
+        "QPushButton:disabled { background-color: #E7E9F5; color: #A0A4BC; }"));
     connect(finishButton_, &QPushButton::clicked, this, &ScrollCaptureHud::finishRequested);
     bottomRow->addWidget(finishButton_, 1);
 
@@ -271,7 +271,7 @@ void ScrollCaptureHud::updateStatusAndButtons() {
     case ScrollHudState::Starting:
         statusLabel_->setText(localization_.tr(core::TextKey::ScrollHudStatusStarting));
         statusLabel_->setStyleSheet(
-            QStringLiteral("QLabel { color: #2563EB; background: transparent; }"));
+            QStringLiteral("QLabel { color: #3B349E; background: transparent; }"));
         pauseResumeButton_->setText(localization_.tr(core::TextKey::ScrollHudButtonPause));
         pauseResumeButton_->setEnabled(false);
         break;
@@ -279,7 +279,7 @@ void ScrollCaptureHud::updateStatusAndButtons() {
     case ScrollHudState::AutoScrolling:
         statusLabel_->setText(localization_.tr(core::TextKey::ScrollHudStatusAuto));
         statusLabel_->setStyleSheet(
-            QStringLiteral("QLabel { color: #2563EB; font-weight: 500; background: transparent; }"));
+            QStringLiteral("QLabel { color: #3B349E; font-weight: 500; background: transparent; }"));
         pauseResumeButton_->setText(localization_.tr(core::TextKey::ScrollHudButtonPause));
         pauseResumeButton_->setEnabled(true);
         break;
