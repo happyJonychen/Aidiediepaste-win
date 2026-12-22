@@ -21,7 +21,10 @@
   - **两级窗口与界面元素自动识别**：进入截图时通过 DWM（`DWMWA_EXTENDED_FRAME_BOUNDS`）瞬时快照顶层窗口，并配合受控后台 UI Automation（`IUIAutomation`）识别子元素（Chrome/Edge、VS Code、文件资源管理器、Windows 设置、任务栏），按 `Tab` 逐级向上切换父容器/窗口（空白桌面自动回退为当前显示器区域，非管理员下对提权窗口优雅降级）—— 单击锁定，按下拖动即可覆写为自由选区。
   - **截图历史（默认 `,` / `.`，可在设置中自定义）**：截图过程中可前后回溯近期已完成的截图，继续调整选区与矢量标注（基于 `%TEMP%` 磁盘缓存并随退出自动清理，空闲内存保持 `≤ 35 MB`）；在设置中的 **截图内快捷键（仅截图时生效）** 可自由修改或清空，不占用全局快捷键。
   - **复制图像为文件（`Ctrl+Shift+C`）**：在后台线程将截图暂存为 PNG 并通过 `CF_HDROP` 写入剪贴板，可直接粘贴到文件资源管理器文件夹或支持文件粘贴的应用。
-  - **跨主题一致的浅色纯图标工具栏**：固定浅色高对比度悬浮截图工具栏与样式子栏，采用自定义矢量图标与双语悬停提示（功能名称 + 快捷键），在 Windows 浅色与深色模式下均保持清晰一致。
+  - **跨主题一致的浅色纯图标工具栏**：固定浅色高对比度悬浮胶囊工具栏与样式子栏，采用统一细线矢量图标、品牌靛紫/珊瑚橙视觉高亮与双语悬停提示（功能名称 + 快捷键），在 Windows 浅色与深色模式下均保持清晰一致。
+- **延迟截图**：
+  - 通过系统托盘 **延迟截图** 子菜单（`3 秒` / `5 秒` / `10 秒` 及在 `设置...` 中自定义的 `1–30 秒` 默认延迟）或可选全局快捷键（默认未绑定），轻松截取右键菜单、下拉列表与悬停提示。
+  - 倒计时期间在屏幕上方显示紧凑、不抢占焦点且防截入的悬浮倒计时胶囊（`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`），确保已打开的菜单与提示不会消失；随时可通过胶囊 `×` 按钮、`Esc` 或托盘取消。
 - **高精度内置离线文字识别 / OCR（`Ctrl+O`）**：
   - 内置 **100% 离线 RapidOCR**，基于 **PP-OCRv4 Mobile** ONNX 模型（`Apache-2.0`）与动态按需加载的 **ONNX Runtime**（`MIT`，零 OpenCV DLL、冷启动零开销），在中英文混排、代码片段、深色终端及小字号界面文字上具备高准确率；当模型文件缺失或用户选择非中英文 Windows 语言包时自动无感回退至 `Windows.Media.Ocr`。
   - **截图内非关闭式外部侧栏**：在截图时按 `Ctrl+O` 或点击工具栏 OCR 图标，原冻结截图、选区、标注与工具栏保持完全打开，并在选区外侧弹出跨主题一致的浅色 `文字识别结果` 面板 —— 支持划选部分文字 `Ctrl+C`、一键 `复制全部`、调整选区后点击 `重新识别`，以及按 `Esc` 优先仅关闭识别面板；面板关闭或空闲后自动释放 ONNX 会话，托盘空闲内存回落 `≤ 35 MB`。
@@ -35,8 +38,12 @@
 - **屏幕贴图（Pin to Screen）**：
   - 支持截图时直接贴图（`Ctrl+T`）、从滚动截屏预览贴图或从 Windows 剪贴板贴图（`F3`，完整保留 PNG 透明通道）。
   - 始终置顶（`WS_EX_TOPMOST`）且不占用任务栏与 `Alt+Tab` 列表（`WS_EX_TOOLWINDOW`），支持跨不同 DPI 显示器稳定单调拖动（无疯狂放大抖动）、滚轮缩放（`< 100%` 平滑抗锯齿、`100%` 1:1 物理像素点对点、`> 100%` 像素锐利最近邻插值）、`Ctrl + 滚轮` 调节透明度、`Ctrl+O` 贴图旁离线文字识别、`Ctrl+Shift+C` 复制为文件，以及 `Shift+F3` 一键显示/隐藏全部贴图。
-- **中英文双语界面**：
-  - 默认 **自动（跟随系统）**，依据 Windows 显示语言自动匹配，并可在设置中随时实时切换 **English** / **简体中文**，无需重启。
+- **中英文双语界面与首次启动使用指南**：
+  - 默认 **自动（跟随系统）**，依据 Windows 显示语言自动匹配，并可在 `设置...`（或使用指南第 1 页内嵌语言选择器）中随时实时切换 **English** / **简体中文**，无需重启。
+  - **首次启动使用指南**：首次启动自动展示紧凑的 5 页纯 `QPainter` 交互式双语使用指南，内置自定义矢量示意图、实时语言切换与当前用户快捷键动态展示；可随时跳过、从系统托盘或“关于”窗口重新打开，关闭后闲置内存为 `0 KB`。
+- **检查更新与非管理员便携自更新**：
+  - 支持从系统托盘（`检查更新...`）、`设置...`（`立即检查`）与“关于”窗口手动检查，并提供默认开启的 **启动时自动检查更新** 开关（启动约 5 秒后在后台非阻塞静默检查，离线/已是最新/已跳过版本时全程静默不打扰）。
+  - 基于 Windows 原生 **`WinHTTP`**（强制 HTTPS + 官方 GitHub 域名白名单 + 自动遵循系统/企业代理）、**`BCrypt`** `SHA256SUMS.txt` 完整性校验与进程内 **`miniz`**（`MIT`）安全解压 —— 零 `Qt6Network.dll`、零 OpenSSL、零外部脚本、零 UAC 提权弹窗。采用原地备份与原子回滚机制替换程序文件，严格保护 `<程序目录>/config/` 与同目录其他个人文件；当程序目录只读时自动提示并引导 **打开下载页** 手动更新。
 - **全新几何折纸“A”品牌图标**：
   - 在文件资源管理器、任务栏、系统托盘（浅色与深色模式）、关于窗口及全部对话框中统一呈现高清多分辨率矢量品牌图标。
 - **自定义快捷键与可选非管理员开机自启**：
@@ -55,7 +62,7 @@
    Get-Content .\SHA256SUMS.txt
    ```
 3. 将压缩包解压到任意文件夹（或 U 盘），双击运行 `Aidiediepaste.exe`。
-4. 程序启动后将静默驻留至 **Windows 系统托盘**。右键点击托盘图标可进行截图、剪贴板贴图、显示/隐藏/关闭全部贴图、打开设置及查看关于信息。
+4. 程序启动后驻留至 **Windows 系统托盘**（首次运行会弹出 5 页 **使用指南**）。右键点击托盘图标可进行截图、延迟截图、剪贴板贴图、显示/隐藏/关闭全部贴图、打开设置、使用指南、检查更新及查看关于信息。
 
 > **关于 Windows SmartScreen 与 Windows 11 智能应用控制的说明**：开源发行版二进制文件通过 GitHub Actions 公开透明构建，但目前**暂未进行代码签名**（尚未配备商业代码签名证书）。
 > - **Windows Defender SmartScreen**（弹出 *“Windows 已保护你的电脑”*）：可先对照 `SHA256SUMS.txt` 校验文件（或按下方步骤从源码自行构建），随后点击 **更多信息 → 仍要运行**。
@@ -70,6 +77,7 @@
 | 功能 | 默认快捷键 | 说明 |
 | :--- | :--- | :--- |
 | **屏幕截图** | `F1` | 若 `F1` 已被其他程序占用，运行时将无损回退至 `Ctrl+Shift+A` |
+| **延迟截图** | *（默认未绑定）* | 可选全局快捷键，使用设置的 `1–30 秒` 默认延迟（默认 `3 秒`）；也可随时从托盘 → **延迟截图**（`3 秒` / `5 秒` / `10 秒`）触发 |
 | **剪贴板贴图** | `F3` | 将剪贴板中的图像（保留 PNG 透明通道）居中贴图至光标所在显示器 |
 | **显示 / 隐藏全部贴图** | `Shift+F3` | 切换所有悬浮贴图的可见性，不会关闭贴图 |
 
@@ -140,4 +148,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-portable.ps1 `
 - **Microsoft Visual C++ Redistributable Runtime**（`msvcp140.dll`、`msvcp140_1.dll`、`msvcp140_2.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`）依据 Microsoft Visual Studio 许可条款（`REDIST.TXT`）以未修改形式随应用本地分发。
 - **ONNX Runtime 1.20.1**（`onnxruntime.dll`，来自微软官方 NuGet `Microsoft.ML.OnnxRuntime`）依据 **MIT 协议** 在运行时按需动态加载 —— 详见 [third_party_licenses/ONNXRUNTIME-MIT.txt](third_party_licenses/ONNXRUNTIME-MIT.txt)。
 - **PaddleOCR PP-OCRv4 Mobile / RapidOCR ONNX 模型**（`ocr/ch_PP-OCRv4_det_infer.onnx`、`ocr/ch_PP-OCRv4_rec_infer.onnx`）依据 **Apache License, Version 2.0** 协议随包分发 —— 详见 [third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt](third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt)。
+- **miniz 3.0.2** 依据 **MIT 协议** 静态编译至 `Aidiediepaste.exe`，用于防 Zip-Slip 的进程内更新包安全解压（零新增运行时 DLL；全包严格保持 **13 个已审计二进制文件 + 2 个 `ocr/*.onnx` 模型**）—— 详见 [third_party_licenses/miniz-LICENSE.txt](third_party_licenses/miniz-LICENSE.txt)。
 - 完整的第三方声明与许可证文本位于 [third_party_licenses/](third_party_licenses/)，运行时与依赖许可审计记录详见 [docs/licensing-audit-qt-6.12.1.md](docs/licensing-audit-qt-6.12.1.md)。

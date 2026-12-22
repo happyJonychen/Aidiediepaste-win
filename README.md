@@ -21,7 +21,10 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
   - **Two-Tier Window & Sub-Element Auto-Detection**: Instant DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) top-level window snapping at capture entry paired with bounded background UI Automation (`IUIAutomation`) sub-element detection (Chrome/Edge, VS Code, File Explorer, Windows Settings, Taskbar), `Tab` to cycle upward through ancestor containers/windows, bare-desktop monitor fallback, and graceful non-admin UIPI fallback on elevated windows — single-click to lock, or press and drag to override with a freeform region.
   - **Capture History (`,` / `.`, customizable in Settings)**: Browse recent completed captures during an active capture session and continue editing their selection and vector annotations (disk-backed ephemeral `%TEMP%` cache, automatically cleaned on exit, keeping idle RAM `≤ 35 MB`). Rebind or clear Previous/Next history shortcuts under **Capture Shortcuts (In-Capture Only)** in `Settings...` without registering them system-wide.
   - **Copy Image as File (`Ctrl+Shift+C`)**: Stage a PNG into `%TEMP%` off the GUI thread and copy via `CF_HDROP` so screenshots (and pinned images) paste directly into File Explorer folders or file-accepting apps.
-  - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capture toolbar and style sub-bar with custom vector icons and localized hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
+  - **Theme-Independent Light Icon-Only Toolbar**: Crisp fixed-light floating capsule capture toolbar and style sub-bar with custom monoline vector icons, brand Indigo/Coral visual accents, and localized hover tooltips (action + shortcut), remaining high-contrast and consistent across both Windows Light Mode and Dark Mode.
+- **Delayed Capture**:
+  - Capture right-click context menus, dropdowns, and hover tooltips cleanly via the System Tray **Delayed Capture** submenu (`3 s` / `5 s` / `10 s`, plus your configured `1–30 s` default delay) or an optional customizable global hotkey (unbound by default in `Settings...`).
+  - Displays a compact, non-focus-stealing, capture-excluded floating countdown HUD (`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`) so open menus and tooltips never close; cancel anytime via the HUD `×` button, `Esc`, or the System Tray.
 - **Offline Text Recognition / OCR (`Ctrl+O`)**:
   - Built-in **100% offline RapidOCR** powered by **PP-OCRv4 Mobile** ONNX models (`Apache-2.0`) and dynamically loaded **ONNX Runtime** (`MIT`, zero OpenCV DLLs, zero cold-startup overhead), delivering crisp accuracy across Simplified/Traditional Chinese, English, code, dark-mode terminals, and small UI text, with automatic fallback to `Windows.Media.Ocr` whenever bundled models are absent or a non-Chinese/English Windows OCR language pack is selected.
   - **Non-Closing External Side Panel During Capture**: Triggering `Ctrl+O` (or the toolbar OCR icon) keeps the frozen screenshot, selection, annotations, and action bar alive while displaying a theme-independent light `OCR Result` panel strictly outside the selection — supporting partial selection + `Ctrl+C`, `Copy All`, live selection resize + `Re-recognize`, and `Esc` panel-first dismissal. Cached ONNX sessions unload automatically when OCR closes/idles so tray RAM rebounds `≤ 35 MB`.
@@ -35,8 +38,12 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 - **Pin to Screen**:
   - Pin directly from a capture (`Ctrl+T`), from Scrolling Capture preview, or from the Windows clipboard (`F3`, preserving PNG alpha transparency).
   - Always-on-top (`WS_EX_TOPMOST`) without cluttering the taskbar or `Alt+Tab` (`WS_EX_TOOLWINDOW`), smooth monotonic mixed-DPI cross-monitor dragging, mouse-wheel zoom (`< 100%` smooth anti-aliased, `100%` crisp 1:1 physical pixels, `> 100%` pixel-crisp nearest-neighbor), `Ctrl + Mouse Wheel` opacity control, `Ctrl+O` offline OCR (positioned beside the pin), `Ctrl+Shift+C` Copy as File, and `Shift+F3` Show/Hide All Pins.
-- **Bilingual UI (English & Simplified Chinese)**:
-  - Defaults to `Auto` (automatically follows Windows UI display language) and switches live between **English** and **简体中文** in `Settings...` without restarting.
+- **Bilingual UI (English & Simplified Chinese) & First-Run User Guide**:
+  - Defaults to `Auto` (automatically follows Windows UI display language) and switches live between **English** and **简体中文** in `Settings...` (or directly on Page 1 of the User Guide) without restarting.
+  - **First-Run User Guide**: Compact 5-page bilingual interactive walkthrough shown once on first launch, featuring custom `QPainter` illustrations, an inline live language selector, and live display of your configured shortcuts. Skippable anytime, reopenable from the System Tray and `About`, and holds `0 KB` idle memory once closed.
+- **Check for Updates & Non-Admin Portable Self-Update**:
+  - Check for new releases manually from the System Tray (`Check for Updates...`), `Settings...` (`Check Now`), or `About`, plus an **Automatically check for updates on startup** toggle in `Settings...` (ON by default; runs a delayed non-blocking background check ~5 s after launch and remains completely silent when offline, up-to-date, or skipped).
+  - Uses Windows built-in **`WinHTTP`** (HTTPS-only, strict official GitHub host allowlist, respects system/corporate proxies) and **`BCrypt`** `SHA256SUMS.txt` verification with in-process **`miniz`** (`MIT`) extraction — zero `Qt6Network.dll`, zero OpenSSL, zero shell scripts, and zero UAC prompts. Performs safe non-admin in-place file replacement with atomic backup-and-rollback while preserving `<exe_dir>/config/` and any unrelated files in the folder (offering a direct **Open Release Page** fallback when `<exe_dir>` is read-only).
 - **New Geometric Origami "A" Brand Icon**:
   - Crisp, unified multi-resolution vector brand icon across File Explorer, Taskbar, System Tray (Light & Dark Mode), `About`, and all dialogs.
 - **Customizable Shortcuts & Optional Non-Admin Startup**:
@@ -55,7 +62,7 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
    Get-Content .\SHA256SUMS.txt
    ```
 3. Extract the ZIP to any folder (or USB drive) and run `Aidiediepaste.exe`.
-4. Aidiediepaste starts silently into the **Windows System Tray**. Right-click the tray icon for Capture, Pin from Clipboard, Show/Hide/Close All Pins, Settings, and About.
+4. Aidiediepaste starts into the **Windows System Tray** (showing the 5-page **User Guide** once on first run). Right-click the tray icon for Capture, Delayed Capture, Pin from Clipboard, Show/Hide/Close All Pins, Settings, User Guide, Check for Updates, and About.
 
 > **Note on Windows SmartScreen & Windows 11 Smart App Control**: Open-source release binaries are built transparently via GitHub Actions, but are currently **unsigned** (no code-signing certificate yet).
 > - **Windows Defender SmartScreen** (*"Windows protected your PC"*): Verify the download against `SHA256SUMS.txt` (or build from source below), then click **More info → Run anyway**.
@@ -70,6 +77,7 @@ Built with modern **C++20** and **Qt 6 Widgets** — zero Electron, zero install
 | Action | Default Hotkey | Notes |
 | :--- | :--- | :--- |
 | **Capture Screen** | `F1` | Falls back non-destructively to `Ctrl+Shift+A` at runtime if `F1` is already claimed by another app |
+| **Delayed Capture** | *(Unbound by default)* | Optional global hotkey using the configured `1–30 s` default delay (`3 s` default); also triggerable anytime from Tray → **Delayed Capture** (`3 s` / `5 s` / `10 s`) |
 | **Pin from Clipboard** | `F3` | Pins image data from the clipboard (PNG alpha preserved) centered on the cursor's monitor |
 | **Show / Hide All Pins** | `Shift+F3` | Toggles visibility of all floating pins without closing them |
 
@@ -140,4 +148,5 @@ The staged folder, portable archive `Aidiediepaste-<version>-win64-portable.zip`
 - **Microsoft Visual C++ Redistributable Runtime** (`msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) is redistributed unmodified app-locally under the Microsoft Visual Studio License Terms (`REDIST.TXT`).
 - **ONNX Runtime 1.20.1** (`onnxruntime.dll`, from official Microsoft NuGet `Microsoft.ML.OnnxRuntime`) is dynamically loaded at runtime under the **MIT License** — see [third_party_licenses/ONNXRUNTIME-MIT.txt](third_party_licenses/ONNXRUNTIME-MIT.txt).
 - **PaddleOCR PP-OCRv4 Mobile / RapidOCR ONNX Models** (`ocr/ch_PP-OCRv4_det_infer.onnx`, `ocr/ch_PP-OCRv4_rec_infer.onnx`) are bundled under the **Apache License, Version 2.0** — see [third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt](third_party_licenses/PADDLEOCR-RAPIDOCR-APACHE-2.0.txt).
+- **miniz 3.0.2** is statically compiled into `Aidiediepaste.exe` under the **MIT License** for Zip-Slip-guarded in-process update extraction (adding zero runtime DLLs; total shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models) — see [third_party_licenses/miniz-LICENSE.txt](third_party_licenses/miniz-LICENSE.txt).
 - Full third-party notices and license texts are included in [third_party_licenses/](third_party_licenses/) and audited in [docs/licensing-audit-qt-6.12.1.md](docs/licensing-audit-qt-6.12.1.md).
