@@ -23,6 +23,7 @@ public:
 
 signals:
     void userGuideRequested();
+    void checkForUpdatesRequested();
 
 private:
     void retranslateUi();
@@ -36,6 +37,7 @@ private:
     QLabel* qtNoticeLabel_ = nullptr;
     QPushButton* licensesButton_ = nullptr;
     QPushButton* userGuideButton_ = nullptr;
+    QPushButton* checkForUpdatesButton_ = nullptr;
     QPushButton* closeButton_ = nullptr;
 };
 

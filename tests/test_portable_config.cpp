@@ -239,6 +239,71 @@ bool testOnboardingCompletedPersistence() {
     return ok;
 }
 
+bool testUpdateSettingsPersistence() {
+    TempDir temp("update_settings");
+    const fs::path exeDir = temp.path / "app";
+    const fs::path fallbackDir = temp.path / "localappdata";
+    fs::create_directories(exeDir);
+
+    const auto loc = aidiediepaste::core::resolveConfigLocation(exeDir, fallbackDir);
+    const fs::path settingsPath = loc.settingsFile;
+
+    bool ok = true;
+
+    // 1. Fresh AppSettings defaults auto_check_on_startup=true and skipped_version=""
+    {
+        aidiediepaste::core::AppSettings settings(loc);
+        ok &= expect(settings.autoCheckUpdatesOnStartup(),
+                     "Fresh AppSettings must default autoCheckUpdatesOnStartup() to true");
+        ok &= expect(settings.skippedUpdateVersion().isEmpty(),
+                     "Fresh AppSettings must default skippedUpdateVersion() to empty");
+    }
+
+    // 2. Round-trip false -> true and skipped version normalization (strips leading 'v')
+    {
+        aidiediepaste::core::AppSettings settings(loc);
+        settings.setAutoCheckUpdatesOnStartup(false);
+        settings.setSkippedUpdateVersion(QStringLiteral("v0.6.0"));
+    }
+    {
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(!reloaded.autoCheckUpdatesOnStartup(),
+                     "Reloaded autoCheckUpdatesOnStartup() must be false");
+        ok &= expect(reloaded.skippedUpdateVersion() == QStringLiteral("0.6.0"),
+                     "skippedUpdateVersion() must normalize leading 'v' and persist");
+        reloaded.setAutoCheckUpdatesOnStartup(true);
+        reloaded.setSkippedUpdateVersion(QString());
+    }
+    {
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(reloaded.autoCheckUpdatesOnStartup(),
+                     "Reloaded autoCheckUpdatesOnStartup() must be true");
+        ok &= expect(reloaded.skippedUpdateVersion().isEmpty(),
+                     "Cleared skippedUpdateVersion() must persist empty");
+    }
+
+    // 3. Strict boolean parsing defaulting to true when absent/invalid (only false/0 return false)
+    auto writeRawAutoCheck = [&](const char* rawValue) {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out << "[General]\nschema_version=1\n[Update]\nauto_check_on_startup=" << rawValue << "\n";
+    };
+
+    for (const char* falsyVal : {"false", "FALSE", "0"}) {
+        writeRawAutoCheck(falsyVal);
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(!reloaded.autoCheckUpdatesOnStartup(),
+                     "Explicit false/0 auto_check_on_startup must evaluate false");
+    }
+    for (const char* truthyOrInvalid : {"true", "TRUE", "1", "garbage", ""}) {
+        writeRawAutoCheck(truthyOrInvalid);
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(reloaded.autoCheckUpdatesOnStartup(),
+                     "Truthy or invalid auto_check_on_startup must safely default to true");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -250,6 +315,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testReadOnlySettingsFileFallsBack();
     allPassed &= testAppSettingsIniRoundTrip();
     allPassed &= testOnboardingCompletedPersistence();
+    allPassed &= testUpdateSettingsPersistence();
 
     if (!allPassed) {
         return EXIT_FAILURE;

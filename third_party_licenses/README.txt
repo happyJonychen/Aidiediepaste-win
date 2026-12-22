@@ -81,3 +81,14 @@ ONNX by RapidAI/RapidOCR:
 
 Full Attribution & License Notice Included in This Directory:
   - PADDLEOCR-RAPIDOCR-APACHE-2.0.txt (full Apache-2.0 text in ../LICENSE)
+
+5. miniz (MIT License)
+----------------------
+For in-process, Zip-Slip-guarded extraction of verified portable update archives
+with zero external shell/script dependencies, Aidiediepaste statically compiles
+miniz 3.0.2 into Aidiediepaste.exe under the MIT License:
+
+  - miniz 3.0.2 (https://github.com/richgel999/miniz — MIT)
+
+Full License Notice Included in This Directory:
+  - miniz-LICENSE.txt

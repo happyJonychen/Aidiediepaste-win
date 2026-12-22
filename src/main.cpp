@@ -2,6 +2,7 @@
 #include "core/config/PortableConfig.h"
 #include "core/version/AppInfo.h"
 #include "platform/windows/GdiScreenCapturer.h"
+#include "platform/windows/PortableUpdateApplier.h"
 #include "platform/windows/SingleInstanceGuard.h"
 #include "platform/windows/WinClipboardService.h"
 #include "platform/windows/WinHotkeyManager.h"
@@ -10,6 +11,7 @@
 #include "platform/windows/WinScrollHelper.h"
 #include "platform/windows/WinStartupManager.h"
 #include "platform/windows/WinSubElementDetector.h"
+#include "platform/windows/WinUpdateService.h"
 #include "platform/windows/WinWindowDetector.h"
 #include "ui/AppIcon.h"
 #include "ui/CaptureController.h"
@@ -33,6 +35,16 @@
 #include <filesystem>
 
 int main(int argc, char* argv[]) {
+    // Pure Win32/C++20 self-update applier mode runs BEFORE QApplication and SingleInstanceGuard
+    // (lossless UTF-16 GetCommandLineW parsing, zero GUI/tray/config interference).
+    if (const auto cliExitCode = aidiediepaste::platform::tryRunApplyUpdateCliMode();
+        cliExitCode.has_value()) {
+        return *cliExitCode;
+    }
+
+    const aidiediepaste::platform::PostUpdateLaunchInfo postUpdateInfo =
+        aidiediepaste::platform::parsePostUpdateCliFlags();
+
     QApplication app(argc, argv);
     app.setApplicationName(QString::fromUtf8(
         aidiediepaste::core::kAppName.data(),
@@ -75,6 +87,7 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinScrollHelper scrollHelper;
     aidiediepaste::platform::WinStartupManager startupManager;
     aidiediepaste::platform::HybridOcrService ocrService;
+    aidiediepaste::platform::WinUpdateService updateService;
 
     aidiediepaste::ui::CaptureController captureController(
         settings,
@@ -125,6 +138,8 @@ int main(int argc, char* argv[]) {
         localization,
         hotkeyCoordinator,
         startupManager,
+        updateService,
+        exeDir,
         [&captureController, &scrollController]() {
             return captureController.isSessionActive() || scrollController.isActive();
         });
@@ -199,6 +214,23 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::TrayController::captureShortcutsChanged,
                      &captureController,
                      &aidiediepaste::ui::CaptureController::setCaptureShortcuts);
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::updateRestartRequested,
+                     &app,
+                     [&updateService, &trayController, &exeDir](
+                         const aidiediepaste::platform::UpdateStageResult& staged) {
+                         const auto currentPid =
+                             static_cast<std::uint32_t>(QCoreApplication::applicationPid());
+                         const auto launchRes =
+                             updateService.launchStagedUpdater(staged, exeDir, currentPid);
+                         if (launchRes.ok) {
+                             QCoreApplication::quit();
+                         } else {
+                             trayController.showUpdateLaunchError(QString::fromUtf8(
+                                 launchRes.errorDetail.data(),
+                                 static_cast<qsizetype>(launchRes.errorDetail.size())));
+                         }
+                     });
 
     QObject::connect(&captureController,
                      &aidiediepaste::ui::CaptureController::pinImageReady,
@@ -252,6 +284,7 @@ int main(int argc, char* argv[]) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         hotkeyManager.unregisterAll();
         trayController.closeOpenDialogs();
+        updateService.cancelActiveRequests(nullptr);
         delayedCaptureController.cancelCountdown();
         scrollController.cancelCapture();
         scrollPreviewDialog.close();
@@ -274,12 +307,44 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Best-effort delayed async pruning of stale %TEMP%\Aidiediepaste\clipboard\ PNGs and
-    // orphaned crashed-run %TEMP%\Aidiediepaste\history\run_* folders (0 ms cold startup impact).
+    // Best-effort delayed async pruning of stale %TEMP%\Aidiediepaste\clipboard\ PNGs,
+    // orphaned crashed-run %TEMP%\Aidiediepaste\history\run_* folders, and post-update
+    // backup / temp staging directories (0 ms cold startup impact).
     QTimer::singleShot(1500, &app, [&captureController]() {
         aidiediepaste::ui::ClipboardFileHelper::scheduleStartupCleanup();
         captureController.scheduleOrphanHistoryCleanup();
     });
+    QTimer::singleShot(2000, &app, [&updateService, postUpdateInfo]() {
+        QThreadPool::globalInstance()->start([&updateService, postUpdateInfo]() {
+            updateService.cleanupStaleTempUpdates(
+                postUpdateInfo.cleanupRoot, postUpdateInfo.backupDir);
+        });
+    });
+
+    if (!postUpdateInfo.updatedVersion.empty()) {
+        const QString verQ = QString::fromUtf8(
+            postUpdateInfo.updatedVersion.data(),
+            static_cast<qsizetype>(postUpdateInfo.updatedVersion.size()));
+        QTimer::singleShot(600, &trayController, [&trayController, &localization, verQ]() {
+            trayController.showNotification(
+                localization.tr(aidiediepaste::core::TextKey::UpdateTrayCompletedTitle),
+                localization.tr(aidiediepaste::core::TextKey::UpdateTrayCompletedMessage).arg(verQ),
+                false);
+        });
+    } else if (!postUpdateInfo.updateFailedReason.empty()) {
+        QTimer::singleShot(600, &trayController, [&trayController, &localization]() {
+            trayController.showNotification(
+                localization.tr(aidiediepaste::core::TextKey::UpdateTrayFailedTitle),
+                localization.tr(aidiediepaste::core::TextKey::UpdateTrayFailedMessage),
+                true);
+        });
+    }
+
+    // Delayed non-blocking silent startup update check (zero cold-startup impact).
+    if (settings.autoCheckUpdatesOnStartup()) {
+        QTimer::singleShot(
+            5000, &trayController, &aidiediepaste::ui::TrayController::startSilentStartupUpdateCheck);
+    }
 
     // First-run User Guide: scheduled after tray icon is ready (zero cold-startup impact).
     if (!settings.onboardingCompleted()) {

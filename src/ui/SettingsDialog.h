@@ -49,6 +49,7 @@ public:
 signals:
     void captureShortcutsChanged(const core::CaptureShortcutSet& shortcuts);
     void captureDelayChanged(int delaySeconds);
+    void checkForUpdatesRequested();
 
 protected:
     bool event(QEvent* event) override;
@@ -110,8 +111,11 @@ private:
 
     QCheckBox* startupCheckBox_ = nullptr;
     QLabel* startupNoteLabel_ = nullptr;
+    QCheckBox* autoUpdateCheckBox_ = nullptr;
+    QPushButton* checkNowButton_ = nullptr;
     platform::StartupQueryResult lastStartupQuery_;
     bool initialStartupChecked_ = false;
+    bool initialAutoUpdateChecked_ = true;
     core::LanguagePreference initialLanguagePref_ = core::LanguagePreference::Auto;
     int initialDelaySeconds_ = 3;
     core::HotkeyBindingSet initialUiBindings_;

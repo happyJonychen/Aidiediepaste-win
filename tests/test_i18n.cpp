@@ -358,6 +358,61 @@ bool testTranslationCatalogCompletenessAndParity() {
     checkToken(TextKey::GuidePage4BodyHtml, "Ctrl+L");
     checkToken(TextKey::GuidePage5BodyHtml, "config/settings.ini");
 
+    // V0.6.0 P4 Check for Updates & Self-Updater catalog spot checks
+    for (const TextKey key : {
+             TextKey::TrayCheckForUpdates,
+             TextKey::AboutButtonCheckForUpdates,
+             TextKey::SettingsCheckboxAutoUpdate,
+             TextKey::SettingsButtonCheckNow,
+             TextKey::SettingsStatusAppliedUpdate,
+             TextKey::UpdateWindowTitle,
+             TextKey::UpdateCheckingStatus,
+             TextKey::UpdateUpToDateTitle,
+             TextKey::UpdateUpToDateMessage,
+             TextKey::UpdateAvailableTitle,
+             TextKey::UpdateVersionSummary,
+             TextKey::UpdateReleaseNotesLabel,
+             TextKey::UpdateNoReleaseNotes,
+             TextKey::UpdateReadOnlyWarning,
+             TextKey::UpdateButtonDownloadAndUpdate,
+             TextKey::UpdateButtonOpenReleasePage,
+             TextKey::UpdateButtonSkipVersion,
+             TextKey::UpdateButtonLater,
+             TextKey::UpdateButtonRetry,
+             TextKey::UpdateButtonOpenReleasesBrowser,
+             TextKey::UpdateStageFetchingChecksums,
+             TextKey::UpdateStageDownloading,
+             TextKey::UpdateStageDownloadingUnknown,
+             TextKey::UpdateStageVerifying,
+             TextKey::UpdateStageExtracting,
+             TextKey::UpdateStageRestarting,
+             TextKey::UpdateErrorTitle,
+             TextKey::UpdateErrNetwork,
+             TextKey::UpdateErrTimeout,
+             TextKey::UpdateErrRateLimited,
+             TextKey::UpdateErrHttp,
+             TextKey::UpdateErrDisallowedUrl,
+             TextKey::UpdateErrParse,
+             TextKey::UpdateErrMissingAsset,
+             TextKey::UpdateErrSha256Mismatch,
+             TextKey::UpdateErrExtract,
+             TextKey::UpdateErrReadOnly,
+             TextKey::UpdateErrLaunchHelper,
+             TextKey::UpdateTrayAvailableTitle,
+             TextKey::UpdateTrayAvailableMessage,
+             TextKey::UpdateTrayCompletedTitle,
+             TextKey::UpdateTrayCompletedMessage,
+             TextKey::UpdateTrayFailedTitle,
+             TextKey::UpdateTrayFailedMessage,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.6.0 P4 Update keys must have non-empty EN and ZH-CN strings");
+    }
+    checkToken(TextKey::UpdateStageFetchingChecksums, "SHA256SUMS.txt");
+    checkToken(TextKey::UpdateErrSha256Mismatch, "SHA-256");
+
     return ok;
 }
 

@@ -108,6 +108,13 @@ public:
     [[nodiscard]] std::string ocrLanguageTag() const;
     void setOcrLanguageTag(std::string_view tag);
 
+    // Typed update preferences (persisted under [Update], zero Registry writes).
+    [[nodiscard]] bool autoCheckUpdatesOnStartup() const;
+    void setAutoCheckUpdatesOnStartup(bool enabled);
+
+    [[nodiscard]] QString skippedUpdateVersion() const;
+    void setSkippedUpdateVersion(const QString& version);
+
     static inline constexpr auto kDefaultLanguageKey = "auto";
     static inline constexpr auto kDefaultOcrLanguageTag = "auto";
     static inline constexpr auto kDefaultCaptureHotkey = "F1";

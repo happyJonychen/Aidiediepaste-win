@@ -8,12 +8,15 @@
 #include "ui/HotkeyCoordinator.h"
 #include "ui/LocalizationManager.h"
 #include "ui/SettingsDialog.h"
+#include "ui/UpdateDialog.h"
 #include "ui/UserGuideDialog.h"
 
 #include <QAction>
 #include <QCoreApplication>
 #include <QDir>
 #include <QGuiApplication>
+#include <QMetaObject>
+#include <QThreadPool>
 #include <QTimer>
 
 namespace aidiediepaste::ui {
@@ -32,6 +35,8 @@ TrayController::TrayController(core::AppSettings& settings,
                                LocalizationManager& localization,
                                HotkeyCoordinator& hotkeyCoordinator,
                                platform::IStartupManager& startupManager,
+                               platform::IUpdateService& updateService,
+                               std::filesystem::path installDir,
                                std::function<bool()> isCaptureActiveFn,
                                QObject* parent)
     : QObject(parent),
@@ -39,12 +44,18 @@ TrayController::TrayController(core::AppSettings& settings,
       localization_(localization),
       hotkeyCoordinator_(hotkeyCoordinator),
       startupManager_(startupManager),
+      updateService_(updateService),
+      installDir_(std::move(installDir)),
       isCaptureActiveFn_(std::move(isCaptureActiveFn)),
       trayIcon_(this) {
     connect(&localization_,
             &LocalizationManager::languageChanged,
             this,
             &TrayController::retranslateUi);
+    connect(&trayIcon_,
+            &QSystemTrayIcon::messageClicked,
+            this,
+            &TrayController::onTrayMessageClicked);
 }
 
 TrayController::~TrayController() {
@@ -121,6 +132,12 @@ bool TrayController::initialize(const core::HotkeyBindingSet& activeHotkeys) {
 
     userGuideAction_ = trayMenu_.addAction(QString());
     connect(userGuideAction_, &QAction::triggered, this, &TrayController::openUserGuide);
+
+    checkForUpdatesAction_ = trayMenu_.addAction(QString());
+    connect(checkForUpdatesAction_,
+            &QAction::triggered,
+            this,
+            &TrayController::openCheckForUpdates);
 
     aboutAction_ = trayMenu_.addAction(QString());
     connect(aboutAction_, &QAction::triggered, this, &TrayController::onAboutTriggered);
@@ -206,6 +223,7 @@ void TrayController::updateDelayedCancelActions() {
 void TrayController::showNotification(const QString& title,
                                       const QString& message,
                                       bool isWarningOrError) {
+    lastTrayMessageWasUpdate_ = false;
     trayIcon_.showMessage(
         title,
         message,
@@ -221,6 +239,9 @@ void TrayController::retranslateUi() {
     }
     if (userGuideAction_ != nullptr) {
         userGuideAction_->setText(localization_.tr(core::TextKey::TrayUserGuide));
+    }
+    if (checkForUpdatesAction_ != nullptr) {
+        checkForUpdatesAction_->setText(localization_.tr(core::TextKey::TrayCheckForUpdates));
     }
     if (aboutAction_ != nullptr) {
         aboutAction_->setText(localization_.tr(core::TextKey::TrayAbout));
@@ -279,6 +300,10 @@ void TrayController::onSettingsTriggered() {
                 &SettingsDialog::captureDelayChanged,
                 this,
                 [this](int) { refreshDelayedCaptureMenu(); });
+        connect(settingsDialog_,
+                &SettingsDialog::checkForUpdatesRequested,
+                this,
+                &TrayController::openCheckForUpdates);
     }
     settingsDialog_->show();
     settingsDialog_->raise();
@@ -302,7 +327,125 @@ void TrayController::openUserGuide() {
     userGuideDialog_->activateWindow();
 }
 
+UpdateDialog* TrayController::ensureUpdateDialog() {
+    if (!updateDialog_) {
+        updateDialog_ = new UpdateDialog(settings_, localization_, updateService_, installDir_);
+        connect(updateDialog_,
+                &UpdateDialog::updateReadyToRestart,
+                this,
+                &TrayController::updateRestartRequested);
+    }
+    return updateDialog_.data();
+}
+
+void TrayController::openCheckForUpdates() {
+    if (isCaptureActiveFn_ && isCaptureActiveFn_()) {
+        return;
+    }
+
+    const bool wasOpen = !updateDialog_.isNull();
+    UpdateDialog* dlg = ensureUpdateDialog();
+    if (!wasOpen) {
+        dlg->startManualCheck();
+    }
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void TrayController::openUpdateDialogWithRelease(const core::UpdateReleaseInfo& release) {
+    if (isCaptureActiveFn_ && isCaptureActiveFn_()) {
+        return;
+    }
+
+    UpdateDialog* dlg = ensureUpdateDialog();
+    dlg->showPreFetchedRelease(release);
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
+void TrayController::startSilentStartupUpdateCheck() {
+    if (!settings_.autoCheckUpdatesOnStartup() || !updateDialog_.isNull()) {
+        return;
+    }
+
+    cancelBackgroundUpdateTasks();
+    startupCheckCancelFlag_ = std::make_shared<std::atomic_bool>(false);
+    const auto cancelToken = startupCheckCancelFlag_;
+    const std::string currentVer(core::kAppVersion);
+    const QString skippedVer = settings_.skippedUpdateVersion();
+    QPointer<TrayController> self(this);
+
+    QThreadPool::globalInstance()->start([this, self, cancelToken, currentVer, skippedVer]() {
+        const platform::UpdateCheckResult res =
+            updateService_.checkLatestRelease(currentVer, *cancelToken);
+
+        // Silent on offline/network errors, rate limits, up-to-date, or skipped version.
+        if (!res.ok || !res.updateAvailable) {
+            return;
+        }
+        const QString latestVer = QString::fromUtf8(
+            res.release.version.data(), static_cast<qsizetype>(res.release.version.size()));
+        if (!skippedVer.isEmpty() &&
+            latestVer.compare(skippedVer, Qt::CaseInsensitive) == 0) {
+            return;
+        }
+
+        QMetaObject::invokeMethod(
+            self,
+            [self, cancelToken, release = res.release, latestVer]() {
+                if (!self || cancelToken->load(std::memory_order_relaxed) ||
+                    self->startupCheckCancelFlag_ != cancelToken ||
+                    !self->updateDialog_.isNull()) {
+                    return;
+                }
+                self->pendingStartupRelease_ = release;
+                self->lastTrayMessageWasUpdate_ = true;
+                self->trayIcon_.showMessage(
+                    self->localization_.tr(core::TextKey::UpdateTrayAvailableTitle).arg(latestVer),
+                    self->localization_.tr(core::TextKey::UpdateTrayAvailableMessage),
+                    QSystemTrayIcon::Information,
+                    8000);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void TrayController::showUpdateLaunchError(const QString& detail) {
+    if (updateDialog_) {
+        updateDialog_->showLaunchError(detail);
+        updateDialog_->raise();
+        updateDialog_->activateWindow();
+    } else {
+        showNotification(
+            localization_.tr(core::TextKey::UpdateTrayFailedTitle),
+            localization_.tr(core::TextKey::UpdateErrLaunchHelper),
+            true);
+    }
+}
+
+void TrayController::cancelBackgroundUpdateTasks() {
+    if (startupCheckCancelFlag_) {
+        startupCheckCancelFlag_->store(true, std::memory_order_relaxed);
+        updateService_.cancelActiveRequests(startupCheckCancelFlag_.get());
+    }
+}
+
+void TrayController::onTrayMessageClicked() {
+    if (lastTrayMessageWasUpdate_ && pendingStartupRelease_.has_value()) {
+        lastTrayMessageWasUpdate_ = false;
+        const core::UpdateReleaseInfo release = *pendingStartupRelease_;
+        openUpdateDialogWithRelease(release);
+    }
+}
+
 void TrayController::closeOpenDialogs() {
+    cancelBackgroundUpdateTasks();
+    if (updateDialog_) {
+        updateDialog_->close();
+        updateDialog_.clear();
+    }
     if (userGuideDialog_) {
         userGuideDialog_->close();
         userGuideDialog_.clear();
@@ -325,6 +468,10 @@ void TrayController::onAboutTriggered() {
                 &AboutDialog::userGuideRequested,
                 this,
                 &TrayController::openUserGuide);
+        connect(aboutDialog_,
+                &AboutDialog::checkForUpdatesRequested,
+                this,
+                &TrayController::openCheckForUpdates);
     }
     aboutDialog_->show();
     aboutDialog_->raise();
@@ -344,6 +491,7 @@ void TrayController::notifyFallbackIfNeeded() {
 
     const QString fallbackPath =
         QDir::toNativeSeparators(QString::fromStdWString(loc.configDir.wstring()));
+    lastTrayMessageWasUpdate_ = false;
     trayIcon_.showMessage(
         localization_.tr(core::TextKey::TrayConfigFallbackTitle),
         localization_.tr(core::TextKey::TrayConfigFallbackMessage).arg(fallbackPath),

@@ -1,5 +1,7 @@
 #include "core/config/AppSettings.h"
 
+#include "core/update/UpdateUtils.h"
+
 #include <QMetaType>
 #include <QStringList>
 
@@ -35,6 +37,8 @@ constexpr auto kAnnotationTextItalicKey = "Annotation/text_italic";
 constexpr auto kAnnotationTextUnderlineKey = "Annotation/text_underline";
 constexpr auto kAnnotationTextStrikethroughKey = "Annotation/text_strikethrough";
 constexpr auto kOcrLanguageKey = "Ocr/language";
+constexpr auto kUpdateAutoCheckKey = "Update/auto_check_on_startup";
+constexpr auto kUpdateSkippedVersionKey = "Update/skipped_version";
 
 // QSettings::IniFormat splits unquoted commas into QStringList; rejoin so both
 // Qt-quoted `history_prev=","` and hand-edited `history_prev=,` preserve `,`.
@@ -104,6 +108,14 @@ AppSettings::AppSettings(ConfigLocation location)
     if (!settings_.contains(QString::fromLatin1(kOcrLanguageKey))) {
         settings_.setValue(QString::fromLatin1(kOcrLanguageKey),
                            QString::fromLatin1(kDefaultOcrLanguageTag));
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kUpdateAutoCheckKey))) {
+        settings_.setValue(QString::fromLatin1(kUpdateAutoCheckKey), true);
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kUpdateSkippedVersionKey))) {
+        settings_.setValue(QString::fromLatin1(kUpdateSkippedVersionKey), QString());
         modified = true;
     }
     if (modified) {
@@ -441,6 +453,43 @@ void AppSettings::setOcrLanguageTag(std::string_view tag) {
     settings_.setValue(
         QString::fromLatin1(kOcrLanguageKey),
         trimmed.isEmpty() ? QString::fromLatin1(kDefaultOcrLanguageTag) : trimmed);
+    settings_.sync();
+}
+
+bool AppSettings::autoCheckUpdatesOnStartup() const {
+    const QString key = QString::fromLatin1(kUpdateAutoCheckKey);
+    if (!settings_.contains(key)) {
+        return true;
+    }
+    // Strict boolean parsing defaulting to true when absent or invalid:
+    // only explicit "false" / "0" disable startup update checks.
+    const QString raw = settings_.value(key).toString().trimmed().toLower();
+    if (raw == QStringLiteral("false") || raw == QStringLiteral("0")) {
+        return false;
+    }
+    return true;
+}
+
+void AppSettings::setAutoCheckUpdatesOnStartup(bool enabled) {
+    settings_.setValue(QString::fromLatin1(kUpdateAutoCheckKey), enabled);
+    settings_.sync();
+}
+
+QString AppSettings::skippedUpdateVersion() const {
+    const QString key = QString::fromLatin1(kUpdateSkippedVersionKey);
+    if (!settings_.contains(key)) {
+        return {};
+    }
+    const std::string normalized =
+        normalizeVersionTag(settings_.value(key).toString().toStdString());
+    return QString::fromUtf8(normalized.data(), static_cast<qsizetype>(normalized.size()));
+}
+
+void AppSettings::setSkippedUpdateVersion(const QString& version) {
+    const std::string normalized = normalizeVersionTag(version.toStdString());
+    settings_.setValue(
+        QString::fromLatin1(kUpdateSkippedVersionKey),
+        QString::fromUtf8(normalized.data(), static_cast<qsizetype>(normalized.size())));
     settings_.sync();
 }
 

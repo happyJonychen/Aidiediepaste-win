@@ -177,6 +177,7 @@ runs:
           "THIRD_PARTY_LICENSES\QT_BUNDLED_NOTICES.txt",
           "THIRD_PARTY_LICENSES\ONNXRUNTIME-MIT.txt",
           "THIRD_PARTY_LICENSES\PADDLEOCR-RAPIDOCR-APACHE-2.0.txt",
+          "THIRD_PARTY_LICENSES\miniz-LICENSE.txt",
           "ocr\ch_PP-OCRv4_det_infer.onnx",
           "ocr\ch_PP-OCRv4_rec_infer.onnx"
         )

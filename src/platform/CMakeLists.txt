@@ -8,6 +8,7 @@ add_library(aidiediepaste_platform STATIC
     ISubElementDetector.h
     IWindowDetector.h
     IOcrService.h
+    IUpdateService.h
     windows/SingleInstanceGuard.h
     windows/SingleInstanceGuard.cpp
     windows/WinHotkeyManager.h
@@ -32,7 +33,33 @@ add_library(aidiediepaste_platform STATIC
     windows/RapidOcrService.cpp
     windows/HybridOcrService.h
     windows/HybridOcrService.cpp
+    windows/WinUpdateService.h
+    windows/WinUpdateService.cpp
+    windows/PortableUpdateApplier.h
+    windows/PortableUpdateApplier.cpp
 )
+
+# Isolated MIT-licensed miniz static library (warning-suppressed so our /W4 /WX stays clean;
+# keeps MINIZ_NO_STDIO undefined so _wfopen + mz_zip_reader_init_cfile supports UTF-16 paths).
+add_library(aidiediepaste_miniz STATIC
+    "${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c"
+)
+
+target_include_directories(aidiediepaste_miniz
+    SYSTEM PUBLIC
+        "${CMAKE_SOURCE_DIR}/third_party/miniz"
+)
+
+target_compile_definitions(aidiediepaste_miniz
+    PUBLIC
+        MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+)
+
+if(MSVC)
+    target_compile_options(aidiediepaste_miniz PRIVATE /W0 /utf-8)
+else()
+    target_compile_options(aidiediepaste_miniz PRIVATE -w)
+endif()
 
 set(_aidiediepaste_ort_include_dir "${AIDIEDIEPASTE_OCR_CACHE_DIR}/include")
 if(EXISTS "${_aidiediepaste_ort_include_dir}/onnxruntime_c_api.h")
@@ -70,12 +97,16 @@ target_link_libraries(aidiediepaste_platform
         Qt6::Gui
     PRIVATE
         aidiediepaste_compiler_options
+        aidiediepaste_miniz
         advapi32
+        bcrypt
         dwmapi
         gdi32
         ole32
         oleaut32
         runtimeobject
+        shell32
         uiautomationcore
         user32
+        winhttp
 )

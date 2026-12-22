@@ -174,6 +174,21 @@ target_link_libraries(test_rapid_ocr_e2e
 
 add_test(NAME rapid_ocr_e2e_tests COMMAND test_rapid_ocr_e2e)
 
+add_executable(test_update
+    test_update.cpp
+)
+
+target_link_libraries(test_update
+    PRIVATE
+        aidiediepaste_platform
+        aidiediepaste_core
+        aidiediepaste_miniz
+        Qt6::Core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME update_tests COMMAND test_update)
+
 # Ensure Qt6Core runtime DLL (and QPA plugins for QGuiApplication font rendering) are discoverable.
 set_tests_properties(
     portable_config_tests
@@ -188,6 +203,7 @@ set_tests_properties(
     i18n_tests
     ocr_tests
     app_icon_tests
+    update_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )

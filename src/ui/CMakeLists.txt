@@ -7,6 +7,8 @@ add_library(aidiediepaste_ui STATIC
     TrayController.cpp
     AboutDialog.h
     AboutDialog.cpp
+    UpdateDialog.h
+    UpdateDialog.cpp
     UserGuideDialog.h
     UserGuideDialog.cpp
     ImageSaveHelper.h
@@ -78,6 +80,7 @@ target_link_libraries(aidiediepaste_ui
 
 set_source_files_properties(
     AboutDialog.cpp
+    UpdateDialog.cpp
     PROPERTIES
         OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/generated/AppVersionGenerated.h"
 )

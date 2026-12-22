@@ -109,6 +109,13 @@ AboutDialog::AboutDialog(const core::AppSettings& settings,
     connect(userGuideButton_, &QPushButton::clicked, this, &AboutDialog::userGuideRequested);
     buttonRow->addWidget(userGuideButton_);
 
+    checkForUpdatesButton_ = new QPushButton(this);
+    connect(checkForUpdatesButton_,
+            &QPushButton::clicked,
+            this,
+            &AboutDialog::checkForUpdatesRequested);
+    buttonRow->addWidget(checkForUpdatesButton_);
+
     buttonRow->addStretch(1);
 
     closeButton_ = new QPushButton(this);
@@ -144,6 +151,7 @@ void AboutDialog::retranslateUi() {
 
     licensesButton_->setText(localization_.tr(core::TextKey::AboutButtonOpenLicenses));
     userGuideButton_->setText(localization_.tr(core::TextKey::AboutButtonUserGuide));
+    checkForUpdatesButton_->setText(localization_.tr(core::TextKey::AboutButtonCheckForUpdates));
     closeButton_->setText(localization_.tr(core::TextKey::QtButtonClose));
 }
 

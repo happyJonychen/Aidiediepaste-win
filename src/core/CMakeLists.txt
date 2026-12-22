@@ -39,6 +39,9 @@ add_library(aidiediepaste_core STATIC
     ocr/DbNetPostProcessor.cpp
     ocr/CtcDecoder.h
     ocr/CtcDecoder.cpp
+    update/UpdateTypes.h
+    update/UpdateUtils.h
+    update/UpdateUtils.cpp
 )
 
 target_include_directories(aidiediepaste_core

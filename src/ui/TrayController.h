@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/hotkeys/HotkeyBinding.h"
+#include "core/update/UpdateTypes.h"
+#include "platform/IUpdateService.h"
 
 #include <QIcon>
 #include <QMenu>
@@ -8,7 +10,11 @@
 #include <QPointer>
 #include <QSystemTrayIcon>
 
+#include <atomic>
+#include <filesystem>
 #include <functional>
+#include <memory>
+#include <optional>
 
 class QAction;
 
@@ -26,6 +32,7 @@ class AboutDialog;
 class HotkeyCoordinator;
 class LocalizationManager;
 class SettingsDialog;
+class UpdateDialog;
 class UserGuideDialog;
 
 class TrayController final : public QObject {
@@ -36,6 +43,8 @@ public:
                    LocalizationManager& localization,
                    HotkeyCoordinator& hotkeyCoordinator,
                    platform::IStartupManager& startupManager,
+                   platform::IUpdateService& updateService,
+                   std::filesystem::path installDir,
                    std::function<bool()> isCaptureActiveFn,
                    QObject* parent = nullptr);
     ~TrayController() override;
@@ -46,6 +55,11 @@ public:
     void setDelayedCaptureState(bool active, int remainingSeconds);
     void refreshDelayedCaptureMenu();
     void openUserGuide();
+    void openCheckForUpdates();
+    void openUpdateDialogWithRelease(const core::UpdateReleaseInfo& release);
+    void startSilentStartupUpdateCheck();
+    void showUpdateLaunchError(const QString& detail);
+    void cancelBackgroundUpdateTasks();
     void closeOpenDialogs();
     void showNotification(const QString& title,
                           const QString& message,
@@ -60,6 +74,7 @@ signals:
     void togglePinsRequested();
     void closeAllPinsRequested();
     void captureShortcutsChanged(const core::CaptureShortcutSet& shortcuts);
+    void updateRestartRequested(const aidiediepaste::platform::UpdateStageResult& staged);
 
 private:
     void updateActionLabels();
@@ -69,12 +84,16 @@ private:
     void onSettingsTriggered();
     void onAboutTriggered();
     void onExitTriggered();
+    void onTrayMessageClicked();
     void notifyFallbackIfNeeded();
+    UpdateDialog* ensureUpdateDialog();
 
     core::AppSettings& settings_;
     LocalizationManager& localization_;
     HotkeyCoordinator& hotkeyCoordinator_;
     platform::IStartupManager& startupManager_;
+    platform::IUpdateService& updateService_;
+    std::filesystem::path installDir_;
     std::function<bool()> isCaptureActiveFn_;
 
     QSystemTrayIcon trayIcon_;
@@ -94,6 +113,7 @@ private:
     QAction* closeAllPinsAction_ = nullptr;
     QAction* settingsAction_ = nullptr;
     QAction* userGuideAction_ = nullptr;
+    QAction* checkForUpdatesAction_ = nullptr;
     QAction* aboutAction_ = nullptr;
     QAction* exitAction_ = nullptr;
 
@@ -106,6 +126,11 @@ private:
     QPointer<SettingsDialog> settingsDialog_;
     QPointer<AboutDialog> aboutDialog_;
     QPointer<UserGuideDialog> userGuideDialog_;
+    QPointer<UpdateDialog> updateDialog_;
+
+    std::shared_ptr<std::atomic_bool> startupCheckCancelFlag_;
+    std::optional<core::UpdateReleaseInfo> pendingStartupRelease_;
+    bool lastTrayMessageWasUpdate_ = false;
 };
 
 } // namespace aidiediepaste::ui

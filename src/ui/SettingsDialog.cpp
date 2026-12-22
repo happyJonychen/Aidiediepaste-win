@@ -216,6 +216,19 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
     startupNoteLabel_->hide();
     generalLayout->addWidget(startupNoteLabel_);
 
+    auto* updateRow = new QHBoxLayout();
+    updateRow->setContentsMargins(0, 0, 0, 0);
+    updateRow->setSpacing(8);
+    autoUpdateCheckBox_ = new QCheckBox(generalGroup_);
+    initialAutoUpdateChecked_ = settings_.autoCheckUpdatesOnStartup();
+    autoUpdateCheckBox_->setChecked(initialAutoUpdateChecked_);
+    updateRow->addWidget(autoUpdateCheckBox_, 1);
+
+    checkNowButton_ = new QPushButton(generalGroup_);
+    connect(checkNowButton_, &QPushButton::clicked, this, &SettingsDialog::checkForUpdatesRequested);
+    updateRow->addWidget(checkNowButton_);
+    generalLayout->addLayout(updateRow);
+
     root->addWidget(generalGroup_);
 
     // 4. Portable Configuration Group
@@ -476,6 +489,8 @@ void SettingsDialog::retranslateUi() {
     captureDelaySpinBox_->setSuffix(localization_.tr(core::TextKey::SettingsDelaySuffix));
 
     startupCheckBox_->setText(localization_.tr(core::TextKey::SettingsCheckboxStartup));
+    autoUpdateCheckBox_->setText(localization_.tr(core::TextKey::SettingsCheckboxAutoUpdate));
+    checkNowButton_->setText(localization_.tr(core::TextKey::SettingsButtonCheckNow));
     updateStartupNoteUi();
 
     const auto& loc = settings_.location();
@@ -552,11 +567,12 @@ bool SettingsDialog::applyChanges() {
     const bool hotkeysEdited = (uiBindings != initialUiBindings_);
     const bool captureShortcutsEdited = (uiCaptureShortcuts != initialUiCaptureShortcuts_);
     const bool startupChanged = (startupCheckBox_->isChecked() != initialStartupChecked_);
+    const bool autoUpdateChanged = (autoUpdateCheckBox_->isChecked() != initialAutoUpdateChecked_);
     const bool languageChanged = (uiLangPref != initialLanguagePref_);
     const bool delayChanged = (captureDelaySpinBox_->value() != initialDelaySeconds_);
 
     const bool nothingChanged = (!hotkeysEdited && !captureShortcutsEdited && !startupChanged &&
-                                 !languageChanged && !delayChanged);
+                                 !autoUpdateChanged && !languageChanged && !delayChanged);
     const bool shouldApplyHotkeys = hotkeysEdited || nothingChanged;
     const bool shouldApplyCaptureShortcuts = captureShortcutsEdited || nothingChanged;
 
@@ -605,6 +621,12 @@ bool SettingsDialog::applyChanges() {
         refreshStartupUi();
     }
 
+    if (autoUpdateChanged) {
+        settings_.setAutoCheckUpdatesOnStartup(autoUpdateCheckBox_->isChecked());
+        initialAutoUpdateChecked_ = settings_.autoCheckUpdatesOnStartup();
+        autoUpdateCheckBox_->setChecked(initialAutoUpdateChecked_);
+    }
+
     // Apply language BEFORE setting final confirmation banner so status renders in the new language.
     if (languageChanged) {
         localization_.applyLanguagePreference(uiLangPref);
@@ -615,6 +637,7 @@ bool SettingsDialog::applyChanges() {
                               static_cast<int>(captureShortcutsEdited) +
                               static_cast<int>(delayChanged) +
                               static_cast<int>(startupChanged) +
+                              static_cast<int>(autoUpdateChanged) +
                               static_cast<int>(languageChanged);
 
     if (changedGroups > 1) {
@@ -623,6 +646,8 @@ bool SettingsDialog::applyChanges() {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedLanguage), false);
     } else if (delayChanged) {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedDelay), false);
+    } else if (autoUpdateChanged) {
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedUpdate), false);
     } else if (startupChanged) {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedStartup), false);
     } else if (shouldApplyCaptureShortcuts && !shouldApplyHotkeys) {
@@ -647,6 +672,7 @@ void SettingsDialog::resetDefaults() {
     historyNextInput_->setHotkeyText(
         QString::fromLatin1(core::AppSettings::kDefaultHistoryNextShortcut));
     captureDelaySpinBox_->setValue(core::kDefaultCaptureDelaySeconds);
+    autoUpdateCheckBox_->setChecked(true);
     validateDraftLive();
 }
 
