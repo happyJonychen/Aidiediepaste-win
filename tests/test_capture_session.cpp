@@ -532,6 +532,101 @@ bool testHoverHierarchyTabCyclingAndReset() {
     return ok;
 }
 
+bool testInterItemSeamBridgingPreventsExplorerListFlicker() {
+    CaptureSession session;
+    bool ok = true;
+    ok &= expect(session.beginCapture(), "beginCapture");
+    ok &= expect(session.onMonitorsCaptured(makeMixedDpiMonitors()), "onMonitorsCaptured");
+
+    // Simulate Windows File Explorer on 150% primary monitor (maxSeamGapPx = 24 px):
+    // Explorer window -> UIItemsView file list container -> stacked file rows with 5-px gaps.
+    const PhysicalRect explorerWin{100, 80, 1400, 900};
+    const PhysicalRect navPane{100, 160, 260, 820};
+    const PhysicalRect fileList{366, 160, 1134, 820};
+    const PhysicalRect file0{380, 200, 900, 36}; // y = [200, 236)
+    const PhysicalRect file1{380, 241, 900, 36}; // y = [241, 277) -> 5-px odd gap [236..240]
+    const PhysicalRect file2{380, 283, 900, 36}; // y = [283, 319) -> 6-px even gap [277..282]
+    constexpr std::uintptr_t kExplorerHandle = 0x5001;
+
+    session.setWindowCandidates(
+        {WindowCandidate{.nativeHandle = kExplorerHandle, .bounds = explorerWin}});
+    session.setSubElementsForWindow(kExplorerHandle, {navPane, fileList, file0, file1, file2});
+
+    // 1. Moving pixel-by-pixel downward across file0 -> gap -> file1 -> gap -> file2 must NEVER
+    //    flash outward to `fileList` or `explorerWin`.
+    ok &= expect(session.updateHoverWindow({600, 220}) && session.hoveredWindowRect() == file0,
+                 "Inside file0 must highlight file0");
+
+    // Odd 5-px gap [236, 237, 238, 239, 240]:
+    // y=236 (dist0=1, dist1=5) -> file0
+    // y=237 (dist0=2, dist1=4) -> file0
+    // y=238 (dist0=3, dist1=3) -> midpoint tie keeps previous hover (file0)
+    // y=239 (dist0=4, dist1=2) -> switches smoothly to file1
+    // y=240 (dist0=5, dist1=1) -> file1
+    for (int y = 236; y <= 238; ++y) {
+        (void)session.updateHoverWindow({600, y});
+        ok &= expect(session.hoveredWindowRect() == file0,
+                     "Upper half & midpoint of gap moving down must stay on file0 without flashing fileList");
+    }
+    for (int y = 239; y <= 241; ++y) {
+        (void)session.updateHoverWindow({600, y});
+        ok &= expect(session.hoveredWindowRect() == file1,
+                     "Lower half of gap must switch directly to file1 without flashing fileList");
+    }
+
+    // Moving back UP to midpoint y=238 from file1 must keep file1 (hysteresis prevents jitter)
+    (void)session.updateHoverWindow({600, 238});
+    ok &= expect(session.hoveredWindowRect() == file1,
+                 "Midpoint hysteresis moving up must stay on file1");
+
+    // Even 6-px gap [277..282] between file1 and file2: never flashes fileList
+    for (int y = 277; y <= 282; ++y) {
+        (void)session.updateHoverWindow({600, y});
+        const auto cur = session.hoveredWindowRect();
+        ok &= expect(cur == file1 || cur == file2,
+                     "Every pixel in gap between file1 and file2 must snap to file1 or file2, never fileList");
+    }
+
+    // 2. Tab cycling still works inside the bridged seam (file2 -> fileList -> explorerWin)
+    (void)session.updateHoverWindow({600, 281});
+    ok &= expect(session.hoveredWindowRect() == file2, "Lower half of gap selects file2");
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == fileList,
+                 "Tab inside bridged seam must still step up to fileList");
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == explorerWin,
+                 "Second Tab inside bridged seam must step up to explorerWin");
+
+    // 3. Moving below the LAST file into genuine open whitespace of fileList MUST highlight fileList
+    (void)session.updateHoverWindow({600, 322});
+    ok &= expect(session.hoveredWindowRect() == fileList,
+                 "Open whitespace below last file (no sibling below) must highlight fileList");
+    (void)session.updateHoverWindow({600, 600});
+    ok &= expect(session.hoveredWindowRect() == fileList,
+                 "Deep empty space inside fileList must highlight fileList");
+
+    // 4. 2D Icon grid horizontal + diagonal '+' junction bridging, with clean outer margin fallback
+    const PhysicalRect icon00{400, 400, 80, 80}; // [400,480) x [400,480)
+    const PhysicalRect icon01{492, 400, 80, 80}; // 12-px horiz gap [480..491]
+    const PhysicalRect icon10{400, 492, 80, 80}; // 12-px vert gap [480..491]
+    const PhysicalRect icon11{492, 492, 80, 80};
+    session.setSubElementsForWindow(
+        kExplorerHandle, {navPane, fileList, icon00, icon01, icon10, icon11});
+
+    (void)session.updateHoverWindow({440, 440});
+    ok &= expect(session.hoveredWindowRect() == icon00, "Inside icon00");
+    (void)session.updateHoverWindow({484, 440}); // Horizontal seam between icon00 and icon01
+    ok &= expect(session.hoveredWindowRect() == icon00,
+                 "Horizontal seam between grid icons must stay on closer icon without flashing fileList");
+    (void)session.updateHoverWindow({485, 485}); // Center '+' corner junction between 4 icons
+    ok &= expect(session.hoveredWindowRect() == icon00 || session.hoveredWindowRect() == icon01 ||
+                     session.hoveredWindowRect() == icon10 || session.hoveredWindowRect() == icon11,
+                 "2D '+' corner junction between 4 grid icons must snap to an icon, never fileList");
+    (void)session.updateHoverWindow({578, 578}); // Outside bottom-right corner of grid
+    ok &= expect(session.hoveredWindowRect() == fileList,
+                 "Outside grid corner must NOT bridge and must highlight fileList");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -547,6 +642,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testSubElementSanitization();
     allPassed &= testSubElementZOrderIsolationAndSmallestArea();
     allPassed &= testHoverHierarchyTabCyclingAndReset();
+    allPassed &= testInterItemSeamBridgingPreventsExplorerListFlicker();
 
     if (!allPassed) {
         return EXIT_FAILURE;

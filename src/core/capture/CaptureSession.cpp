@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 
 namespace aidiediepaste::core {
 namespace {
@@ -27,6 +29,224 @@ void sortAndDeduplicateRectsByArea(std::vector<PhysicalRect>& rects) {
         return a.height < b.height;
     });
     rects.erase(std::unique(rects.begin(), rects.end()), rects.end());
+}
+
+[[nodiscard]] bool rectContainsRect(const PhysicalRect& outer, const PhysicalRect& inner) noexcept {
+    return !outer.isEmpty() && !inner.isEmpty() &&
+           outer.left() <= inner.left() && outer.top() <= inner.top() &&
+           outer.right() >= inner.right() && outer.bottom() >= inner.bottom();
+}
+
+// Bridges narrow inter-item gaps (e.g., 2-12 px spacing between adjacent File Explorer list rows,
+// icon grid cards, or toolbar buttons) inside `container` so hovering smoothly across sibling
+// boundaries never flashes outward to the entire enclosing list/container window.
+// Strictly requires sibling items on OPPOSITE sides of `pt` within `maxSeamGapPx`, so moving into
+// genuine open whitespace (e.g., below the last file row) still highlights `container` cleanly.
+[[nodiscard]] std::optional<PhysicalRect> findBridgedSiblingInSeam(
+    const std::vector<PhysicalRect>& windowSubs,
+    const PhysicalRect& container,
+    PhysicalPoint pt,
+    int maxSeamGapPx,
+    const std::optional<PhysicalRect>& previousHover) noexcept {
+    if (windowSubs.empty() || container.isEmpty() || maxSeamGapPx <= 0) {
+        return std::nullopt;
+    }
+
+    const long long containerArea = container.area();
+
+    struct AxisNeighbor {
+        bool found = false;
+        int dist = 0;
+        long long area = 0;
+        PhysicalRect rect;
+    };
+
+    const auto updateAxisNeighbor = [](AxisNeighbor& best, int dist, const PhysicalRect& rect) noexcept {
+        const long long area = rect.area();
+        if (!best.found || dist < best.dist || (dist == best.dist && area < best.area)) {
+            best.found = true;
+            best.dist = dist;
+            best.area = area;
+            best.rect = rect;
+        }
+    };
+
+    AxisNeighbor bestAbove;
+    AxisNeighbor bestBelow;
+    AxisNeighbor bestLeft;
+    AxisNeighbor bestRight;
+
+    // Track 2D grid '+' corner junctions (e.g., Explorer Icons/Tiles view diagonal sweeps).
+    bool hasTopLeft = false;
+    bool hasTopRight = false;
+    bool hasBottomLeft = false;
+    bool hasBottomRight = false;
+    int minCornerLeftDx = std::numeric_limits<int>::max();
+    int minCornerRightDx = std::numeric_limits<int>::max();
+    int minCornerTopDy = std::numeric_limits<int>::max();
+    int minCornerBottomDy = std::numeric_limits<int>::max();
+    bool foundCorner = false;
+    long long bestCornerDistSq = 0;
+    long long bestCornerArea = 0;
+    bool bestCornerMatchesPrev = false;
+    PhysicalRect bestCornerRect;
+
+    for (const PhysicalRect& sub : windowSubs) {
+        const long long subArea = sub.area();
+        if (subArea <= 0 || subArea >= containerArea) {
+            continue;
+        }
+        if (sub.contains(pt)) {
+            continue;
+        }
+        // Only consider children belonging to `container` (at least half enclosed, allowing minor
+        // 1-2 px overhang on partially-scrolled viewport rows while blocking cross-pane bridging).
+        if (sub.intersected(container).area() * 2 < subArea) {
+            continue;
+        }
+
+        const bool inX = (pt.x >= sub.left() && pt.x < sub.right());
+        const bool inY = (pt.y >= sub.top() && pt.y < sub.bottom());
+
+        if (inX) {
+            if (sub.bottom() <= pt.y) {
+                const int dist = pt.y - sub.bottom() + 1;
+                if (dist <= maxSeamGapPx) {
+                    updateAxisNeighbor(bestAbove, dist, sub);
+                }
+            } else if (sub.top() > pt.y) {
+                const int dist = sub.top() - pt.y;
+                if (dist <= maxSeamGapPx) {
+                    updateAxisNeighbor(bestBelow, dist, sub);
+                }
+            }
+        } else if (inY) {
+            if (sub.right() <= pt.x) {
+                const int dist = pt.x - sub.right() + 1;
+                if (dist <= maxSeamGapPx) {
+                    updateAxisNeighbor(bestLeft, dist, sub);
+                }
+            } else if (sub.left() > pt.x) {
+                const int dist = sub.left() - pt.x;
+                if (dist <= maxSeamGapPx) {
+                    updateAxisNeighbor(bestRight, dist, sub);
+                }
+            }
+        } else {
+            const int dx = (pt.x < sub.left()) ? (sub.left() - pt.x) : (pt.x - sub.right() + 1);
+            const int dy = (pt.y < sub.top()) ? (sub.top() - pt.y) : (pt.y - sub.bottom() + 1);
+            if (dx <= maxSeamGapPx && dy <= maxSeamGapPx) {
+                const bool isLeft = (sub.right() <= pt.x);
+                const bool isTop = (sub.bottom() <= pt.y);
+                if (isTop && isLeft) {
+                    hasTopLeft = true;
+                } else if (isTop && !isLeft) {
+                    hasTopRight = true;
+                } else if (!isTop && isLeft) {
+                    hasBottomLeft = true;
+                } else {
+                    hasBottomRight = true;
+                }
+
+                if (isLeft) {
+                    minCornerLeftDx = std::min(minCornerLeftDx, dx);
+                } else {
+                    minCornerRightDx = std::min(minCornerRightDx, dx);
+                }
+                if (isTop) {
+                    minCornerTopDy = std::min(minCornerTopDy, dy);
+                } else {
+                    minCornerBottomDy = std::min(minCornerBottomDy, dy);
+                }
+
+                const long long distSq =
+                    static_cast<long long>(dx) * dx + static_cast<long long>(dy) * dy;
+                const bool matchesPrev = previousHover.has_value() && (*previousHover == sub);
+                if (!foundCorner ||
+                    distSq < bestCornerDistSq ||
+                    (distSq == bestCornerDistSq && matchesPrev && !bestCornerMatchesPrev) ||
+                    (distSq == bestCornerDistSq && matchesPrev == bestCornerMatchesPrev &&
+                     subArea < bestCornerArea)) {
+                    foundCorner = true;
+                    bestCornerDistSq = distSq;
+                    bestCornerArea = subArea;
+                    bestCornerMatchesPrev = matchesPrev;
+                    bestCornerRect = sub;
+                }
+            }
+        }
+    }
+
+    struct BridgeChoice {
+        bool valid = false;
+        int totalGap = 0;
+        int chosenDist = 0;
+        PhysicalRect rect;
+    };
+
+    const auto chooseFromPair = [&](const AxisNeighbor& a, const AxisNeighbor& b) noexcept -> BridgeChoice {
+        if (!a.found || !b.found) {
+            return {};
+        }
+        // Symmetric half-open gap width: e.g., a=[200,228), b=[232,260), pt=229 ->
+        // a.dist = 2, b.dist = 3 -> totalGap = 2 + 3 - 1 = 4 px.
+        const int totalGap = a.dist + b.dist - 1;
+        if (totalGap > maxSeamGapPx) {
+            return {};
+        }
+
+        const AxisNeighbor* winner = &a;
+        if (b.dist < a.dist) {
+            winner = &b;
+        } else if (b.dist == a.dist) {
+            // Exact center of an odd-pixel gap: prefer previously hovered sibling for zero jitter.
+            if (previousHover.has_value() && *previousHover == b.rect) {
+                winner = &b;
+            } else if (previousHover.has_value() && *previousHover == a.rect) {
+                winner = &a;
+            } else if (b.area < a.area) {
+                winner = &b;
+            }
+        }
+        return BridgeChoice{
+            .valid = true,
+            .totalGap = totalGap,
+            .chosenDist = winner->dist,
+            .rect = winner->rect,
+        };
+    };
+
+    const BridgeChoice vertical = chooseFromPair(bestAbove, bestBelow);
+    const BridgeChoice horizontal = chooseFromPair(bestLeft, bestRight);
+
+    if (vertical.valid && horizontal.valid) {
+        if (horizontal.chosenDist < vertical.chosenDist) {
+            return horizontal.rect;
+        }
+        if (vertical.chosenDist < horizontal.chosenDist) {
+            return vertical.rect;
+        }
+        return (horizontal.totalGap < vertical.totalGap) ? horizontal.rect : vertical.rect;
+    }
+    if (vertical.valid) {
+        return vertical.rect;
+    }
+    if (horizontal.valid) {
+        return horizontal.rect;
+    }
+
+    // 2D grid '+' corner junction: requires diagonally opposing siblings AND total X/Y gaps
+    // both within `maxSeamGapPx`.
+    if (foundCorner &&
+        ((hasTopLeft && hasBottomRight) || (hasTopRight && hasBottomLeft)) &&
+        minCornerLeftDx <= maxSeamGapPx && minCornerRightDx <= maxSeamGapPx &&
+        minCornerTopDy <= maxSeamGapPx && minCornerBottomDy <= maxSeamGapPx &&
+        (minCornerLeftDx + minCornerRightDx - 1) <= maxSeamGapPx &&
+        (minCornerTopDy + minCornerBottomDy - 1) <= maxSeamGapPx) {
+        return bestCornerRect;
+    }
+
+    return std::nullopt;
 }
 
 } // namespace
@@ -171,11 +391,13 @@ bool CaptureSession::updateHoverWindow(PhysicalPoint pt) {
     }
 
     std::vector<PhysicalRect> nextStack;
+    const std::vector<PhysicalRect>* windowSubs = nullptr;
     if (topWindow->nativeHandle != 0) {
         if (const auto it = subElementsByWindow_.find(topWindow->nativeHandle);
             it != subElementsByWindow_.end()) {
+            windowSubs = &it->second;
             // Strict Z-order isolation: inspect ONLY sub-elements belonging to topWindow.
-            for (const PhysicalRect& sub : it->second) {
+            for (const PhysicalRect& sub : *windowSubs) {
                 if (sub != topWindow->bounds && sub.contains(pt)) {
                     nextStack.push_back(sub);
                 }
@@ -184,6 +406,34 @@ bool CaptureSession::updateHoverWindow(PhysicalPoint pt) {
     }
     nextStack.push_back(topWindow->bounds);
     sortAndDeduplicateRectsByArea(nextStack);
+
+    // Bridge narrow inter-item gaps (e.g., between File Explorer list rows or grid icons) inside
+    // the smallest containing element so smooth pointer sweeps never flash outward to the full
+    // list container.
+    if (windowSubs != nullptr && !windowSubs->empty() && !nextStack.empty()) {
+        const MonitorDescriptor* mon = monitorAt(pt);
+        const double dpr = (mon != nullptr && mon->devicePixelRatio > 0.0)
+            ? mon->devicePixelRatio
+            : 1.0;
+        const int maxSeamGapPx = std::max(16, static_cast<int>(std::lround(16.0 * dpr)));
+        const PhysicalRect container = nextStack.front();
+        if (const auto bridged = findBridgedSiblingInSeam(
+                *windowSubs, container, pt, maxSeamGapPx, hoveredWindowRect_)) {
+            const long long bridgedArea = bridged->area();
+            const long long containerArea = container.area();
+            nextStack.push_back(*bridged);
+            // Preserve any intermediate enclosing wrapper strictly between `bridged` and
+            // `container` so Tab hierarchy cycling remains complete.
+            for (const PhysicalRect& sub : *windowSubs) {
+                const long long subArea = sub.area();
+                if (sub != topWindow->bounds && subArea > bridgedArea && subArea < containerArea &&
+                    rectContainsRect(sub, *bridged)) {
+                    nextStack.push_back(sub);
+                }
+            }
+            sortAndDeduplicateRectsByArea(nextStack);
+        }
+    }
 
     const bool sameWindow = hoveredTopLevelWindow_ == topWindow;
     const bool sameStack = sameWindow && (nextStack == hoverHierarchyStack_);
