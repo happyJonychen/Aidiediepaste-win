@@ -10,13 +10,16 @@ namespace {
 
 constexpr int kCurrentSchemaVersion = 1;
 constexpr auto kSchemaVersionKey = "schema_version";
-// Unprefixed key writes under [General] in QSettings::IniFormat (matching schema_version).
+// Unprefixed keys write under [General] in QSettings::IniFormat (matching schema_version).
 constexpr auto kLanguageKey = "language";
+constexpr auto kOnboardingCompletedKey = "onboarding_completed";
 constexpr auto kCaptureHotkeyKey = "Hotkeys/capture";
+constexpr auto kDelayedCaptureHotkeyKey = "Hotkeys/delayed_capture";
 constexpr auto kPinClipboardHotkeyKey = "Hotkeys/pin_clipboard";
 constexpr auto kTogglePinsHotkeyKey = "Hotkeys/toggle_pins";
 constexpr auto kHistoryPrevShortcutKey = "Hotkeys/history_prev";
 constexpr auto kHistoryNextShortcutKey = "Hotkeys/history_next";
+constexpr auto kCaptureDelaySecondsKey = "Capture/delay_seconds";
 constexpr auto kLastSaveDirKey = "Capture/last_save_dir";
 constexpr auto kLastSaveFormatKey = "Capture/last_save_format";
 
@@ -59,9 +62,18 @@ AppSettings::AppSettings(ConfigLocation location)
                            QString::fromLatin1(kDefaultLanguageKey));
         modified = true;
     }
+    if (!settings_.contains(QString::fromLatin1(kOnboardingCompletedKey))) {
+        settings_.setValue(QString::fromLatin1(kOnboardingCompletedKey), false);
+        modified = true;
+    }
     if (!settings_.contains(QString::fromLatin1(kCaptureHotkeyKey))) {
         settings_.setValue(QString::fromLatin1(kCaptureHotkeyKey),
                            QString::fromLatin1(kDefaultCaptureHotkey));
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kDelayedCaptureHotkeyKey))) {
+        settings_.setValue(QString::fromLatin1(kDelayedCaptureHotkeyKey),
+                           QString::fromLatin1(kDefaultDelayedCaptureHotkey));
         modified = true;
     }
     if (!settings_.contains(QString::fromLatin1(kPinClipboardHotkeyKey))) {
@@ -82,6 +94,11 @@ AppSettings::AppSettings(ConfigLocation location)
     if (!settings_.contains(QString::fromLatin1(kHistoryNextShortcutKey))) {
         settings_.setValue(QString::fromLatin1(kHistoryNextShortcutKey),
                            QString::fromLatin1(kDefaultHistoryNextShortcut));
+        modified = true;
+    }
+    if (!settings_.contains(QString::fromLatin1(kCaptureDelaySecondsKey))) {
+        settings_.setValue(QString::fromLatin1(kCaptureDelaySecondsKey),
+                           kDefaultCaptureDelaySeconds);
         modified = true;
     }
     if (!settings_.contains(QString::fromLatin1(kOcrLanguageKey))) {
@@ -121,6 +138,22 @@ void AppSettings::setUiLanguage(LanguagePreference preference) {
     settings_.sync();
 }
 
+bool AppSettings::onboardingCompleted() const {
+    const QString key = QString::fromLatin1(kOnboardingCompletedKey);
+    if (!settings_.contains(key)) {
+        return false;
+    }
+    // Strict boolean parsing: only explicit "true" / "1" evaluate true; hand-edited garbage
+    // safely falls back to false instead of QVariant::toBool()'s truthy fallback.
+    const QString raw = settings_.value(key).toString().trimmed().toLower();
+    return raw == QStringLiteral("true") || raw == QStringLiteral("1");
+}
+
+void AppSettings::setOnboardingCompleted(bool completed) {
+    settings_.setValue(QString::fromLatin1(kOnboardingCompletedKey), completed);
+    settings_.sync();
+}
+
 QString AppSettings::captureHotkey() const {
     if (!settings_.contains(QString::fromLatin1(kCaptureHotkeyKey))) {
         return QString::fromLatin1(kDefaultCaptureHotkey);
@@ -136,6 +169,18 @@ bool AppSettings::hasExplicitCaptureHotkey() const {
 
 void AppSettings::setCaptureHotkey(const QString& shortcut) {
     settings_.setValue(QString::fromLatin1(kCaptureHotkeyKey), shortcut.trimmed());
+    settings_.sync();
+}
+
+QString AppSettings::delayedCaptureHotkey() const {
+    if (!settings_.contains(QString::fromLatin1(kDelayedCaptureHotkeyKey))) {
+        return QString::fromLatin1(kDefaultDelayedCaptureHotkey);
+    }
+    return settings_.value(QString::fromLatin1(kDelayedCaptureHotkeyKey)).toString().trimmed();
+}
+
+void AppSettings::setDelayedCaptureHotkey(const QString& shortcut) {
+    settings_.setValue(QString::fromLatin1(kDelayedCaptureHotkeyKey), shortcut.trimmed());
     settings_.sync();
 }
 
@@ -168,12 +213,15 @@ HotkeyBindingSet AppSettings::hotkeyBindings() const {
         .capture = captureHotkey().toStdString(),
         .pinClipboard = pinClipboardHotkey().toStdString(),
         .togglePins = togglePinsHotkey().toStdString(),
+        .delayedCapture = delayedCaptureHotkey().toStdString(),
     };
 }
 
 void AppSettings::setHotkeyBindings(const HotkeyBindingSet& bindings) {
     settings_.setValue(QString::fromLatin1(kCaptureHotkeyKey),
                        QString::fromStdString(bindings.capture).trimmed());
+    settings_.setValue(QString::fromLatin1(kDelayedCaptureHotkeyKey),
+                       QString::fromStdString(bindings.delayedCapture).trimmed());
     settings_.setValue(QString::fromLatin1(kPinClipboardHotkeyKey),
                        QString::fromStdString(bindings.pinClipboard).trimmed());
     settings_.setValue(QString::fromLatin1(kTogglePinsHotkeyKey),
@@ -219,6 +267,22 @@ void AppSettings::setCaptureShortcuts(const CaptureShortcutSet& shortcuts) {
                        QString::fromStdString(shortcuts.historyPrev).trimmed());
     settings_.setValue(QString::fromLatin1(kHistoryNextShortcutKey),
                        QString::fromStdString(shortcuts.historyNext).trimmed());
+    settings_.sync();
+}
+
+int AppSettings::captureDelaySeconds() const {
+    const QString key = QString::fromLatin1(kCaptureDelaySecondsKey);
+    if (!settings_.contains(key)) {
+        return kDefaultCaptureDelaySeconds;
+    }
+    bool ok = false;
+    const int parsed = settings_.value(key).toInt(&ok);
+    return ok ? clampCaptureDelaySeconds(parsed) : kDefaultCaptureDelaySeconds;
+}
+
+void AppSettings::setCaptureDelaySeconds(int seconds) {
+    settings_.setValue(QString::fromLatin1(kCaptureDelaySecondsKey),
+                       clampCaptureDelaySeconds(seconds));
     settings_.sync();
 }
 

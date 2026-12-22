@@ -19,6 +19,7 @@ class QLabel;
 class QMouseEvent;
 class QPushButton;
 class QShowEvent;
+class QSpinBox;
 
 namespace aidiediepaste::core {
 class AppSettings;
@@ -47,6 +48,7 @@ public:
 
 signals:
     void captureShortcutsChanged(const core::CaptureShortcutSet& shortcuts);
+    void captureDelayChanged(int delaySeconds);
 
 protected:
     bool event(QEvent* event) override;
@@ -56,7 +58,7 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
-    [[nodiscard]] std::array<HotkeyInputWidget*, 5> allHotkeyInputs() const noexcept;
+    [[nodiscard]] std::array<HotkeyInputWidget*, 6> allHotkeyInputs() const noexcept;
     [[nodiscard]] core::HotkeyBindingSet currentUiBindings() const;
     [[nodiscard]] core::CaptureShortcutSet currentUiCaptureShortcuts() const;
     [[nodiscard]] core::LanguagePreference selectedLanguagePreference() const;
@@ -84,6 +86,7 @@ private:
     QGroupBox* configGroup_ = nullptr;
 
     QLabel* captureRowLabel_ = nullptr;
+    QLabel* delayedCaptureRowLabel_ = nullptr;
     QLabel* pinClipboardRowLabel_ = nullptr;
     QLabel* togglePinsRowLabel_ = nullptr;
     QLabel* historyPrevRowLabel_ = nullptr;
@@ -92,9 +95,12 @@ private:
     QLabel* captureHintLabel_ = nullptr;
     QLabel* languageLabel_ = nullptr;
     QComboBox* languageCombo_ = nullptr;
+    QLabel* captureDelayLabel_ = nullptr;
+    QSpinBox* captureDelaySpinBox_ = nullptr;
     QLabel* cfgInfoLabel_ = nullptr;
 
     HotkeyInputWidget* captureInput_ = nullptr;
+    HotkeyInputWidget* delayedCaptureInput_ = nullptr;
     HotkeyInputWidget* pinClipboardInput_ = nullptr;
     HotkeyInputWidget* togglePinsInput_ = nullptr;
     HotkeyInputWidget* historyPrevInput_ = nullptr;
@@ -107,6 +113,7 @@ private:
     platform::StartupQueryResult lastStartupQuery_;
     bool initialStartupChecked_ = false;
     core::LanguagePreference initialLanguagePref_ = core::LanguagePreference::Auto;
+    int initialDelaySeconds_ = 3;
     core::HotkeyBindingSet initialUiBindings_;
     core::CaptureShortcutSet initialUiCaptureShortcuts_;
 

@@ -252,6 +252,7 @@ bool testTranslationCatalogCompletenessAndParity() {
     checkToken(TextKey::PinMenuOcr, "Ctrl+O");
     checkToken(TextKey::PinMenuSaveAs, "Ctrl+S");
     checkToken(TextKey::PinMenuClose, "Esc");
+    checkToken(TextKey::DelayHudCancelTooltip, "Esc");
 
     // P2 Text Format & Font Size catalog spot checks
     for (const TextKey key : {
@@ -269,6 +270,93 @@ bool testTranslationCatalogCompletenessAndParity() {
         ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
                      "P2 Text Format & Font Size keys must have non-empty EN and ZH-CN strings");
     }
+
+    // V0.6.0 P2 Delayed Capture catalog spot checks
+    for (const TextKey key : {
+             TextKey::ActionDelayedCapture,
+             TextKey::TrayDelayedCapture,
+             TextKey::TrayDelayedSeconds,
+             TextKey::TrayDelayedDefaultSeconds,
+             TextKey::TrayCancelDelayedCapture,
+             TextKey::SettingsLabelDelayedCapture,
+             TextKey::SettingsLabelCaptureDelay,
+             TextKey::SettingsDelaySuffix,
+             TextKey::SettingsStatusAppliedDelay,
+             TextKey::DelayHudCounting,
+             TextKey::DelayHudCancelTooltip,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.6.0 P2 Delayed Capture keys must have non-empty EN and ZH-CN strings");
+    }
+
+    // V0.6.0 P3 First-Run User Guide catalog spot checks
+    for (const TextKey key : {
+             TextKey::TrayUserGuide,
+             TextKey::AboutButtonUserGuide,
+             TextKey::GuideWindowTitle,
+             TextKey::GuideLanguageLabel,
+             TextKey::GuideButtonSkip,
+             TextKey::GuideButtonPrevious,
+             TextKey::GuideButtonNext,
+             TextKey::GuideButtonTryCapture,
+             TextKey::GuideButtonFinish,
+             TextKey::GuidePage1Title,
+             TextKey::GuidePage1BodyHtml,
+             TextKey::GuidePage2Title,
+             TextKey::GuidePage2BodyHtml,
+             TextKey::GuidePage3Title,
+             TextKey::GuidePage3BodyHtml,
+             TextKey::GuidePage4Title,
+             TextKey::GuidePage4BodyHtml,
+             TextKey::GuidePage5Title,
+             TextKey::GuidePage5BodyHtml,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.6.0 P3 User Guide keys must have non-empty EN and ZH-CN strings");
+    }
+
+    // Step counter stays numeric "%1 / %2" in both languages
+    ok &= expect(lookupText(TextKey::GuideStepCounter, ResolvedLanguage::English) == "%1 / %2" &&
+                     lookupText(TextKey::GuideStepCounter, ResolvedLanguage::SimplifiedChinese) ==
+                         "%1 / %2",
+                 "GuideStepCounter must be '%1 / %2' in both languages");
+
+    // User Guide body HTML stays semantic-only (no hardcoded inline style= CSS)
+    for (const TextKey bodyKey : {
+             TextKey::GuidePage1BodyHtml,
+             TextKey::GuidePage2BodyHtml,
+             TextKey::GuidePage3BodyHtml,
+             TextKey::GuidePage4BodyHtml,
+             TextKey::GuidePage5BodyHtml,
+         }) {
+        const auto en = lookupText(bodyKey, ResolvedLanguage::English);
+        const auto zh = lookupText(bodyKey, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(en.find("style=") == std::string_view::npos &&
+                         zh.find("style=") == std::string_view::npos,
+                     "User Guide catalog body HTML must not hardcode inline CSS styles");
+    }
+
+    // Universal shortcut & path tokens in User Guide pages
+    checkToken(TextKey::GuidePage1BodyHtml, "Tab");
+    checkToken(TextKey::GuidePage2BodyHtml, "Enter");
+    checkToken(TextKey::GuidePage2BodyHtml, "Ctrl+Enter");
+    checkToken(TextKey::GuidePage2BodyHtml, "Delete");
+    checkToken(TextKey::GuidePage2BodyHtml, "Ctrl+Z");
+    checkToken(TextKey::GuidePage2BodyHtml, "Ctrl+Y");
+    checkToken(TextKey::GuidePage3BodyHtml, "Ctrl+T");
+    checkToken(TextKey::GuidePage3BodyHtml, "Ctrl+Wheel");
+    checkToken(TextKey::GuidePage3BodyHtml, "Esc");
+    checkToken(TextKey::GuidePage3BodyHtml, "Ctrl+Shift+C");
+    checkToken(TextKey::GuidePage3BodyHtml, "Ctrl+O");
+    checkToken(TextKey::GuidePage3BodyHtml, "Ctrl+S");
+    checkToken(TextKey::GuidePage4BodyHtml, "Ctrl+O");
+    checkToken(TextKey::GuidePage4BodyHtml, "Esc");
+    checkToken(TextKey::GuidePage4BodyHtml, "Ctrl+L");
+    checkToken(TextKey::GuidePage5BodyHtml, "config/settings.ini");
 
     return ok;
 }

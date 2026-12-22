@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -154,6 +155,90 @@ bool testAppSettingsIniRoundTrip() {
     return ok;
 }
 
+bool testOnboardingCompletedPersistence() {
+    TempDir temp("onboarding_completed");
+    const fs::path exeDir = temp.path / "app";
+    const fs::path fallbackDir = temp.path / "localappdata";
+    fs::create_directories(exeDir);
+
+    const auto loc = aidiediepaste::core::resolveConfigLocation(exeDir, fallbackDir);
+    const fs::path settingsPath = loc.settingsFile;
+
+    auto readIniText = [&]() {
+        std::ifstream in(settingsPath, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+
+    bool ok = true;
+
+    // 1. Fresh AppSettings defaults onboarding_completed to false under [General] (not [%General]).
+    {
+        aidiediepaste::core::AppSettings settings(loc);
+        ok &= expect(!settings.onboardingCompleted(),
+                     "Fresh AppSettings must default onboardingCompleted() to false");
+    }
+    {
+        const std::string iniText = readIniText();
+        ok &= expect(iniText.find("[General]") != std::string::npos,
+                     "settings.ini must contain [General] section");
+        ok &= expect(iniText.find("[%General]") == std::string::npos,
+                     "settings.ini must NOT contain escaped [%General] section");
+        ok &= expect(iniText.find("onboarding_completed=false") != std::string::npos,
+                     "settings.ini must persist default onboarding_completed=false under [General]");
+    }
+
+    // 2. Round-trip true -> false across reloads.
+    {
+        aidiediepaste::core::AppSettings settings(loc);
+        settings.setOnboardingCompleted(true);
+    }
+    {
+        const std::string iniText = readIniText();
+        ok &= expect(iniText.find("onboarding_completed=true") != std::string::npos,
+                     "settings.ini must persist onboarding_completed=true");
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(reloaded.onboardingCompleted(),
+                     "Reloaded onboardingCompleted() must be true");
+        reloaded.setOnboardingCompleted(false);
+    }
+    {
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(!reloaded.onboardingCompleted(),
+                     "Reloaded onboardingCompleted() must be false after reset");
+    }
+
+    // 3. Strict INI parsing for hand-edited / invalid values (only true/1 are truthy).
+    auto writeRawOnboardingValue = [&](const char* rawValue) {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out << "[General]\nschema_version=1\nonboarding_completed=" << rawValue << "\n";
+    };
+
+    writeRawOnboardingValue("1");
+    {
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(reloaded.onboardingCompleted(),
+                     "onboarding_completed=1 must parse as true");
+    }
+
+    writeRawOnboardingValue("TRUE");
+    {
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(reloaded.onboardingCompleted(),
+                     "onboarding_completed=TRUE must parse as true");
+    }
+
+    for (const char* falsyValue : {"0", "false", "FALSE", "yes", "garbage", ""}) {
+        writeRawOnboardingValue(falsyValue);
+        aidiediepaste::core::AppSettings reloaded(loc);
+        ok &= expect(!reloaded.onboardingCompleted(),
+                     "Non-true/1 onboarding_completed INI value must safely fall back to false");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -164,6 +249,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testBlockedConfigFallsBack();
     allPassed &= testReadOnlySettingsFileFallsBack();
     allPassed &= testAppSettingsIniRoundTrip();
+    allPassed &= testOnboardingCompletedPersistence();
 
     if (!allPassed) {
         return EXIT_FAILURE;

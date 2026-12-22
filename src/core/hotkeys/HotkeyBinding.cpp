@@ -340,8 +340,9 @@ HotkeySetValidationResult validateHotkeySet(const HotkeyBindingSet& bindings,
                                             ResolvedLanguage lang) {
     HotkeySetValidationResult out;
 
-    const std::array<std::pair<HotkeyAction, const std::string*>, 3> entries = {{
+    const std::array<std::pair<HotkeyAction, const std::string*>, 4> entries = {{
         {HotkeyAction::CaptureScreen, &bindings.capture},
+        {HotkeyAction::DelayedCapture, &bindings.delayedCapture},
         {HotkeyAction::PinClipboard, &bindings.pinClipboard},
         {HotkeyAction::ToggleAllPins, &bindings.togglePins},
     }};
@@ -372,6 +373,9 @@ HotkeySetValidationResult validateHotkeySet(const HotkeyBindingSet& bindings,
         case HotkeyAction::CaptureScreen:
             out.normalized.capture = parsed.canonicalText;
             break;
+        case HotkeyAction::DelayedCapture:
+            out.normalized.delayedCapture = parsed.canonicalText;
+            break;
         case HotkeyAction::PinClipboard:
             out.normalized.pinClipboard = parsed.canonicalText;
             break;
@@ -389,6 +393,8 @@ std::string_view hotkeyActionDisplayName(HotkeyAction action, ResolvedLanguage l
     switch (action) {
     case HotkeyAction::CaptureScreen:
         return lookupText(TextKey::ActionCaptureScreen, lang);
+    case HotkeyAction::DelayedCapture:
+        return lookupText(TextKey::ActionDelayedCapture, lang);
     case HotkeyAction::PinClipboard:
         return lookupText(TextKey::ActionPinClipboard, lang);
     case HotkeyAction::ToggleAllPins:

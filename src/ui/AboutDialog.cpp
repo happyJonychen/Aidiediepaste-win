@@ -104,6 +104,11 @@ AboutDialog::AboutDialog(const core::AppSettings& settings,
     connect(licensesButton_, &QPushButton::clicked, this,
             &AboutDialog::openThirdPartyLicensesFolder);
     buttonRow->addWidget(licensesButton_);
+
+    userGuideButton_ = new QPushButton(this);
+    connect(userGuideButton_, &QPushButton::clicked, this, &AboutDialog::userGuideRequested);
+    buttonRow->addWidget(userGuideButton_);
+
     buttonRow->addStretch(1);
 
     closeButton_ = new QPushButton(this);
@@ -138,6 +143,7 @@ void AboutDialog::retranslateUi() {
                                 .arg(qtRuntimeVersion, qtSourceUrl));
 
     licensesButton_->setText(localization_.tr(core::TextKey::AboutButtonOpenLicenses));
+    userGuideButton_->setText(localization_.tr(core::TextKey::AboutButtonUserGuide));
     closeButton_->setText(localization_.tr(core::TextKey::QtButtonClose));
 }
 

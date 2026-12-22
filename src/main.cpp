@@ -14,6 +14,7 @@
 #include "ui/AppIcon.h"
 #include "ui/CaptureController.h"
 #include "ui/ClipboardFileHelper.h"
+#include "ui/DelayedCaptureController.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/LocalizationManager.h"
 #include "ui/OcrResultDialog.h"
@@ -85,6 +86,10 @@ int main(int argc, char* argv[]) {
         ocrService);
     aidiediepaste::ui::ScrollCaptureController scrollController(
         localization, screenCapturer, scrollHelper);
+    aidiediepaste::ui::DelayedCaptureController delayedCaptureController(
+        localization, scrollHelper, [&captureController, &scrollController]() {
+            return captureController.isSessionActive() || scrollController.isActive();
+        });
     aidiediepaste::ui::ScrollPreviewDialog scrollPreviewDialog(
         settings, localization, clipboardService);
     aidiediepaste::ui::PinManager pinManager(
@@ -95,10 +100,17 @@ int main(int argc, char* argv[]) {
         settings,
         localization,
         hotkeyManager,
-        [&captureController, &scrollController](
+        [&captureController, &scrollController, &delayedCaptureController](
             aidiediepaste::platform::IHotkeyManager::TriggerTimePoint t0) {
             if (!scrollController.isActive()) {
+                delayedCaptureController.cancelCountdown();
                 captureController.startCaptureFromHotkey(t0);
+            }
+        },
+        [&delayedCaptureController, &settings, &captureController, &scrollController](
+            aidiediepaste::platform::IHotkeyManager::TriggerTimePoint /*t0*/) {
+            if (!captureController.isSessionActive() && !scrollController.isActive()) {
+                delayedCaptureController.startDelayedCapture(settings.captureDelaySeconds());
             }
         },
         [&pinManager](aidiediepaste::platform::IHotkeyManager::TriggerTimePoint /*t0*/) {
@@ -127,9 +139,48 @@ int main(int argc, char* argv[]) {
     QObject::connect(&trayController,
                      &aidiediepaste::ui::TrayController::captureRequested,
                      &captureController,
-                     [&captureController, &scrollController]() {
+                     [&captureController, &scrollController, &delayedCaptureController]() {
                          if (!scrollController.isActive()) {
+                             delayedCaptureController.cancelCountdown();
                              captureController.startCaptureFromTrayMenu();
+                         }
+                     });
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::delayedCaptureRequested,
+                     &delayedCaptureController,
+                     &aidiediepaste::ui::DelayedCaptureController::startDelayedCapture);
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::cancelDelayedCaptureRequested,
+                     &delayedCaptureController,
+                     &aidiediepaste::ui::DelayedCaptureController::cancelCountdown);
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::tryCaptureFromGuideRequested,
+                     &captureController,
+                     [&captureController, &scrollController, &delayedCaptureController]() {
+                         // Wait ~120 ms so UserGuideDialog finishes closing before BitBlt.
+                         QTimer::singleShot(
+                             120,
+                             &captureController,
+                             [&captureController, &scrollController, &delayedCaptureController]() {
+                                 if (!captureController.isSessionActive() &&
+                                     !scrollController.isActive() &&
+                                     !delayedCaptureController.isActive()) {
+                                     captureController.startCaptureFromHotkey(
+                                         aidiediepaste::ui::CaptureController::Clock::now());
+                                 }
+                             });
+                     });
+    QObject::connect(&delayedCaptureController,
+                     &aidiediepaste::ui::DelayedCaptureController::countdownStateChanged,
+                     &trayController,
+                     &aidiediepaste::ui::TrayController::setDelayedCaptureState);
+    QObject::connect(&delayedCaptureController,
+                     &aidiediepaste::ui::DelayedCaptureController::captureReady,
+                     &captureController,
+                     [&captureController, &scrollController](
+                         aidiediepaste::ui::DelayedCaptureController::Clock::time_point t0) {
+                         if (!scrollController.isActive()) {
+                             captureController.startCaptureFromHotkey(t0);
                          }
                      });
     QObject::connect(&trayController,
@@ -200,6 +251,8 @@ int main(int argc, char* argv[]) {
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         hotkeyManager.unregisterAll();
+        trayController.closeOpenDialogs();
+        delayedCaptureController.cancelCountdown();
         scrollController.cancelCapture();
         scrollPreviewDialog.close();
         captureController.endSession();
@@ -227,6 +280,11 @@ int main(int argc, char* argv[]) {
         aidiediepaste::ui::ClipboardFileHelper::scheduleStartupCleanup();
         captureController.scheduleOrphanHistoryCleanup();
     });
+
+    // First-run User Guide: scheduled after tray icon is ready (zero cold-startup impact).
+    if (!settings.onboardingCompleted()) {
+        QTimer::singleShot(0, &trayController, &aidiediepaste::ui::TrayController::openUserGuide);
+    }
 
     if (!startupHotkeyWarnings.isEmpty()) {
         QTimer::singleShot(

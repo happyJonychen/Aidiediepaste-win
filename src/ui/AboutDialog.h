@@ -21,6 +21,9 @@ public:
                 LocalizationManager& localization,
                 QWidget* parent = nullptr);
 
+signals:
+    void userGuideRequested();
+
 private:
     void retranslateUi();
     void openThirdPartyLicensesFolder();
@@ -32,6 +35,7 @@ private:
     QLabel* configLabel_ = nullptr;
     QLabel* qtNoticeLabel_ = nullptr;
     QPushButton* licensesButton_ = nullptr;
+    QPushButton* userGuideButton_ = nullptr;
     QPushButton* closeButton_ = nullptr;
 };
 

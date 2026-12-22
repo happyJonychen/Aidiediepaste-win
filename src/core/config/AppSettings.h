@@ -11,6 +11,16 @@
 
 namespace aidiediepaste::core {
 
+inline constexpr int kMinCaptureDelaySeconds = 1;
+inline constexpr int kMaxCaptureDelaySeconds = 30;
+inline constexpr int kDefaultCaptureDelaySeconds = 3;
+
+[[nodiscard]] constexpr int clampCaptureDelaySeconds(int seconds) noexcept {
+    return seconds < kMinCaptureDelaySeconds
+               ? kMinCaptureDelaySeconds
+               : (seconds > kMaxCaptureDelaySeconds ? kMaxCaptureDelaySeconds : seconds);
+}
+
 // INI-only application settings wrapper. Never writes to the Windows Registry.
 class AppSettings {
 public:
@@ -26,11 +36,18 @@ public:
     [[nodiscard]] LanguagePreference uiLanguage() const;
     void setUiLanguage(LanguagePreference preference);
 
+    // First-run User Guide completion flag (persisted under [General]/onboarding_completed, default false).
+    [[nodiscard]] bool onboardingCompleted() const;
+    void setOnboardingCompleted(bool completed);
+
     // Typed global hotkey preferences (persisted under [Hotkeys]).
     // Empty string represents an intentionally cleared/unbound hotkey.
     [[nodiscard]] QString captureHotkey() const;
     [[nodiscard]] bool hasExplicitCaptureHotkey() const;
     void setCaptureHotkey(const QString& shortcut);
+
+    [[nodiscard]] QString delayedCaptureHotkey() const;
+    void setDelayedCaptureHotkey(const QString& shortcut);
 
     [[nodiscard]] QString pinClipboardHotkey() const;
     void setPinClipboardHotkey(const QString& shortcut);
@@ -52,7 +69,10 @@ public:
     [[nodiscard]] CaptureShortcutSet captureShortcuts() const;
     void setCaptureShortcuts(const CaptureShortcutSet& shortcuts);
 
-    // Typed save preferences (persisted under [Capture]).
+    // Typed save & delayed-capture preferences (persisted under [Capture]).
+    [[nodiscard]] int captureDelaySeconds() const;
+    void setCaptureDelaySeconds(int seconds);
+
     [[nodiscard]] QString lastSaveDirectory() const;
     void setLastSaveDirectory(const QString& dir);
 
@@ -92,6 +112,7 @@ public:
     static inline constexpr auto kDefaultOcrLanguageTag = "auto";
     static inline constexpr auto kDefaultCaptureHotkey = "F1";
     static inline constexpr auto kFallbackCaptureHotkey = "Ctrl+Shift+A";
+    static inline constexpr auto kDefaultDelayedCaptureHotkey = "";
     static inline constexpr auto kDefaultPinClipboardHotkey = "F3";
     static inline constexpr auto kDefaultTogglePinsHotkey = "Shift+F3";
     static inline constexpr auto kDefaultHistoryPrevShortcut = ",";

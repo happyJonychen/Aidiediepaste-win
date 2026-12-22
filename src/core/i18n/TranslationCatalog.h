@@ -28,6 +28,7 @@ enum class TextKey : std::size_t {
 
     // Shared action names
     ActionCaptureScreen,
+    ActionDelayedCapture,
     ActionPinClipboard,
     ActionToggleAllPins,
     ActionHistoryPrev,
@@ -35,11 +36,16 @@ enum class TextKey : std::size_t {
     ActionUnknown,
 
     // Tray menu & startup notifications
+    TrayDelayedCapture,
+    TrayDelayedSeconds,
+    TrayDelayedDefaultSeconds,
+    TrayCancelDelayedCapture,
     TrayShowAllPins,
     TrayHideAllPins,
     TrayCloseAllPins,
     TrayCloseAllPinsCount,
     TraySettings,
+    TrayUserGuide,
     TrayAbout,
     TrayExit,
     TrayUnavailableMessage,
@@ -89,11 +95,14 @@ enum class TextKey : std::size_t {
     SettingsGroupGeneral,
     SettingsGroupPortableConfig,
     SettingsLabelCaptureScreen,
+    SettingsLabelDelayedCapture,
     SettingsLabelPinClipboard,
     SettingsLabelTogglePins,
     SettingsLabelHistoryPrev,
     SettingsLabelHistoryNext,
     SettingsLabelLanguage,
+    SettingsLabelCaptureDelay,
+    SettingsDelaySuffix,
     SettingsButtonClear,
     SettingsHintGlobalHotkeys,
     SettingsHintCaptureShortcuts,
@@ -119,6 +128,7 @@ enum class TextKey : std::size_t {
     SettingsStatusAppliedCaptureShortcuts,
     SettingsStatusAppliedStartup,
     SettingsStatusAppliedLanguage,
+    SettingsStatusAppliedDelay,
 
     // AboutDialog
     AboutWindowTitle,
@@ -126,6 +136,7 @@ enum class TextKey : std::size_t {
     AboutConfigInfoHtml,
     AboutQtNoticeHtml,
     AboutButtonOpenLicenses,
+    AboutButtonUserGuide,
     AboutLicensesMissingTitle,
     AboutLicensesMissingMessage,
 
@@ -281,6 +292,30 @@ enum class TextKey : std::size_t {
     ScrollPreviewButtonOcr,
     ScrollPreviewStatusCopied,
     ScrollPreviewStatusCopiedAsFile,
+
+    // Delayed Capture Countdown HUD
+    DelayHudCounting,
+    DelayHudCancelTooltip,
+
+    // First-Run User Guide Dialog
+    GuideWindowTitle,
+    GuideStepCounter,
+    GuideLanguageLabel,
+    GuideButtonSkip,
+    GuideButtonPrevious,
+    GuideButtonNext,
+    GuideButtonTryCapture,
+    GuideButtonFinish,
+    GuidePage1Title,
+    GuidePage1BodyHtml,
+    GuidePage2Title,
+    GuidePage2BodyHtml,
+    GuidePage3Title,
+    GuidePage3BodyHtml,
+    GuidePage4Title,
+    GuidePage4BodyHtml,
+    GuidePage5Title,
+    GuidePage5BodyHtml,
 
     Count,
 };

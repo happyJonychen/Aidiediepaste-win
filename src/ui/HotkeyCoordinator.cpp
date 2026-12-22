@@ -13,6 +13,7 @@ HotkeyCoordinator::HotkeyCoordinator(core::AppSettings& settings,
                                      LocalizationManager& localization,
                                      platform::IHotkeyManager& hotkeyManager,
                                      TriggerCallback onCapture,
+                                     TriggerCallback onDelayedCapture,
                                      TriggerCallback onPinClipboard,
                                      TriggerCallback onTogglePins,
                                      QObject* parent)
@@ -21,6 +22,7 @@ HotkeyCoordinator::HotkeyCoordinator(core::AppSettings& settings,
       localization_(localization),
       hotkeyManager_(hotkeyManager),
       onCapture_(std::move(onCapture)),
+      onDelayedCapture_(std::move(onDelayedCapture)),
       onPinClipboard_(std::move(onPinClipboard)),
       onTogglePins_(std::move(onTogglePins)) {}
 
@@ -37,6 +39,9 @@ platform::HotkeyRegistrationResult HotkeyCoordinator::registerAction(
     case core::HotkeyAction::CaptureScreen:
         cb = onCapture_;
         break;
+    case core::HotkeyAction::DelayedCapture:
+        cb = onDelayedCapture_;
+        break;
     case core::HotkeyAction::PinClipboard:
         cb = onPinClipboard_;
         break;
@@ -52,6 +57,9 @@ void HotkeyCoordinator::registerBindingSetBestEffort(const core::HotkeyBindingSe
     hotkeyManager_.unregisterAll();
     if (!bindings.capture.empty()) {
         (void)registerAction(core::HotkeyAction::CaptureScreen, bindings.capture);
+    }
+    if (!bindings.delayedCapture.empty()) {
+        (void)registerAction(core::HotkeyAction::DelayedCapture, bindings.delayedCapture);
     }
     if (!bindings.pinClipboard.empty()) {
         (void)registerAction(core::HotkeyAction::PinClipboard, bindings.pinClipboard);
@@ -106,7 +114,22 @@ QString HotkeyCoordinator::registerStartupHotkeys() {
         }
     }
 
-    // 2. Pin from Clipboard
+    // 2. Delayed Capture (optional; empty skips RegisterHotKey cleanly)
+    if (!configured.delayedCapture.empty()) {
+        const auto reg =
+            registerAction(core::HotkeyAction::DelayedCapture, configured.delayedCapture);
+        if (reg.ok) {
+            activeBindings_.delayedCapture =
+                core::parseAndNormalizeHotkey(configured.delayedCapture, lang).canonicalText;
+        } else {
+            warnings << QStringLiteral("%1 (%2): %3")
+                            .arg(localization_.tr(core::TextKey::ActionDelayedCapture),
+                                 QString::fromStdString(configured.delayedCapture),
+                                 localizedRegError(reg, configured.delayedCapture));
+        }
+    }
+
+    // 3. Pin from Clipboard
     if (!configured.pinClipboard.empty()) {
         const auto reg =
             registerAction(core::HotkeyAction::PinClipboard, configured.pinClipboard);
@@ -169,8 +192,9 @@ HotkeyApplyResult HotkeyCoordinator::applyHotkeys(const core::HotkeyBindingSet& 
     // Transactional rebind: unregister all first so swaps (e.g. F1 <-> F3) never self-conflict.
     hotkeyManager_.unregisterAll();
 
-    const std::array<std::pair<core::HotkeyAction, std::string>, 3> targets = {{
+    const std::array<std::pair<core::HotkeyAction, std::string>, 4> targets = {{
         {core::HotkeyAction::CaptureScreen, normalized.capture},
+        {core::HotkeyAction::DelayedCapture, normalized.delayedCapture},
         {core::HotkeyAction::PinClipboard, normalized.pinClipboard},
         {core::HotkeyAction::ToggleAllPins, normalized.togglePins},
     }};

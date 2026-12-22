@@ -23,7 +23,7 @@ struct HotkeyApplyResult {
 };
 
 // Coordinates startup registration, suspend/resume during SettingsDialog editing,
-// and transactional live rebinding (swap-safe with full rollback) for all 3 V1 global hotkeys.
+// and transactional live rebinding (swap-safe with full rollback) for all 4 V1 global hotkeys.
 class HotkeyCoordinator final : public QObject {
     Q_OBJECT
 
@@ -34,6 +34,7 @@ public:
                       LocalizationManager& localization,
                       platform::IHotkeyManager& hotkeyManager,
                       TriggerCallback onCapture,
+                      TriggerCallback onDelayedCapture,
                       TriggerCallback onPinClipboard,
                       TriggerCallback onTogglePins,
                       QObject* parent = nullptr);
@@ -68,6 +69,7 @@ private:
     LocalizationManager& localization_;
     platform::IHotkeyManager& hotkeyManager_;
     TriggerCallback onCapture_;
+    TriggerCallback onDelayedCapture_;
     TriggerCallback onPinClipboard_;
     TriggerCallback onTogglePins_;
 

@@ -430,11 +430,51 @@ bool testHotkeyParsingAndValidation() {
         .capture = "F1",
         .pinClipboard = "",
         .togglePins = "",
+        .delayedCapture = "",
     });
     ok &= expect(emptySet.ok &&
                      emptySet.normalized.pinClipboard.empty() &&
-                     emptySet.normalized.togglePins.empty(),
-                 "Multiple cleared empty hotkeys must be allowed without duplicate error");
+                     emptySet.normalized.togglePins.empty() &&
+                     emptySet.normalized.delayedCapture.empty(),
+                 "Multiple cleared empty hotkeys (including delayedCapture) must be allowed");
+
+    // Set validation: optional delayedCapture normalizes cleanly when non-empty
+    const auto delayedValid = validateHotkeySet(HotkeyBindingSet{
+        .capture = "f1",
+        .pinClipboard = "f3",
+        .togglePins = "shift+f3",
+        .delayedCapture = "shift+ctrl+d",
+    });
+    ok &= expect(delayedValid.ok && delayedValid.normalized.delayedCapture == "Ctrl+Shift+D",
+                 "Non-empty delayedCapture hotkey must normalize canonically");
+
+    // Set validation: delayedCapture must conflict against capture, pinClipboard, and togglePins
+    const auto dupDelayCapture = validateHotkeySet(HotkeyBindingSet{
+        .capture = "Ctrl+Shift+D",
+        .pinClipboard = "F3",
+        .togglePins = "Shift+F3",
+        .delayedCapture = "shift+ctrl+d",
+    });
+    ok &= expect(!dupDelayCapture.ok && !dupDelayCapture.errorMessage.empty(),
+                 "delayedCapture conflicting with capture must fail validation");
+
+    const auto dupDelayPin = validateHotkeySet(HotkeyBindingSet{
+        .capture = "F1",
+        .pinClipboard = "F3",
+        .togglePins = "Shift+F3",
+        .delayedCapture = "f3",
+    });
+    ok &= expect(!dupDelayPin.ok && !dupDelayPin.errorMessage.empty(),
+                 "delayedCapture conflicting with pinClipboard must fail validation");
+
+    const auto dupDelayToggle = validateHotkeySet(HotkeyBindingSet{
+        .capture = "F1",
+        .pinClipboard = "F3",
+        .togglePins = "Shift+F3",
+        .delayedCapture = "SHIFT+F3",
+    });
+    ok &= expect(!dupDelayToggle.ok && !dupDelayToggle.errorMessage.empty(),
+                 "delayedCapture conflicting with togglePins must fail validation");
 
     return ok;
 }
@@ -750,6 +790,110 @@ bool testAppSettingsCaptureShortcutPersistence() {
     return ok;
 }
 
+bool testCaptureDelayConfigAndDelayedHotkeyPersistence() {
+    bool ok = true;
+
+    // 1. Pure C++20 clamp helper boundary coverage
+    ok &= expect(clampCaptureDelaySeconds(-5) == 1, "Delay < 1 must clamp to 1");
+    ok &= expect(clampCaptureDelaySeconds(0) == 1, "Delay 0 must clamp to 1");
+    ok &= expect(clampCaptureDelaySeconds(1) == 1, "Delay 1 must remain 1");
+    ok &= expect(clampCaptureDelaySeconds(3) == 3, "Delay 3 must remain 3");
+    ok &= expect(clampCaptureDelaySeconds(30) == 30, "Delay 30 must remain 30");
+    ok &= expect(clampCaptureDelaySeconds(31) == 30, "Delay 31 must clamp to 30");
+    ok &= expect(clampCaptureDelaySeconds(999) == 30, "Delay 999 must clamp to 30");
+
+    const auto uniqueSuffix = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+                          ("aidiediepaste_p2_delay_cfg_" + uniqueSuffix);
+
+    try {
+        std::filesystem::create_directories(tempRoot);
+        const auto exeDir = tempRoot / "app";
+        const auto fallbackRoot = tempRoot / "fallback";
+        std::filesystem::create_directories(exeDir);
+        const auto loc = resolveConfigLocation(exeDir, fallbackRoot);
+
+        // 2. Fresh defaults: delay_seconds=3, delayed_capture="" (unbound)
+        {
+            AppSettings settings(loc);
+            ok &= expect(settings.captureDelaySeconds() == 3,
+                         "Fresh AppSettings captureDelaySeconds must default to 3");
+            ok &= expect(settings.delayedCaptureHotkey().isEmpty(),
+                         "Fresh AppSettings delayedCaptureHotkey must default to empty/unbound");
+            ok &= expect(settings.hotkeyBindings().delayedCapture.empty(),
+                         "Fresh HotkeyBindingSet.delayedCapture must default to empty");
+
+            settings.setCaptureDelaySeconds(7);
+            settings.setDelayedCaptureHotkey(QStringLiteral("Ctrl+Shift+D"));
+        }
+
+        // 3. Reload custom delay + bound delayedCapture hotkey
+        {
+            AppSettings reloaded(loc);
+            ok &= expect(reloaded.captureDelaySeconds() == 7,
+                         "Reloaded captureDelaySeconds must match 7");
+            ok &= expect(reloaded.delayedCaptureHotkey() == QStringLiteral("Ctrl+Shift+D"),
+                         "Reloaded delayedCaptureHotkey must match Ctrl+Shift+D");
+            ok &= expect(reloaded.hotkeyBindings().delayedCapture == "Ctrl+Shift+D",
+                         "Reloaded HotkeyBindingSet.delayedCapture must match Ctrl+Shift+D");
+
+            // Clamped writes + clearing delayedCapture back to empty ""
+            reloaded.setCaptureDelaySeconds(99);
+            reloaded.setHotkeyBindings(HotkeyBindingSet{
+                .capture = "F1",
+                .pinClipboard = "F3",
+                .togglePins = "Shift+F3",
+                .delayedCapture = "",
+            });
+        }
+        {
+            AppSettings reloadedClamped(loc);
+            ok &= expect(reloadedClamped.captureDelaySeconds() == 30,
+                         "Out-of-range delay write (99) must clamp and persist as 30");
+            ok &= expect(reloadedClamped.delayedCaptureHotkey().isEmpty(),
+                         "Cleared delayedCapture hotkey must remain empty on reload");
+
+            reloadedClamped.setCaptureDelaySeconds(0);
+        }
+        {
+            AppSettings reloadedMin(loc);
+            ok &= expect(reloadedMin.captureDelaySeconds() == 1,
+                         "Out-of-range delay write (0) must clamp and persist as 1");
+        }
+
+        // 4. Hand-edited invalid / out-of-range INI values degrade safely
+        {
+            std::ofstream rawIni(loc.settingsFile, std::ios::binary | std::ios::trunc);
+            rawIni << "[General]\nschema_version=1\n"
+                   << "[Capture]\ndelay_seconds=not_a_number\n";
+        }
+        {
+            AppSettings reloadedBad(loc);
+            ok &= expect(reloadedBad.captureDelaySeconds() == 3,
+                         "Non-numeric hand-edited delay_seconds must fall back cleanly to 3");
+        }
+        {
+            std::ofstream rawIni(loc.settingsFile, std::ios::binary | std::ios::trunc);
+            rawIni << "[General]\nschema_version=1\n"
+                   << "[Capture]\ndelay_seconds=120\n";
+        }
+        {
+            AppSettings reloadedHigh(loc);
+            ok &= expect(reloadedHigh.captureDelaySeconds() == 30,
+                         "Hand-edited delay_seconds=120 must clamp cleanly to 30");
+        }
+    } catch (const std::exception& ex) {
+        std::cerr << "Exception during testCaptureDelayConfigAndDelayedHotkeyPersistence: "
+                  << ex.what() << '\n';
+        ok = false;
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -765,6 +909,7 @@ int main(int argc, char* argv[]) {
     ok &= testAppSettingsThreeHotkeyPersistence();
     ok &= testCaptureShortcutParsingAndValidation();
     ok &= testAppSettingsCaptureShortcutPersistence();
+    ok &= testCaptureDelayConfigAndDelayedHotkeyPersistence();
 
     if (!ok) {
         return EXIT_FAILURE;

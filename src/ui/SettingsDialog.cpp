@@ -21,6 +21,7 @@
 #include <QPalette>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSpinBox>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -101,6 +102,14 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
                          captureInput_,
                          settings_.captureHotkey(),
                          core::TextKey::ActionCaptureScreen));
+
+    delayedCaptureRowLabel_ = new QLabel(hotkeysGroup_);
+    form->addRow(delayedCaptureRowLabel_,
+                 makeRow(hotkeysGroup_,
+                         HotkeyInputMode::Global,
+                         delayedCaptureInput_,
+                         settings_.delayedCaptureHotkey(),
+                         core::TextKey::ActionDelayedCapture));
 
     pinClipboardRowLabel_ = new QLabel(hotkeysGroup_);
     form->addRow(pinClipboardRowLabel_,
@@ -183,6 +192,20 @@ SettingsDialog::SettingsDialog(core::AppSettings& settings,
     langRow->addWidget(languageLabel_);
     langRow->addWidget(languageCombo_, 1);
     generalLayout->addLayout(langRow);
+
+    auto* delayRow = new QHBoxLayout();
+    delayRow->setContentsMargins(0, 0, 0, 0);
+    delayRow->setSpacing(8);
+    captureDelayLabel_ = new QLabel(generalGroup_);
+    captureDelaySpinBox_ = new QSpinBox(generalGroup_);
+    captureDelaySpinBox_->setRange(core::kMinCaptureDelaySeconds, core::kMaxCaptureDelaySeconds);
+    initialDelaySeconds_ = settings_.captureDelaySeconds();
+    captureDelaySpinBox_->setValue(initialDelaySeconds_);
+    captureDelaySpinBox_->setMinimumWidth(84);
+    delayRow->addWidget(captureDelayLabel_);
+    delayRow->addWidget(captureDelaySpinBox_);
+    delayRow->addStretch(1);
+    generalLayout->addLayout(delayRow);
 
     startupCheckBox_ = new QCheckBox(generalGroup_);
     generalLayout->addWidget(startupCheckBox_);
@@ -291,9 +314,10 @@ void SettingsDialog::closeEvent(QCloseEvent* event) {
     QDialog::closeEvent(event);
 }
 
-std::array<HotkeyInputWidget*, 5> SettingsDialog::allHotkeyInputs() const noexcept {
+std::array<HotkeyInputWidget*, 6> SettingsDialog::allHotkeyInputs() const noexcept {
     return {
         captureInput_,
+        delayedCaptureInput_,
         pinClipboardInput_,
         togglePinsInput_,
         historyPrevInput_,
@@ -306,6 +330,7 @@ core::HotkeyBindingSet SettingsDialog::currentUiBindings() const {
         .capture = captureInput_->hotkeyText().toStdString(),
         .pinClipboard = pinClipboardInput_->hotkeyText().toStdString(),
         .togglePins = togglePinsInput_->hotkeyText().toStdString(),
+        .delayedCapture = delayedCaptureInput_->hotkeyText().toStdString(),
     };
 }
 
@@ -427,6 +452,7 @@ void SettingsDialog::retranslateUi() {
     configGroup_->setTitle(localization_.tr(core::TextKey::SettingsGroupPortableConfig));
 
     captureRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelCaptureScreen));
+    delayedCaptureRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelDelayedCapture));
     pinClipboardRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelPinClipboard));
     togglePinsRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelTogglePins));
     historyPrevRowLabel_->setText(localization_.tr(core::TextKey::SettingsLabelHistoryPrev));
@@ -445,6 +471,9 @@ void SettingsDialog::retranslateUi() {
     languageLabel_->setText(localization_.tr(core::TextKey::SettingsLabelLanguage));
     // Index 0 ("Auto") updates with active language; English & Chinese always keep native names.
     languageCombo_->setItemText(0, localization_.tr(core::TextKey::LanguageOptionAuto));
+
+    captureDelayLabel_->setText(localization_.tr(core::TextKey::SettingsLabelCaptureDelay));
+    captureDelaySpinBox_->setSuffix(localization_.tr(core::TextKey::SettingsDelaySuffix));
 
     startupCheckBox_->setText(localization_.tr(core::TextKey::SettingsCheckboxStartup));
     updateStartupNoteUi();
@@ -524,9 +553,10 @@ bool SettingsDialog::applyChanges() {
     const bool captureShortcutsEdited = (uiCaptureShortcuts != initialUiCaptureShortcuts_);
     const bool startupChanged = (startupCheckBox_->isChecked() != initialStartupChecked_);
     const bool languageChanged = (uiLangPref != initialLanguagePref_);
+    const bool delayChanged = (captureDelaySpinBox_->value() != initialDelaySeconds_);
 
-    const bool nothingChanged =
-        (!hotkeysEdited && !captureShortcutsEdited && !startupChanged && !languageChanged);
+    const bool nothingChanged = (!hotkeysEdited && !captureShortcutsEdited && !startupChanged &&
+                                 !languageChanged && !delayChanged);
     const bool shouldApplyHotkeys = hotkeysEdited || nothingChanged;
     const bool shouldApplyCaptureShortcuts = captureShortcutsEdited || nothingChanged;
 
@@ -541,6 +571,7 @@ bool SettingsDialog::applyChanges() {
 
         // Refresh canonical strings in UI fields after successful save.
         captureInput_->setHotkeyText(settings_.captureHotkey());
+        delayedCaptureInput_->setHotkeyText(settings_.delayedCaptureHotkey());
         pinClipboardInput_->setHotkeyText(settings_.pinClipboardHotkey());
         togglePinsInput_->setHotkeyText(settings_.togglePinsHotkey());
         initialUiBindings_ = currentUiBindings();
@@ -552,6 +583,13 @@ bool SettingsDialog::applyChanges() {
         historyNextInput_->setHotkeyText(settings_.historyNextShortcut());
         initialUiCaptureShortcuts_ = currentUiCaptureShortcuts();
         emit captureShortcutsChanged(captureValidation.normalized);
+    }
+
+    if (delayChanged) {
+        settings_.setCaptureDelaySeconds(captureDelaySpinBox_->value());
+        initialDelaySeconds_ = settings_.captureDelaySeconds();
+        captureDelaySpinBox_->setValue(initialDelaySeconds_);
+        emit captureDelayChanged(initialDelaySeconds_);
     }
 
     if (startupChanged) {
@@ -575,6 +613,7 @@ bool SettingsDialog::applyChanges() {
 
     const int changedGroups = static_cast<int>(hotkeysEdited) +
                               static_cast<int>(captureShortcutsEdited) +
+                              static_cast<int>(delayChanged) +
                               static_cast<int>(startupChanged) +
                               static_cast<int>(languageChanged);
 
@@ -582,6 +621,8 @@ bool SettingsDialog::applyChanges() {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedAll), false);
     } else if (languageChanged) {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedLanguage), false);
+    } else if (delayChanged) {
+        showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedDelay), false);
     } else if (startupChanged) {
         showStatus(localization_.tr(core::TextKey::SettingsStatusAppliedStartup), false);
     } else if (shouldApplyCaptureShortcuts && !shouldApplyHotkeys) {
@@ -595,6 +636,8 @@ bool SettingsDialog::applyChanges() {
 void SettingsDialog::resetDefaults() {
     cancelAllRecording();
     captureInput_->setHotkeyText(QString::fromLatin1(core::AppSettings::kDefaultCaptureHotkey));
+    delayedCaptureInput_->setHotkeyText(
+        QString::fromLatin1(core::AppSettings::kDefaultDelayedCaptureHotkey));
     pinClipboardInput_->setHotkeyText(
         QString::fromLatin1(core::AppSettings::kDefaultPinClipboardHotkey));
     togglePinsInput_->setHotkeyText(
@@ -603,6 +646,7 @@ void SettingsDialog::resetDefaults() {
         QString::fromLatin1(core::AppSettings::kDefaultHistoryPrevShortcut));
     historyNextInput_->setHotkeyText(
         QString::fromLatin1(core::AppSettings::kDefaultHistoryNextShortcut));
+    captureDelaySpinBox_->setValue(core::kDefaultCaptureDelaySeconds);
     validateDraftLive();
 }
 

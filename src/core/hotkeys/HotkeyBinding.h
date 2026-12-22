@@ -11,6 +11,7 @@ enum class HotkeyAction : int {
     CaptureScreen = 1,
     PinClipboard = 2,
     ToggleAllPins = 3,
+    DelayedCapture = 4,
 };
 
 enum class CaptureShortcutAction : int {
@@ -34,6 +35,7 @@ struct HotkeyBindingSet {
     std::string capture;
     std::string pinClipboard;
     std::string togglePins;
+    std::string delayedCapture;
 
     [[nodiscard]] bool operator==(const HotkeyBindingSet&) const noexcept = default;
 };

@@ -18,6 +18,8 @@ public:
     virtual bool sendMouseWheel(int wheelDelta) = 0;
 
     virtual void applyClickThroughBorderStyles(std::uintptr_t nativeWinId) = 0;
+    // Applies WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (clickable without stealing focus).
+    virtual void applyNonActivatingHudStyles(std::uintptr_t nativeWinId) = 0;
     virtual bool setWindowPhysicalRect(std::uintptr_t nativeWinId, core::PhysicalRect rect) = 0;
     [[nodiscard]] virtual std::optional<core::PhysicalRect> windowPhysicalRect(
         std::uintptr_t nativeWinId) const = 0;

@@ -7,6 +7,8 @@ add_library(aidiediepaste_ui STATIC
     TrayController.cpp
     AboutDialog.h
     AboutDialog.cpp
+    UserGuideDialog.h
+    UserGuideDialog.cpp
     ImageSaveHelper.h
     ImageSaveHelper.cpp
     ClipboardFileHelper.h
@@ -35,6 +37,10 @@ add_library(aidiediepaste_ui STATIC
     CaptureShortcutQt.h
     CaptureController.h
     CaptureController.cpp
+    DelayCountdownHud.h
+    DelayCountdownHud.cpp
+    DelayedCaptureController.h
+    DelayedCaptureController.cpp
     PinWindow.h
     PinWindow.cpp
     PinManager.h

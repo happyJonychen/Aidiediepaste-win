@@ -24,6 +24,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
 
     // Shared action names
     {TextKey::ActionCaptureScreen, "Capture Screen", "区域截图"},
+    {TextKey::ActionDelayedCapture, "Delayed Capture", "延迟截图"},
     {TextKey::ActionPinClipboard, "Pin from Clipboard", "剪贴板贴图"},
     {TextKey::ActionToggleAllPins, "Show / Hide All Pins", "显示 / 隐藏所有贴图"},
     {TextKey::ActionHistoryPrev, "Previous History", "上一条历史记录"},
@@ -31,11 +32,18 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::ActionUnknown, "Unknown Action", "未知操作"},
 
     // Tray menu & startup notifications
+    {TextKey::TrayDelayedCapture, "Delayed Capture", "延迟截图"},
+    {TextKey::TrayDelayedSeconds, "%1 seconds", "%1 秒"},
+    {TextKey::TrayDelayedDefaultSeconds, "Default (%1 s)", "默认 (%1 秒)"},
+    {TextKey::TrayCancelDelayedCapture,
+     "Cancel Delayed Capture (%1 s)",
+     "取消延迟截图 (%1 秒)"},
     {TextKey::TrayShowAllPins, "Show All Pins", "显示所有贴图"},
     {TextKey::TrayHideAllPins, "Hide All Pins", "隐藏所有贴图"},
     {TextKey::TrayCloseAllPins, "Close All Pins", "关闭所有贴图"},
     {TextKey::TrayCloseAllPinsCount, "Close All Pins (%1)", "关闭所有贴图 (%1)"},
     {TextKey::TraySettings, "Settings...", "设置..."},
+    {TextKey::TrayUserGuide, "User Guide...", "使用指南..."},
     {TextKey::TrayAbout, "About Aidiediepaste", "关于 Aidiediepaste"},
     {TextKey::TrayExit, "Exit", "退出"},
     {TextKey::TrayUnavailableMessage,
@@ -127,11 +135,14 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::SettingsGroupGeneral, "General", "常规"},
     {TextKey::SettingsGroupPortableConfig, "Portable Configuration", "便携配置"},
     {TextKey::SettingsLabelCaptureScreen, "Capture Screen:", "区域截图："},
+    {TextKey::SettingsLabelDelayedCapture, "Delayed Capture:", "延迟截图："},
     {TextKey::SettingsLabelPinClipboard, "Pin from Clipboard:", "剪贴板贴图："},
     {TextKey::SettingsLabelTogglePins, "Show / Hide All Pins:", "显示 / 隐藏所有贴图："},
     {TextKey::SettingsLabelHistoryPrev, "Previous History:", "上一条历史记录："},
     {TextKey::SettingsLabelHistoryNext, "Next History:", "下一条历史记录："},
     {TextKey::SettingsLabelLanguage, "Language:", "界面语言："},
+    {TextKey::SettingsLabelCaptureDelay, "Default Capture Delay:", "默认截屏延迟："},
+    {TextKey::SettingsDelaySuffix, " s", " 秒"},
     {TextKey::SettingsButtonClear, "Clear", "清除"},
     {TextKey::SettingsHintGlobalHotkeys,
      "Click a field to record a shortcut (e.g. F1, F3, Shift+F3, Ctrl+Shift+A, PrintScreen). "
@@ -191,7 +202,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "<b>Storage Mode:</b> %1<br><b>Settings File:</b> <code>%2</code>",
      "<b>存储模式：</b>%1<br><b>配置文件：</b><code>%2</code>"},
     {TextKey::SettingsButtonOpenConfigFolder, "Open Config Folder", "打开配置目录"},
-    {TextKey::SettingsButtonResetDefaultHotkeys, "Reset Default Hotkeys", "恢复默认快捷键"},
+    {TextKey::SettingsButtonResetDefaultHotkeys, "Reset Defaults", "恢复默认设置"},
     {TextKey::SettingsStatusAppliedAll,
      "Settings applied and saved to settings.ini.",
      "设置已应用并保存至 settings.ini。"},
@@ -207,6 +218,9 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::SettingsStatusAppliedLanguage,
      "Language setting applied and saved to settings.ini.",
      "界面语言已切换并保存至 settings.ini。"},
+    {TextKey::SettingsStatusAppliedDelay,
+     "Default capture delay saved to settings.ini.",
+     "默认截屏延迟已保存至 settings.ini。"},
 
     // AboutDialog
     {TextKey::AboutWindowTitle, "About Aidiediepaste", "关于 Aidiediepaste"},
@@ -234,6 +248,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "（LGPLv3、GPLv3 及第三方声明）位于 <code>THIRD_PARTY_LICENSES/</code> 目录中。<br><br>"
      "对应 Qt 源码地址：<a href=\"%2\">%2</a>"},
     {TextKey::AboutButtonOpenLicenses, "Open Licenses Folder", "打开许可证目录"},
+    {TextKey::AboutButtonUserGuide, "User Guide", "使用指南"},
     {TextKey::AboutLicensesMissingTitle, "Third-Party Licenses", "第三方开源许可证"},
     {TextKey::AboutLicensesMissingMessage,
      "The bundled THIRD_PARTY_LICENSES folder was not found next to the executable.\n\n"
@@ -488,6 +503,84 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::ScrollPreviewStatusCopiedAsFile,
      "Copied stitched image as file.",
      "已将长截图复制为文件。"},
+
+    // Delayed Capture Countdown HUD
+    {TextKey::DelayHudCounting, "Capturing in %1 s...", "%1 秒后开始截图..."},
+    {TextKey::DelayHudCancelTooltip, "Cancel delayed capture (Esc)", "取消延迟截图 (Esc)"},
+
+    // First-Run User Guide Dialog (clean semantic HTML; theme CSS is applied in UserGuideDialog)
+    {TextKey::GuideWindowTitle, "Aidiediepaste — User Guide", "Aidiediepaste — 使用指南"},
+    {TextKey::GuideStepCounter, "%1 / %2", "%1 / %2"},
+    {TextKey::GuideLanguageLabel, "Language:", "界面语言："},
+    {TextKey::GuideButtonSkip, "Skip", "跳过"},
+    {TextKey::GuideButtonPrevious, "Previous", "上一步"},
+    {TextKey::GuideButtonNext, "Next", "下一步"},
+    {TextKey::GuideButtonTryCapture, "Try Capture Now", "立即体验截图"},
+    {TextKey::GuideButtonFinish, "Finish", "完成"},
+    {TextKey::GuidePage1Title, "Welcome & Quick Capture", "欢迎使用与快速截图"},
+    {TextKey::GuidePage1BodyHtml,
+     "<ul>"
+     "<li><b>Capture Screen:</b> Press <code>%1</code> to freeze displays immediately. Click a highlighted window or UI element to lock it, press <code>Tab</code> to expand to its parent, or drag freely.</li>"
+     "<li><b>Delayed Capture:</b> Open menus or tooltips cleanly via Tray (3s / 5s / 10s, default <code>%2 s</code>) or your optional hotkey <code>%3</code>.</li>"
+     "<li><b>Capture History:</b> While capturing, step through recent editable captures with <code>%4</code> and <code>%5</code>.</li>"
+     "</ul>",
+     "<ul>"
+     "<li><b>区域截图：</b>按 <code>%1</code> 立即冻结屏幕。单击自动高亮的窗口或子控件即可锁定，按 <code>Tab</code> 向上扩展父级区域，也可直接自由拖选。</li>"
+     "<li><b>延迟截图：</b>通过托盘菜单（3 秒 / 5 秒 / 10 秒，默认 <code>%2 秒</code>）或可选快捷键 <code>%3</code> 倒计时截屏，轻松截取右键菜单与悬停提示。</li>"
+     "<li><b>截图历史：</b>截图过程中按 <code>%4</code> / <code>%5</code> 回溯近期记录，并继续编辑或重新导出。</li>"
+     "</ul>"},
+    {TextKey::GuidePage2Title, "Annotate & Edit Anytime", "标注与随时编辑"},
+    {TextKey::GuidePage2BodyHtml,
+     "<ul>"
+     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, resizable formatted Text, and brush or rectangle Mosaic.</li>"
+     "<li><b>Multi-Line Text:</b> Inside a text box, press <code>Enter</code> for a newline, <code>Ctrl+Enter</code> to commit, and double-click later to re-edit.</li>"
+     "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, or Text to move, resize, restyle, or press <code>Delete</code> to remove.</li>"
+     "<li><b>Undo / Redo:</b> Press <code>Ctrl+Z</code> and <code>Ctrl+Y</code> anytime before copying, saving, or pinning.</li>"
+     "</ul>",
+     "<ul>"
+     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、可调宽度与格式的文字框，以及涂抹/矩形马赛克。</li>"
+     "<li><b>多行文字：</b>在文字框内按 <code>Enter</code> 换行，按 <code>Ctrl+Enter</code> 确认提交，双击已提交文字可再次编辑。</li>"
+     "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除。</li>"
+     "<li><b>撤销 / 重做：</b>随时按 <code>Ctrl+Z</code> 撤销、<code>Ctrl+Y</code> 重做，原始底图始终无损。</li>"
+     "</ul>"},
+    {TextKey::GuidePage3Title, "Pin to Screen", "贴图到屏幕"},
+    {TextKey::GuidePage3BodyHtml,
+     "<ul>"
+     "<li><b>Pin Anywhere:</b> Press <code>Ctrl+T</code> during capture to float your selection on top, or press <code>%1</code> to pin an image from the clipboard.</li>"
+     "<li><b>Show / Hide All Pins:</b> Toggle every floating pin with <code>%2</code>.</li>"
+     "<li><b>Inspect &amp; Adjust:</b> Use the mouse wheel to zoom, <code>Ctrl+Wheel</code> to adjust opacity, and double-click or press <code>Esc</code> to close.</li>"
+     "<li><b>Quick Export:</b> Right-click any pin to Copy, Copy as File (<code>Ctrl+Shift+C</code>), Recognize Text (<code>Ctrl+O</code>), or Save (<code>Ctrl+S</code>).</li>"
+     "</ul>",
+     "<ul>"
+     "<li><b>置顶贴图：</b>截图时按 <code>Ctrl+T</code> 将选区置顶悬浮，或随时按 <code>%1</code> 将剪贴板图像直接贴图到屏幕。</li>"
+     "<li><b>一键显隐：</b>按 <code>%2</code> 快速显示或隐藏所有置顶贴图。</li>"
+     "<li><b>缩放与透明：</b>滚轮自由缩放，按住 <code>Ctrl+Wheel</code> 调节不透明度，双击贴图或按 <code>Esc</code> 关闭。</li>"
+     "<li><b>快捷操作：</b>右键贴图即可复制、复制为文件 (<code>Ctrl+Shift+C</code>)、文字识别 (<code>Ctrl+O</code>) 或另存为 (<code>Ctrl+S</code>)。</li>"
+     "</ul>"},
+    {TextKey::GuidePage4Title, "Offline OCR & Scrolling Capture", "离线文字识别与滚动截屏"},
+    {TextKey::GuidePage4BodyHtml,
+     "<ul>"
+     "<li><b>100% Offline OCR:</b> Press <code>Ctrl+O</code> in capture or on any pin to extract Chinese &amp; English text locally with zero network access.</li>"
+     "<li><b>Non-Intrusive Side Panel:</b> During capture, the OCR panel opens outside your selection so you can copy partial or full text without losing your screenshot — press <code>Esc</code> to close only the OCR panel.</li>"
+     "<li><b>Scrolling Capture (Beta):</b> Press <code>Ctrl+L</code> after selecting a scrollable region to stitch long webpages, documents, or chats into one image.</li>"
+     "</ul>",
+     "<ul>"
+     "<li><b>完全离线文字识别：</b>在截图或贴图上按 <code>Ctrl+O</code> 即可本地离线识别中英文文字，全程无需联网。</li>"
+     "<li><b>不打断截图流程：</b>识别结果面板显示在选区外侧，可自由选取或一键复制而不关闭当前截图；按 <code>Esc</code> 仅关闭识别面板。</li>"
+     "<li><b>滚动截屏 (Beta)：</b>框选可滚动区域后按 <code>Ctrl+L</code>，即可自动或手动滚动拼接长网页、文档与聊天记录。</li>"
+     "</ul>"},
+    {TextKey::GuidePage5Title, "System Tray & Portable Settings", "系统托盘与便携设置"},
+    {TextKey::GuidePage5BodyHtml,
+     "<ul>"
+     "<li><b>Quiet Tray Utility:</b> Aidiediepaste stays lightweight in the Windows system tray and releases capture buffers immediately after every session.</li>"
+     "<li><b>Customize Everything:</b> Open <b>Settings...</b> from the tray to rebind global or in-capture shortcuts, switch UI language live, or opt into Windows startup.</li>"
+     "<li><b>Zero-Install Portable:</b> All settings live in <code>config/settings.ini</code> beside the executable with zero Registry writes by default. Reopen this guide anytime from the System Tray or About dialog.</li>"
+     "</ul>",
+     "<ul>"
+     "<li><b>轻量常驻托盘：</b>Aidiediepaste 安静驻留在系统托盘，每次截图结束立即释放大内存缓冲区，保持极低闲置占用。</li>"
+     "<li><b>灵活自定义：</b>在托盘打开 <b>设置...</b> 即可随时修改全局/截图内快捷键、热切换中英文界面，或按需开启开机自启。</li>"
+     "<li><b>免安装便携存储：</b>全部配置保存在程序目录下的 <code>config/settings.ini</code>（默认零注册表写入）。可随时从系统托盘或“关于”窗口重新打开本指南。</li>"
+     "</ul>"},
 }};
 
 } // namespace
