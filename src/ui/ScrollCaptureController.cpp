@@ -4,6 +4,7 @@
 #include "platform/IScreenCapturer.h"
 #include "platform/IScrollHelper.h"
 #include "ui/LocalizationManager.h"
+#include "ui/QtScreenUtils.h"
 #include "ui/ScrollCaptureHud.h"
 
 #include <QCoreApplication>
@@ -30,13 +31,7 @@ constexpr int kLiveThumbMaxW = 152;
 constexpr int kLiveThumbMaxH = 148;
 
 QScreen* findScreenForMonitor(const core::MonitorDescriptor& desc) {
-    const QString id = QString::fromStdString(desc.id);
-    for (QScreen* screen : QGuiApplication::screens()) {
-        if (screen != nullptr && screen->name().compare(id, Qt::CaseInsensitive) == 0) {
-            return screen;
-        }
-    }
-    return desc.isPrimary ? QGuiApplication::primaryScreen() : nullptr;
+    return findBestQtScreenForDescriptor(desc);
 }
 
 QImage bgraToQImage(const core::StitchedBgraImage& src) {

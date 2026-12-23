@@ -298,15 +298,16 @@ struct AsyncWaitState {
 
 [[nodiscard]] OcrResultData runOcrOnMtaThread(
     const OcrRequest& request,
+    std::uint64_t workToken,
     HANDLE cancelWakeEvent,
-    const std::atomic<std::uint64_t>& activeGeneration,
+    const std::atomic<std::uint64_t>& activeToken,
     const std::atomic<bool>& shuttingDown,
     std::vector<OcrLanguageInfo>& outLanguages) {
     OcrResultData result;
 
     const auto isCancelled = [&]() noexcept {
         return shuttingDown.load(std::memory_order_acquire) ||
-               activeGeneration.load(std::memory_order_acquire) != request.requestGeneration;
+               activeToken.load(std::memory_order_acquire) != workToken;
     };
 
     if (request.image.isNull() || request.image.width() <= 0 || request.image.height() <= 0) {
@@ -635,12 +636,10 @@ void WinOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
         return;
     }
 
+    std::optional<PendingWork> superseded;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shuttingDown_) {
-            return;
-        }
-        if (request.requestGeneration < currentGeneration_) {
             return;
         }
 
@@ -648,14 +647,16 @@ void WinOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
             cancelWakeEvent_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         }
 
-        if (request.requestGeneration > currentGeneration_) {
-            currentGeneration_ = request.requestGeneration;
-            activeGeneration_.store(currentGeneration_, std::memory_order_release);
-            // Signal any currently running older generation to abort immediately.
-            if (cancelWakeEvent_ != nullptr) {
-                ::SetEvent(static_cast<HANDLE>(cancelWakeEvent_));
-            }
+        // Always assign a service-owned monotonic token so independent callers sharing one
+        // service instance can never collide or have active requests silently dropped.
+        const std::uint64_t token = ++currentToken_;
+        activeToken_.store(token, std::memory_order_release);
+        // Signal any currently running older WinRT recognition op to abort immediately.
+        if (cancelWakeEvent_ != nullptr) {
+            ::SetEvent(static_cast<HANDLE>(cancelWakeEvent_));
         }
+
+        superseded = std::move(pendingWork_);
 
         if (!workerStarted_) {
             workerStarted_ = true;
@@ -663,22 +664,43 @@ void WinOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
         }
 
         pendingWork_ = PendingWork{
+            .internalToken = token,
             .request = std::move(request),
             .callback = std::move(onDone),
         };
     }
     cv_.notify_one();
+
+    if (superseded.has_value() && superseded->callback) {
+        OcrResultData cancelled;
+        cancelled.ok = false;
+        cancelled.errorKind = OcrErrorKind::Cancelled;
+        cancelled.engineKind = OcrEngineKind::WindowsOcr;
+        superseded->callback(superseded->request.requestGeneration, std::move(cancelled));
+    }
 }
 
-void WinOcrService::cancelPending(std::uint64_t newGeneration) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pendingWork_.reset();
-    if (newGeneration > currentGeneration_) {
-        currentGeneration_ = newGeneration;
-        activeGeneration_.store(currentGeneration_, std::memory_order_release);
+void WinOcrService::cancelPending(std::uint64_t /*newGeneration*/) {
+    std::optional<PendingWork> aborted;
+    bool notifyCancelled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        aborted = std::move(pendingWork_);
+        pendingWork_.reset();
+        ++currentToken_;
+        activeToken_.store(currentToken_, std::memory_order_release);
+        if (cancelWakeEvent_ != nullptr) {
+            ::SetEvent(static_cast<HANDLE>(cancelWakeEvent_));
+        }
+        notifyCancelled = !shuttingDown_;
     }
-    if (cancelWakeEvent_ != nullptr) {
-        ::SetEvent(static_cast<HANDLE>(cancelWakeEvent_));
+
+    if (notifyCancelled && aborted.has_value() && aborted->callback) {
+        OcrResultData cancelled;
+        cancelled.ok = false;
+        cancelled.errorKind = OcrErrorKind::Cancelled;
+        cancelled.engineKind = OcrEngineKind::WindowsOcr;
+        aborted->callback(aborted->request.requestGeneration, std::move(cancelled));
     }
 }
 
@@ -692,8 +714,8 @@ void WinOcrService::shutdown() {
         shuttingDown_ = true;
         shuttingDownFlag_.store(true, std::memory_order_release);
         pendingWork_.reset();
-        ++currentGeneration_;
-        activeGeneration_.store(currentGeneration_, std::memory_order_release);
+        ++currentToken_;
+        activeToken_.store(currentToken_, std::memory_order_release);
         if (cancelWakeEvent_ != nullptr) {
             ::SetEvent(static_cast<HANDLE>(cancelWakeEvent_));
         }
@@ -714,6 +736,7 @@ void WinOcrService::workerLoop() {
         for (;;) {
             PendingWork work;
             HANDLE wakeHandle = nullptr;
+            bool staleBeforeStart = false;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this]() { return shuttingDown_ || pendingWork_.has_value(); });
@@ -724,28 +747,44 @@ void WinOcrService::workerLoop() {
                 pendingWork_.reset();
 
                 // Lock-synchronized ResetEvent: clear stale cancel signal ONLY for the active,
-                // non-shutting-down generation while holding mutex_.
-                if (work.request.requestGeneration !=
-                        activeGeneration_.load(std::memory_order_acquire) ||
-                    shuttingDown_) {
-                    continue;
-                }
-                wakeHandle = static_cast<HANDLE>(cancelWakeEvent_);
-                if (wakeHandle != nullptr) {
-                    ::ResetEvent(wakeHandle);
+                // non-shutting-down token while holding mutex_.
+                if (work.internalToken != activeToken_.load(std::memory_order_acquire)) {
+                    staleBeforeStart = true;
+                } else {
+                    wakeHandle = static_cast<HANDLE>(cancelWakeEvent_);
+                    if (wakeHandle != nullptr) {
+                        ::ResetEvent(wakeHandle);
+                    }
                 }
             }
 
-            const std::uint64_t gen = work.request.requestGeneration;
+            const std::uint64_t callerGen = work.request.requestGeneration;
+            if (staleBeforeStart) {
+                work.request.image = QImage();
+                if (!shuttingDownFlag_.load(std::memory_order_acquire) && work.callback) {
+                    OcrResultData cancelled;
+                    cancelled.ok = false;
+                    cancelled.errorKind = OcrErrorKind::Cancelled;
+                    cancelled.engineKind = OcrEngineKind::WindowsOcr;
+                    work.callback(callerGen, std::move(cancelled));
+                }
+                continue;
+            }
+
             OcrResultData result;
+            result.engineKind = OcrEngineKind::WindowsOcr;
 
             if (!roInitialized && roHr != RPC_E_CHANGED_MODE) {
                 result.errorKind = OcrErrorKind::InitFailed;
                 result.detail = "RoInitialize: " + formatHResult(roHr);
             } else {
                 std::vector<OcrLanguageInfo> refreshedLanguages;
-                result = runOcrOnMtaThread(
-                    work.request, wakeHandle, activeGeneration_, shuttingDownFlag_, refreshedLanguages);
+                result = runOcrOnMtaThread(work.request,
+                                           work.internalToken,
+                                           wakeHandle,
+                                           activeToken_,
+                                           shuttingDownFlag_,
+                                           refreshedLanguages);
                 if (!refreshedLanguages.empty()) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     cachedLanguages_ = std::move(refreshedLanguages);
@@ -755,11 +794,15 @@ void WinOcrService::workerLoop() {
             // Immediately drop input QImage pixel buffer before posting back to GUI.
             work.request.image = QImage();
 
-            if (!shuttingDownFlag_.load(std::memory_order_acquire) &&
-                activeGeneration_.load(std::memory_order_acquire) == gen &&
-                result.errorKind != OcrErrorKind::Cancelled &&
-                work.callback) {
-                work.callback(gen, std::move(result));
+            if (!shuttingDownFlag_.load(std::memory_order_acquire) && work.callback) {
+                if (activeToken_.load(std::memory_order_acquire) != work.internalToken &&
+                    result.errorKind != OcrErrorKind::Cancelled) {
+                    result.ok = false;
+                    result.errorKind = OcrErrorKind::Cancelled;
+                    result.engineKind = OcrEngineKind::WindowsOcr;
+                    result.recognizedText.clear();
+                }
+                work.callback(callerGen, std::move(result));
             }
         }
     }

@@ -5,6 +5,7 @@
 #include "platform/IPinWindowHelper.h"
 #include "ui/LocalizationManager.h"
 #include "ui/PinWindow.h"
+#include "ui/QtScreenUtils.h"
 
 #include <QCursor>
 #include <QGuiApplication>
@@ -96,14 +97,7 @@ void PinManager::pinFromClipboard() {
         const auto monitors = pinHelper_.enumerateMonitors();
         for (const auto& mon : monitors) {
             if (mon.physicalBounds.contains(*cursorPhys)) {
-                const QString id = QString::fromStdString(mon.id);
-                for (QScreen* candidate : QGuiApplication::screens()) {
-                    if (candidate != nullptr &&
-                        candidate->name().compare(id, Qt::CaseInsensitive) == 0) {
-                        screen = candidate;
-                        break;
-                    }
-                }
+                screen = findBestQtScreenForDescriptor(mon);
                 break;
             }
         }

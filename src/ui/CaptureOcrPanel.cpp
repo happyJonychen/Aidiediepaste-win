@@ -397,7 +397,10 @@ void CaptureOcrPanel::setRecognitionResult(const platform::OcrResultData& result
             recognizedCharCount_ = countUnicodeCodePoints(text);
         }
         statusBeforeCopied_ = statusKind_;
-    } else if (result.errorKind != platform::OcrErrorKind::Cancelled) {
+    } else if (result.errorKind == platform::OcrErrorKind::Cancelled) {
+        statusKind_ = StatusKind::Idle;
+        statusBeforeCopied_ = StatusKind::Idle;
+    } else {
         statusKind_ = StatusKind::Error;
         statusBeforeCopied_ = StatusKind::Error;
         lastErrorKind_ = result.errorKind;

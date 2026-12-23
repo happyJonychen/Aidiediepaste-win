@@ -794,19 +794,18 @@ void RapidOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
         return;
     }
 
+    std::optional<PendingWork> superseded;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shuttingDown_) {
             return;
         }
-        if (request.requestGeneration < currentGeneration_) {
-            return;
-        }
-        if (request.requestGeneration > currentGeneration_) {
-            currentGeneration_ = request.requestGeneration;
-            activeGeneration_.store(currentGeneration_, std::memory_order_release);
-        }
+        // Always assign a service-owned monotonic token so independent callers sharing one
+        // service instance can never collide or have active requests silently dropped.
+        const std::uint64_t token = ++currentToken_;
+        activeToken_.store(token, std::memory_order_release);
         releaseRequested_ = false;
+        superseded = std::move(pendingWork_);
 
         if (!workerStarted_) {
             workerStarted_ = true;
@@ -814,19 +813,40 @@ void RapidOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
         }
 
         pendingWork_ = PendingWork{
+            .internalToken = token,
             .request = std::move(request),
             .callback = std::move(onDone),
         };
     }
     cv_.notify_one();
+
+    if (superseded.has_value() && superseded->callback) {
+        OcrResultData cancelled;
+        cancelled.ok = false;
+        cancelled.errorKind = OcrErrorKind::Cancelled;
+        cancelled.engineKind = OcrEngineKind::RapidOcr;
+        superseded->callback(superseded->request.requestGeneration, std::move(cancelled));
+    }
 }
 
-void RapidOcrService::cancelPending(std::uint64_t newGeneration) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pendingWork_.reset();
-    if (newGeneration > currentGeneration_) {
-        currentGeneration_ = newGeneration;
-        activeGeneration_.store(currentGeneration_, std::memory_order_release);
+void RapidOcrService::cancelPending(std::uint64_t /*newGeneration*/) {
+    std::optional<PendingWork> aborted;
+    bool notifyCancelled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        aborted = std::move(pendingWork_);
+        pendingWork_.reset();
+        ++currentToken_;
+        activeToken_.store(currentToken_, std::memory_order_release);
+        notifyCancelled = !shuttingDown_;
+    }
+
+    if (notifyCancelled && aborted.has_value() && aborted->callback) {
+        OcrResultData cancelled;
+        cancelled.ok = false;
+        cancelled.errorKind = OcrErrorKind::Cancelled;
+        cancelled.engineKind = OcrEngineKind::RapidOcr;
+        aborted->callback(aborted->request.requestGeneration, std::move(cancelled));
     }
 }
 
@@ -855,8 +875,8 @@ void RapidOcrService::shutdown() {
         shuttingDown_ = true;
         shuttingDownFlag_.store(true, std::memory_order_release);
         pendingWork_.reset();
-        ++currentGeneration_;
-        activeGeneration_.store(currentGeneration_, std::memory_order_release);
+        ++currentToken_;
+        activeToken_.store(currentToken_, std::memory_order_release);
         threadToJoin = std::move(workerThread_);
     }
     cv_.notify_all();
@@ -914,17 +934,37 @@ void RapidOcrService::workerLoop() {
             continue;
         }
 
-        const auto gen = work->request.requestGeneration;
+        const std::uint64_t token = work->internalToken;
+        const std::uint64_t callerGen = work->request.requestGeneration;
         const auto isCancelled = [&]() noexcept {
             return shuttingDownFlag_.load(std::memory_order_acquire) ||
-                   activeGeneration_.load(std::memory_order_acquire) != gen;
+                   activeToken_.load(std::memory_order_acquire) != token;
+        };
+        const auto deliverCancelledIfActive = [&]() {
+            if (!shuttingDownFlag_.load(std::memory_order_acquire) && work->callback) {
+                OcrResultData cancelled;
+                cancelled.ok = false;
+                cancelled.errorKind = OcrErrorKind::Cancelled;
+                cancelled.engineKind = OcrEngineKind::RapidOcr;
+                work->callback(callerGen, std::move(cancelled));
+            }
+        };
+        const auto deliverOutcome = [&](OcrResultData&& outcome) {
+            if (!work->callback) {
+                return;
+            }
+            if (isCancelled()) {
+                deliverCancelledIfActive();
+            } else {
+                work->callback(callerGen, std::move(outcome));
+            }
         };
 
         OcrResultData result;
         result.engineKind = OcrEngineKind::RapidOcr;
 
         if (isCancelled()) {
-            result.errorKind = OcrErrorKind::Cancelled;
+            deliverCancelledIfActive();
             continue;
         }
 
@@ -932,9 +972,7 @@ void RapidOcrService::workerLoop() {
             work->request.image.width() <= 0 ||
             work->request.image.height() <= 0) {
             result.errorKind = OcrErrorKind::EmptyImage;
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
@@ -942,9 +980,7 @@ void RapidOcrService::workerLoop() {
         if (!assets.allPresent()) {
             result.errorKind = OcrErrorKind::InitFailed;
             result.detail = "RapidOCR assets missing (onnxruntime.dll or ocr/ch_PP-OCRv4_*.onnx)";
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
@@ -952,13 +988,12 @@ void RapidOcrService::workerLoop() {
         if (!ort.ensureInitialized(assets.dllPath, assets.detModelPath, assets.recModelPath, ortError)) {
             result.errorKind = OcrErrorKind::InitFailed;
             result.detail = std::move(ortError);
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
         if (isCancelled()) {
+            deliverCancelledIfActive();
             continue;
         }
 
@@ -971,9 +1006,7 @@ void RapidOcrService::workerLoop() {
         if (flatRgba.isNull()) {
             result.errorKind = OcrErrorKind::RecognitionFailed;
             result.detail = "Failed to normalize input image";
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
@@ -982,9 +1015,7 @@ void RapidOcrService::workerLoop() {
         if (padded.isNull()) {
             result.errorKind = OcrErrorKind::RecognitionFailed;
             result.detail = "Failed to pad input image";
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
@@ -992,13 +1023,12 @@ void RapidOcrService::workerLoop() {
         if (!ort.runDetection(padded, borderColor, boxes, ortError)) {
             result.errorKind = OcrErrorKind::RecognitionFailed;
             result.detail = std::move(ortError);
-            if (!isCancelled() && work->callback) {
-                work->callback(gen, std::move(result));
-            }
+            deliverOutcome(std::move(result));
             continue;
         }
 
         if (isCancelled()) {
+            deliverCancelledIfActive();
             continue;
         }
 
@@ -1078,6 +1108,7 @@ void RapidOcrService::workerLoop() {
         }
 
         if (isCancelled()) {
+            deliverCancelledIfActive();
             continue;
         }
 
@@ -1091,9 +1122,7 @@ void RapidOcrService::workerLoop() {
             result.recognizedText = std::move(fullText);
         }
 
-        if (!isCancelled() && work->callback) {
-            work->callback(gen, std::move(result));
-        }
+        deliverOutcome(std::move(result));
     }
 
     // Safeguard 3: strictly release sessions first, then OrtEnv, before worker thread returns.
@@ -1111,11 +1140,16 @@ void RapidOcrService::workerLoop() {
             work = std::move(pendingWork_);
             pendingWork_.reset();
         }
-        if (work.has_value() && work->callback) {
+        if (work.has_value() && work->callback &&
+            !shuttingDownFlag_.load(std::memory_order_acquire)) {
             OcrResultData result;
             result.engineKind = OcrEngineKind::RapidOcr;
-            result.errorKind = OcrErrorKind::InitFailed;
-            result.detail = "Built without onnxruntime_c_api.h (AIDIEDIEPASTE_HAS_ORT_HEADER=0)";
+            if (activeToken_.load(std::memory_order_acquire) != work->internalToken) {
+                result.errorKind = OcrErrorKind::Cancelled;
+            } else {
+                result.errorKind = OcrErrorKind::InitFailed;
+                result.detail = "Built without onnxruntime_c_api.h (AIDIEDIEPASTE_HAS_ORT_HEADER=0)";
+            }
             work->callback(work->request.requestGeneration, std::move(result));
         }
     }

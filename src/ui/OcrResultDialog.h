@@ -88,6 +88,7 @@ private:
     std::vector<platform::OcrLanguageInfo> availableLanguages_;
     bool languagesLoaded_ = false;
     bool isRecognizing_ = false;
+    bool ocrInFlight_ = false;
     bool hasBeenPositioned_ = false;
     std::uint64_t requestGeneration_ = 0;
 

@@ -37,6 +37,7 @@ add_library(aidiediepaste_ui STATIC
     CaptureOcrPanel.h
     CaptureOcrPanel.cpp
     CaptureShortcutQt.h
+    QtScreenUtils.h
     CaptureController.h
     CaptureController.cpp
     DelayCountdownHud.h

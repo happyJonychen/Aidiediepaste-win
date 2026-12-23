@@ -65,7 +65,14 @@ public:
     [[nodiscard]] bool onMonitorsCaptured(std::vector<MonitorDescriptor> monitors);
     void setWindowCandidates(std::vector<WindowCandidate> candidates);
     void setSubElementsForWindow(std::uintptr_t nativeHandle, std::vector<PhysicalRect> rects);
+    void mergeSubElementsForWindow(std::uintptr_t nativeHandle,
+                                   std::vector<PhysicalRect> rects,
+                                   std::vector<PhysicalRect> resolvedRects = {});
     [[nodiscard]] bool hasSubElementsForWindow(std::uintptr_t nativeHandle) const noexcept;
+    [[nodiscard]] bool needsSubElementProbe(std::uintptr_t nativeHandle,
+                                            PhysicalPoint pt) const noexcept;
+    [[nodiscard]] PhysicalRect subElementProbeTargetRect(std::uintptr_t nativeHandle,
+                                                         PhysicalPoint pt) const noexcept;
     void setWindowHoverEnabled(bool enabled) noexcept;
     [[nodiscard]] bool isWindowHoverEnabled() const noexcept { return windowHoverEnabled_; }
     bool updateHoverWindow(PhysicalPoint pt);
@@ -106,6 +113,8 @@ private:
     std::vector<MonitorDescriptor> monitors_;
     std::vector<WindowCandidate> windowCandidates_;
     std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>> subElementsByWindow_;
+    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>> resolvedSubElementsByWindow_;
+    std::unordered_map<std::uintptr_t, int> subElementProbeCountsByWindow_;
     PhysicalRect virtualBounds_;
     PhysicalRect selection_;
     std::optional<PhysicalRect> hoveredWindowRect_;

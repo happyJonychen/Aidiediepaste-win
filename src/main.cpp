@@ -96,6 +96,7 @@ int main(int argc, char* argv[]) {
         windowDetector,
         subElementDetector,
         clipboardService,
+        pinWindowHelper,
         ocrService);
     aidiediepaste::ui::ScrollCaptureController scrollController(
         localization, screenCapturer, scrollHelper);

@@ -3,6 +3,7 @@
 #include "core/capture/CaptureKeyRouting.h"
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
+#include "platform/IPinWindowHelper.h"
 #include "platform/ISubElementDetector.h"
 #include "platform/IWindowDetector.h"
 #include "ui/ActionTooltip.h"
@@ -17,6 +18,7 @@
 #include "ui/InlineTextEditor.h"
 #include "ui/LocalizationManager.h"
 #include "ui/MosaicCache.h"
+#include "ui/QtScreenUtils.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -44,16 +46,6 @@ namespace {
 constexpr int kTrayMenuDismissDelayMs = 180;
 constexpr int kMosaicPointThinningSq = 4; // >= 2 physical px between consecutive brush points
 
-QScreen* findScreenForDescriptor(const core::MonitorDescriptor& desc) {
-    const QString id = QString::fromStdString(desc.id);
-    for (QScreen* screen : QGuiApplication::screens()) {
-        if (screen != nullptr && screen->name().compare(id, Qt::CaseInsensitive) == 0) {
-            return screen;
-        }
-    }
-    return desc.isPrimary ? QGuiApplication::primaryScreen() : nullptr;
-}
-
 } // namespace
 
 CaptureController::CaptureController(core::AppSettings& settings,
@@ -62,6 +54,7 @@ CaptureController::CaptureController(core::AppSettings& settings,
                                      platform::IWindowDetector& windowDetector,
                                      platform::ISubElementDetector& subElementDetector,
                                      platform::IClipboardService& clipboard,
+                                     platform::IPinWindowHelper& pinHelper,
                                      platform::IOcrService& ocrService,
                                      QObject* parent)
     : QObject(parent),
@@ -71,6 +64,7 @@ CaptureController::CaptureController(core::AppSettings& settings,
       windowDetector_(windowDetector),
       subElementDetector_(subElementDetector),
       clipboard_(clipboard),
+      pinHelper_(pinHelper),
       ocrService_(ocrService) {
     loadAnnotationPreferences();
     loadCaptureShortcuts();
@@ -244,8 +238,9 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     overlays_.reserve(capturedMonitors_.size());
 
     for (const auto& captured : capturedMonitors_) {
-        QScreen* targetScreen = findScreenForDescriptor(captured.descriptor);
-        auto* overlay = new CaptureOverlayWidget(captured.descriptor, captured.image, targetScreen);
+        QScreen* targetScreen = findBestQtScreenForDescriptor(captured.descriptor);
+        auto* overlay = new CaptureOverlayWidget(
+            captured.descriptor, captured.image, targetScreen, &pinHelper_);
         connect(overlay,
                 &CaptureOverlayWidget::pointerPressed,
                 this,
@@ -276,8 +271,11 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
                 &CaptureController::onFirstOverlayPainted);
 
         overlays_.push_back(overlay);
-        if ((cursorMonitor != nullptr && captured.descriptor.id == cursorMonitor->id) ||
-            (focusTarget == nullptr && captured.descriptor.isPrimary)) {
+        if (cursorMonitor != nullptr &&
+            captured.descriptor.id == cursorMonitor->id &&
+            captured.descriptor.physicalBounds == cursorMonitor->physicalBounds) {
+            focusTarget = overlay;
+        } else if (focusTarget == nullptr && captured.descriptor.isPrimary) {
             focusTarget = overlay;
         }
     }
@@ -447,6 +445,14 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         }
     }
 
+    // Re-enforce exact physical monitor bounds on every overlay after show() so mixed-DPI
+    // transitions cannot displace a secondary/3rd monitor, then activate the cursor monitor.
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->enforceExactPhysicalBounds();
+        }
+    }
+
     if (focusTarget != nullptr) {
         focusTarget->raise();
         focusTarget->activateWindow();
@@ -481,12 +487,17 @@ void CaptureController::endSession() {
     }
 
     if (ocrPanel_) {
-        ++ocrRequestGeneration_;
-        ocrService_.cancelPending(ocrRequestGeneration_);
+        ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
+        if (captureOcrInFlight_) {
+            captureOcrInFlight_ = false;
+            ocrService_.cancelPending(ocrRequestGeneration_);
+        }
         ocrPanel_->hide();
         ocrPanel_->deleteLater();
         ocrPanel_.clear();
         ocrService_.releaseIdleResources();
+    } else {
+        captureOcrInFlight_ = false;
     }
 
     if (styleBar_) {
@@ -1520,6 +1531,7 @@ void CaptureController::recordOrUpdateHistoryBeforeEndSession() {
 void CaptureController::cancelPendingSubElementScan() {
     ++subElementSessionGen_;
     inFlightSubElementWindow_ = 0;
+    inFlightSubElementTargetRect_ = {};
     subElementDetector_.cancelPending(subElementSessionGen_);
 }
 
@@ -1538,11 +1550,22 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
     }
 
     const std::uintptr_t hwnd = hoveredWin->nativeHandle;
-    if (session_.hasSubElementsForWindow(hwnd) || inFlightSubElementWindow_ == hwnd) {
+    const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
+    if (!session_.needsSubElementProbe(hwnd, cursorPos)) {
         return;
     }
 
+    const core::PhysicalRect targetRect = session_.subElementProbeTargetRect(hwnd, cursorPos);
+    if (targetRect.isEmpty()) {
+        return;
+    }
+    if (inFlightSubElementWindow_ == hwnd && inFlightSubElementTargetRect_ == targetRect) {
+        return;
+    }
+
+    const bool includeChildHwnds = !session_.hasSubElementsForWindow(hwnd);
     inFlightSubElementWindow_ = hwnd;
+    inFlightSubElementTargetRect_ = targetRect;
     const std::uint64_t gen = subElementSessionGen_;
     const QPointer<CaptureController> self(this);
 
@@ -1551,16 +1574,24 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
             .sessionGeneration = gen,
             .windowHandle = hwnd,
             .windowBounds = hoveredWin->bounds,
+            .cursorPoint = cursorPos,
+            .hasCursorPoint = true,
+            .includeChildHwnds = includeChildHwnds,
+            .probeTargetRect = targetRect,
         },
-        [self](std::uint64_t completedGen,
-               std::uintptr_t completedHwnd,
-               std::vector<core::PhysicalRect> subRects) {
+        [self, targetRect](std::uint64_t completedGen,
+                           std::uintptr_t completedHwnd,
+                           platform::SubElementScanResult scanResult) {
             if (QCoreApplication::instance() == nullptr) {
                 return;
             }
             QMetaObject::invokeMethod(
                 QCoreApplication::instance(),
-                [self, completedGen, completedHwnd, rects = std::move(subRects)]() mutable {
+                [self,
+                 completedGen,
+                 completedHwnd,
+                 targetRect,
+                 result = std::move(scanResult)]() mutable {
                     if (!self) {
                         return;
                     }
@@ -1568,22 +1599,28 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
                         return;
                     }
 
-                    // Safeguard 2: retain completed scans across fast window switches whenever
-                    // generation still matches; only clear in-flight marker if it still names hwnd.
-                    if (self->inFlightSubElementWindow_ == completedHwnd) {
+                    // Retain completed scans across fast window/pane switches whenever
+                    // generation still matches; only clear in-flight markers if they match.
+                    if (self->inFlightSubElementWindow_ == completedHwnd &&
+                        self->inFlightSubElementTargetRect_ == targetRect) {
                         self->inFlightSubElementWindow_ = 0;
+                        self->inFlightSubElementTargetRect_ = {};
                     }
-                    self->session_.setSubElementsForWindow(completedHwnd, std::move(rects));
+                    self->session_.mergeSubElementsForWindow(completedHwnd,
+                                                             std::move(result.subRects),
+                                                             std::move(result.resolvedRects));
 
                     if (self->session_.isActive() &&
                         self->session_.state() == core::CaptureState::Selecting &&
                         !self->session_.isDragging() &&
                         !self->historyNav_.isViewingHistory()) {
-                        const core::PhysicalPoint cursorPos =
+                        const core::PhysicalPoint latestCursorPos =
                             self->capturer_.currentCursorPhysicalPos();
-                        if (self->session_.updateHoverWindow(cursorPos)) {
+                        if (self->session_.updateHoverWindow(latestCursorPos)) {
                             self->syncSelectionAndHoverToOverlays();
                         }
+                        // Chain immediately if cursor already moved into another unprobed pane.
+                        self->requestSubElementsForHoveredWindowIfNeeded();
                     }
                 },
                 Qt::QueuedConnection);
@@ -1807,6 +1844,80 @@ void CaptureController::refreshHoverCursors(core::PhysicalPoint globalPos) {
     }
 }
 
+QRect CaptureController::physicalRectToDesktopLogical(const core::MonitorDescriptor& targetMon,
+                                                      core::PhysicalRect physRect,
+                                                      QRect* outMonitorLogical,
+                                                      QScreen** outScreen) const {
+    const CaptureOverlayWidget* liveOverlay = nullptr;
+    for (const auto& ov : overlays_) {
+        if (ov && ov->monitor().physicalBounds == targetMon.physicalBounds &&
+            ov->monitor().id == targetMon.id) {
+            liveOverlay = ov.data();
+            break;
+        }
+    }
+    if (liveOverlay == nullptr) {
+        for (const auto& ov : overlays_) {
+            if (ov && ov->monitor().id == targetMon.id) {
+                liveOverlay = ov.data();
+                break;
+            }
+        }
+    }
+
+    QRect monitorLogical(targetMon.logicalBounds.x,
+                         targetMon.logicalBounds.y,
+                         targetMon.logicalBounds.width,
+                         targetMon.logicalBounds.height);
+    QScreen* targetScreen = findBestQtScreenForDescriptor(targetMon);
+
+    if (liveOverlay != nullptr && !liveOverlay->geometry().isEmpty()) {
+        monitorLogical = liveOverlay->geometry();
+        if (const QWindow* handle = liveOverlay->windowHandle();
+            handle != nullptr && handle->screen() != nullptr) {
+            targetScreen = handle->screen();
+        }
+    }
+
+    if (outMonitorLogical != nullptr) {
+        *outMonitorLogical = monitorLogical;
+    }
+    if (outScreen != nullptr) {
+        *outScreen = targetScreen;
+    }
+
+    if (physRect.isEmpty() || targetMon.physicalBounds.width <= 0 ||
+        targetMon.physicalBounds.height <= 0 || monitorLogical.width() <= 0 ||
+        monitorLogical.height() <= 0) {
+        return {};
+    }
+
+    const double scaleX =
+        static_cast<double>(monitorLogical.width()) /
+        static_cast<double>(targetMon.physicalBounds.width);
+    const double scaleY =
+        static_cast<double>(monitorLogical.height()) /
+        static_cast<double>(targetMon.physicalBounds.height);
+
+    const int lx1 = monitorLogical.x() +
+                    static_cast<int>(std::floor(
+                        static_cast<double>(physRect.left() - targetMon.physicalBounds.x) *
+                        scaleX));
+    const int ly1 = monitorLogical.y() +
+                    static_cast<int>(std::floor(
+                        static_cast<double>(physRect.top() - targetMon.physicalBounds.y) *
+                        scaleY));
+    const int lx2 = monitorLogical.x() +
+                    static_cast<int>(std::ceil(
+                        static_cast<double>(physRect.right() - targetMon.physicalBounds.x) *
+                        scaleX));
+    const int ly2 = monitorLogical.y() +
+                    static_cast<int>(std::ceil(
+                        static_cast<double>(physRect.bottom() - targetMon.physicalBounds.y) *
+                        scaleY));
+    return QRect(lx1, ly1, std::max(1, lx2 - lx1), std::max(1, ly2 - ly1));
+}
+
 void CaptureController::updateActionBarPosition() {
     if (tooltip_) {
         tooltip_->dismissImmediately();
@@ -1838,25 +1949,10 @@ void CaptureController::updateActionBarPosition() {
     const core::PhysicalRect overlap = sel.intersected(targetMon->physicalBounds);
     const core::PhysicalRect anchorPhys = overlap.isEmpty() ? sel : overlap;
 
-    const int lx1 = targetMon->logicalBounds.x +
-                    static_cast<int>(std::floor(
-                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.left())));
-    const int ly1 = targetMon->logicalBounds.y +
-                    static_cast<int>(std::floor(
-                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.top())));
-    const int lx2 = targetMon->logicalBounds.x +
-                    static_cast<int>(std::ceil(
-                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.right())));
-    const int ly2 = targetMon->logicalBounds.y +
-                    static_cast<int>(std::ceil(
-                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.bottom())));
-
-    const QRect selLogicalDesktop(lx1, ly1, std::max(1, lx2 - lx1), std::max(1, ly2 - ly1));
-    const QRect monitorLogical(targetMon->logicalBounds.x,
-                               targetMon->logicalBounds.y,
-                               targetMon->logicalBounds.width,
-                               targetMon->logicalBounds.height);
-    QScreen* targetScreen = findScreenForDescriptor(*targetMon);
+    QRect monitorLogical;
+    QScreen* targetScreen = nullptr;
+    const QRect selLogicalDesktop =
+        physicalRectToDesktopLogical(*targetMon, anchorPhys, &monitorLogical, &targetScreen);
 
     actionBar_->positionForSelection(selLogicalDesktop, monitorLogical, targetScreen);
     actionBar_->show();
@@ -2582,24 +2678,15 @@ void CaptureController::commitPin() {
 
     const core::PhysicalRect sel = session_.selection();
     const core::MonitorDescriptor* targetMon = session_.monitorForRect(sel);
-    QScreen* targetScreen =
-        targetMon != nullptr ? findScreenForDescriptor(*targetMon) : QGuiApplication::primaryScreen();
-
+    QScreen* targetScreen = QGuiApplication::primaryScreen();
     QRect selLogicalDesktop;
     if (targetMon != nullptr) {
-        const int lx1 = targetMon->logicalBounds.x +
-                        static_cast<int>(std::floor(
-                            targetMon->globalPhysicalToLocalLogicalX(sel.left())));
-        const int ly1 = targetMon->logicalBounds.y +
-                        static_cast<int>(std::floor(
-                            targetMon->globalPhysicalToLocalLogicalY(sel.top())));
-        const int lx2 = targetMon->logicalBounds.x +
-                        static_cast<int>(std::ceil(
-                            targetMon->globalPhysicalToLocalLogicalX(sel.right())));
-        const int ly2 = targetMon->logicalBounds.y +
-                        static_cast<int>(std::ceil(
-                            targetMon->globalPhysicalToLocalLogicalY(sel.bottom())));
-        selLogicalDesktop = QRect(lx1, ly1, std::max(1, lx2 - lx1), std::max(1, ly2 - ly1));
+        QScreen* resolvedScreen = nullptr;
+        selLogicalDesktop =
+            physicalRectToDesktopLogical(*targetMon, sel, nullptr, &resolvedScreen);
+        if (resolvedScreen != nullptr) {
+            targetScreen = resolvedScreen;
+        }
     }
 
     QImage cropped = composeCroppedSelection();
@@ -2668,8 +2755,9 @@ void CaptureController::commitOcr() {
     ocrPanel_->raise();
     ocrPanel_->activateWindow();
 
-    ++ocrRequestGeneration_;
-    const std::uint64_t gen = ocrRequestGeneration_;
+    const std::uint64_t gen = ocrService_.nextRequestGeneration();
+    ocrRequestGeneration_ = gen;
+    captureOcrInFlight_ = true;
 
     platform::OcrRequest req;
     req.requestGeneration = gen;
@@ -2679,9 +2767,12 @@ void CaptureController::commitOcr() {
     QPointer<CaptureController> self(this);
     ocrService_.recognizeAsync(
         std::move(req),
-        [this, self](std::uint64_t finishedGen, platform::OcrResultData result) {
+        [self](std::uint64_t finishedGen, platform::OcrResultData result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
             QMetaObject::invokeMethod(
-                this,
+                QCoreApplication::instance(),
                 [self, finishedGen, res = std::move(result)]() mutable {
                     if (self) {
                         self->handleOcrRecognitionFinished(finishedGen, std::move(res));
@@ -2705,25 +2796,10 @@ void CaptureController::repositionOcrPanel() {
     const core::PhysicalRect overlap = sel.intersected(targetMon->physicalBounds);
     const core::PhysicalRect anchorPhys = overlap.isEmpty() ? sel : overlap;
 
-    const int lx1 = targetMon->logicalBounds.x +
-                    static_cast<int>(std::floor(
-                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.left())));
-    const int ly1 = targetMon->logicalBounds.y +
-                    static_cast<int>(std::floor(
-                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.top())));
-    const int lx2 = targetMon->logicalBounds.x +
-                    static_cast<int>(std::ceil(
-                        targetMon->globalPhysicalToLocalLogicalX(anchorPhys.right())));
-    const int ly2 = targetMon->logicalBounds.y +
-                    static_cast<int>(std::ceil(
-                        targetMon->globalPhysicalToLocalLogicalY(anchorPhys.bottom())));
-
-    const QRect selLogicalDesktop(lx1, ly1, std::max(1, lx2 - lx1), std::max(1, ly2 - ly1));
-    const QRect monitorLogical(targetMon->logicalBounds.x,
-                               targetMon->logicalBounds.y,
-                               targetMon->logicalBounds.width,
-                               targetMon->logicalBounds.height);
-    QScreen* targetScreen = findScreenForDescriptor(*targetMon);
+    QRect monitorLogical;
+    QScreen* targetScreen = nullptr;
+    const QRect selLogicalDesktop =
+        physicalRectToDesktopLogical(*targetMon, anchorPhys, &monitorLogical, &targetScreen);
 
     QRect avoidRect;
     if (actionBar_ && actionBar_->isVisible()) {
@@ -2738,8 +2814,11 @@ void CaptureController::repositionOcrPanel() {
 }
 
 void CaptureController::closeOcrPanel(bool restoreOverlayFocus) {
-    ++ocrRequestGeneration_;
-    ocrService_.cancelPending(ocrRequestGeneration_);
+    ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
+    if (captureOcrInFlight_) {
+        captureOcrInFlight_ = false;
+        ocrService_.cancelPending(ocrRequestGeneration_);
+    }
     if (ocrPanel_) {
         ocrPanel_->hide();
     }
@@ -2786,6 +2865,9 @@ void CaptureController::restoreFocusToActiveOverlay() {
 
 void CaptureController::handleOcrRecognitionFinished(std::uint64_t generation,
                                                      platform::OcrResultData result) {
+    if (generation == ocrRequestGeneration_) {
+        captureOcrInFlight_ = false;
+    }
     if (!session_.isActive() || generation != ocrRequestGeneration_ ||
         !ocrPanel_ || !ocrPanel_->isVisible()) {
         return;

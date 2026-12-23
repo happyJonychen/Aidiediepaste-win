@@ -121,6 +121,7 @@ struct MonitorDescriptor {
     LogicalRect logicalBounds;     // Matching Qt QScreen logical DIP geometry
     double devicePixelRatio = 1.0;
     bool isPrimary = false;
+    std::string matchedScreenName; // 1-to-1 matched QScreen::name() (empty if unmatched fallback)
 
     // Converts a local logical DIP coordinate inside this monitor to global physical pixels.
     [[nodiscard]] PhysicalPoint localLogicalToGlobalPhysical(double localLogicalX,

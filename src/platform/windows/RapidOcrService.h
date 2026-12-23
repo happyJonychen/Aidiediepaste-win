@@ -56,6 +56,7 @@ private:
     };
 
     struct PendingWork {
+        std::uint64_t internalToken = 0;
         OcrRequest request;
         OcrCallback callback;
     };
@@ -72,8 +73,8 @@ private:
     std::thread workerThread_;
     bool workerStarted_ = false;
     bool shuttingDown_ = false;
-    std::uint64_t currentGeneration_ = 0;
-    std::atomic<std::uint64_t> activeGeneration_{0};
+    std::uint64_t currentToken_ = 0;
+    std::atomic<std::uint64_t> activeToken_{0};
     std::atomic<bool> shuttingDownFlag_{false};
 };
 

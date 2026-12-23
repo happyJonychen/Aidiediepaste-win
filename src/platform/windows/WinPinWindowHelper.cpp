@@ -1,99 +1,16 @@
 #include "platform/windows/WinPinWindowHelper.h"
 
-#include <QGuiApplication>
-#include <QRect>
-#include <QScreen>
+#include "platform/windows/WinMonitorUtils.h"
+
 #include <QString>
 
-#include <algorithm>
-#include <cmath>
+#include <array>
 #include <string>
 #include <vector>
 
 #include <windows.h>
 
 namespace aidiediepaste::platform {
-namespace {
-
-struct RawPinMonitor {
-    std::wstring deviceName;
-    core::PhysicalRect physicalBounds;
-    bool isPrimary = false;
-};
-
-BOOL CALLBACK enumPinMonitorProc(HMONITOR hMonitor,
-                                 HDC /*hdcMonitor*/,
-                                 LPRECT /*lprcMonitor*/,
-                                 LPARAM dwData) {
-    auto* monitors = reinterpret_cast<std::vector<RawPinMonitor>*>(dwData);
-    MONITORINFOEXW info{};
-    info.cbSize = sizeof(MONITORINFOEXW);
-    if (::GetMonitorInfoW(hMonitor, &info) != FALSE) {
-        const int width = info.rcMonitor.right - info.rcMonitor.left;
-        const int height = info.rcMonitor.bottom - info.rcMonitor.top;
-        if (width > 0 && height > 0) {
-            monitors->push_back(RawPinMonitor{
-                .deviceName = std::wstring(info.szDevice),
-                .physicalBounds = {info.rcMonitor.left, info.rcMonitor.top, width, height},
-                .isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-            });
-        }
-    }
-    return TRUE;
-}
-
-const QScreen* matchQtScreenForMonitor(const RawPinMonitor& rawMonitor) {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    const QString devName = QString::fromStdWString(rawMonitor.deviceName);
-
-    for (const QScreen* screen : screens) {
-        if (screen != nullptr && screen->name().compare(devName, Qt::CaseInsensitive) == 0) {
-            return screen;
-        }
-    }
-
-    for (const QScreen* screen : screens) {
-        if (screen == nullptr) {
-            continue;
-        }
-        const QRect g = screen->geometry();
-        const double dpr = screen->devicePixelRatio();
-        const int estW = static_cast<int>(std::lround(g.width() * dpr));
-        const int estH = static_cast<int>(std::lround(g.height() * dpr));
-        if (std::abs(estW - rawMonitor.physicalBounds.width) <= 2 &&
-            std::abs(estH - rawMonitor.physicalBounds.height) <= 2) {
-            return screen;
-        }
-    }
-
-    return rawMonitor.isPrimary ? QGuiApplication::primaryScreen() : nullptr;
-}
-
-core::MonitorDescriptor buildMonitorDescriptor(const RawPinMonitor& raw,
-                                               double fallbackDpr = 1.0) {
-    core::MonitorDescriptor desc;
-    desc.id = QString::fromStdWString(raw.deviceName).toStdString();
-    desc.physicalBounds = raw.physicalBounds;
-    desc.isPrimary = raw.isPrimary;
-
-    if (const QScreen* screen = matchQtScreenForMonitor(raw)) {
-        const QRect g = screen->geometry();
-        desc.logicalBounds = {g.x(), g.y(), g.width(), g.height()};
-        desc.devicePixelRatio = screen->devicePixelRatio() > 0.1 ? screen->devicePixelRatio() : 1.0;
-    } else {
-        const double safeDpr = fallbackDpr > 0.1 ? fallbackDpr : 1.0;
-        desc.logicalBounds = {
-            raw.physicalBounds.x,
-            raw.physicalBounds.y,
-            std::max(1, static_cast<int>(std::lround(raw.physicalBounds.width / safeDpr))),
-            std::max(1, static_cast<int>(std::lround(raw.physicalBounds.height / safeDpr))),
-        };
-        desc.devicePixelRatio = safeDpr;
-    }
-    return desc;
-}
-
-} // namespace
 
 void WinPinWindowHelper::applyPinWindowStyles(std::uintptr_t nativeWinId) {
     if (nativeWinId == 0) {
@@ -105,6 +22,8 @@ void WinPinWindowHelper::applyPinWindowStyles(std::uintptr_t nativeWinId) {
         return;
     }
 
+    // Intentionally do NOT add WS_EX_NOACTIVATE so CaptureOverlayWidget (InlineTextEditor &
+    // capture shortcuts) and PinWindow keyboard shortcuts retain normal activation/focus.
     LONG_PTR exStyle = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     exStyle |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
     exStyle &= ~static_cast<LONG_PTR>(WS_EX_APPWINDOW);
@@ -176,18 +95,12 @@ bool WinPinWindowHelper::setWindowPhysicalRect(std::uintptr_t nativeWinId,
 }
 
 std::vector<core::MonitorDescriptor> WinPinWindowHelper::enumerateMonitors() const {
-    std::vector<RawPinMonitor> rawMonitors;
-    if (::EnumDisplayMonitors(nullptr,
-                              nullptr,
-                              enumPinMonitorProc,
-                              reinterpret_cast<LPARAM>(&rawMonitors)) == FALSE) {
-        return {};
-    }
-
+    const std::vector<core::MonitorScreenMatch> matched =
+        win_monitor_utils::enumerateMatchedMonitors();
     std::vector<core::MonitorDescriptor> result;
-    result.reserve(rawMonitors.size());
-    for (const auto& raw : rawMonitors) {
-        result.push_back(buildMonitorDescriptor(raw));
+    result.reserve(matched.size());
+    for (const auto& entry : matched) {
+        result.push_back(entry.descriptor);
     }
     return result;
 }
@@ -220,15 +133,41 @@ std::optional<core::MonitorDescriptor> WinPinWindowHelper::monitorForWindow(
         return std::nullopt;
     }
 
+    const std::string deviceId = QString::fromWCharArray(info.szDevice).toStdString();
+    const core::PhysicalRect physBounds{info.rcMonitor.left, info.rcMonitor.top, width, height};
+
+    // Resolve via full 1-to-1 monitor matching first so identical-resolution external monitors
+    // always produce the exact same QScreen mapping as enumerateMonitors() and captureAllMonitors().
+    const std::vector<core::MonitorScreenMatch> allMatched =
+        win_monitor_utils::enumerateMatchedMonitors();
+    for (const auto& entry : allMatched) {
+        if (entry.descriptor.physicalBounds == physBounds &&
+            (entry.descriptor.id == deviceId || deviceId.empty())) {
+            return entry.descriptor;
+        }
+    }
+    for (const auto& entry : allMatched) {
+        if (entry.descriptor.physicalBounds == physBounds) {
+            return entry.descriptor;
+        }
+    }
+
     const UINT winDpi = ::GetDpiForWindow(hwnd);
     const double fallbackDpr = (winDpi > 0u) ? static_cast<double>(winDpi) / 96.0 : 1.0;
-
-    const RawPinMonitor raw{
-        .deviceName = std::wstring(info.szDevice),
-        .physicalBounds = {info.rcMonitor.left, info.rcMonitor.top, width, height},
-        .isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-    };
-    return buildMonitorDescriptor(raw, fallbackDpr);
+    const std::array<core::PhysicalMonitorInput, 1> singleMon{{
+        core::PhysicalMonitorInput{
+            .deviceName = deviceId,
+            .physicalBounds = physBounds,
+            .nativeDpiScale = win_monitor_utils::queryMonitorNativeDpiScale(hMonitor, fallbackDpr),
+            .isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+        },
+    }};
+    const std::vector<core::QtScreenSnapshot> qtScreens = win_monitor_utils::snapshotQtScreens();
+    const auto matched = core::matchPhysicalMonitorsToQtScreens(singleMon, qtScreens);
+    if (!matched.empty()) {
+        return matched.front().descriptor;
+    }
+    return std::nullopt;
 }
 
 bool WinPinWindowHelper::tryParseDpiChangedMessage(

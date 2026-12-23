@@ -5,6 +5,146 @@
 #include <cstdint>
 
 namespace aidiediepaste::core {
+namespace {
+
+// Standard Windows UIA CONTROLTYPEID numeric values (kept pure C++20 without <windows.h>).
+constexpr int kUiaButtonControlTypeId = 50000;
+constexpr int kUiaCheckBoxControlTypeId = 50002;
+constexpr int kUiaEditControlTypeId = 50004;
+constexpr int kUiaHyperlinkControlTypeId = 50005;
+constexpr int kUiaImageControlTypeId = 50006;
+constexpr int kUiaListItemControlTypeId = 50007;
+constexpr int kUiaMenuItemControlTypeId = 50011;
+constexpr int kUiaProgressBarControlTypeId = 50012;
+constexpr int kUiaRadioButtonControlTypeId = 50013;
+constexpr int kUiaScrollBarControlTypeId = 50014;
+constexpr int kUiaSliderControlTypeId = 50015;
+constexpr int kUiaTabItemControlTypeId = 50019;
+constexpr int kUiaTextControlTypeId = 50020;
+constexpr int kUiaHeaderItemControlTypeId = 50035;
+
+[[nodiscard]] char toLowerAscii(char ch) noexcept {
+    if (ch >= 'A' && ch <= 'Z') {
+        return static_cast<char>(ch - 'A' + 'a');
+    }
+    return ch;
+}
+
+[[nodiscard]] bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (toLowerAscii(a[i]) != toLowerAscii(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool areRawCoordsFiniteAndReasonable(const RawSubElementRect& raw) noexcept {
+    return std::isfinite(raw.left) && std::isfinite(raw.top) &&
+           std::isfinite(raw.right) && std::isfinite(raw.bottom) &&
+           std::abs(raw.left) <= kMaxReasonableSubElementCoord &&
+           std::abs(raw.top) <= kMaxReasonableSubElementCoord &&
+           std::abs(raw.right) <= kMaxReasonableSubElementCoord &&
+           std::abs(raw.bottom) <= kMaxReasonableSubElementCoord;
+}
+
+} // namespace
+
+bool isAtomicSubElementLeaf(int uiaControlTypeId, std::string_view frameworkId) noexcept {
+    switch (uiaControlTypeId) {
+    case kUiaButtonControlTypeId:
+    case kUiaCheckBoxControlTypeId:
+    case kUiaEditControlTypeId:
+    case kUiaHyperlinkControlTypeId:
+    case kUiaImageControlTypeId:
+    case kUiaMenuItemControlTypeId:
+    case kUiaProgressBarControlTypeId:
+    case kUiaRadioButtonControlTypeId:
+    case kUiaScrollBarControlTypeId:
+    case kUiaSliderControlTypeId:
+    case kUiaTabItemControlTypeId:
+    case kUiaTextControlTypeId:
+    case kUiaHeaderItemControlTypeId:
+        return true;
+    case kUiaListItemControlTypeId:
+        // DirectUI / Win32 / empty-framework ListItems are File Explorer UIItem rows/tiles;
+        // keep Chrome / Edge / XAML / WPF ListItem cards expandable so buttons/links inside
+        // rich list cards remain individually selectable.
+        return frameworkId.empty() ||
+               equalsIgnoreCaseAscii(frameworkId, "DirectUI") ||
+               equalsIgnoreCaseAscii(frameworkId, "Win32");
+    default:
+        return false;
+    }
+}
+
+SubElementNodeDecision evaluateSubElementNode(const SubElementNodeInput& node,
+                                              PhysicalRect windowBounds,
+                                              std::optional<PhysicalPoint> cursorPoint,
+                                              int minExtentPx) noexcept {
+    SubElementNodeDecision decision{};
+    if (windowBounds.isEmpty()) {
+        return decision;
+    }
+
+    const bool atomicLeaf = isAtomicSubElementLeaf(node.uiaControlTypeId, node.frameworkId);
+
+    // Check empty {0,0,0,0} layout wrappers BEFORE checking isOffscreen: Windows XAML Islands
+    // and DirectUI containers frequently report IsOffscreen == TRUE on zero-rect wrappers that
+    // still host visible on-screen descendants.
+    if (!node.hasValidBounds) {
+        decision.isEmptyWrapper = true;
+        decision.descendChildren = !atomicLeaf;
+        return decision;
+    }
+
+    if (!areRawCoordsFiniteAndReasonable(node.rawBounds)) {
+        return decision;
+    }
+
+    if (node.rawBounds.right <= node.rawBounds.left ||
+        node.rawBounds.bottom <= node.rawBounds.top) {
+        decision.isEmptyWrapper = true;
+        decision.descendChildren = !atomicLeaf;
+        return decision;
+    }
+
+    // Non-empty offscreen elements (e.g., scrolled-out rows or collapsed tabs) are skipped.
+    if (node.isOffscreen) {
+        return decision;
+    }
+
+    const int left = static_cast<int>(std::llround(node.rawBounds.left));
+    const int top = static_cast<int>(std::llround(node.rawBounds.top));
+    const int right = static_cast<int>(std::llround(node.rawBounds.right));
+    const int bottom = static_cast<int>(std::llround(node.rawBounds.bottom));
+    if (right <= left || bottom <= top) {
+        decision.isEmptyWrapper = true;
+        decision.descendChildren = !atomicLeaf;
+        return decision;
+    }
+
+    const PhysicalRect candidate{left, top, right - left, bottom - top};
+    const PhysicalRect clipped = candidate.intersected(windowBounds);
+    if (clipped.isEmpty()) {
+        return decision;
+    }
+
+    const int effectiveMinExtent = std::max(1, minExtentPx);
+    const bool meetsMinExtent =
+        clipped.width >= effectiveMinExtent && clipped.height >= effectiveMinExtent;
+    const bool isParentIdentical = (clipped == windowBounds);
+
+    decision.clippedRect = clipped;
+    decision.containsCursor = cursorPoint.has_value() && clipped.contains(*cursorPoint);
+    decision.recordRect = meetsMinExtent && !isParentIdentical;
+    decision.descendChildren = !atomicLeaf && (!cursorPoint.has_value() || decision.containsCursor);
+    decision.markResolved = atomicLeaf && decision.recordRect;
+    return decision;
+}
 
 std::vector<PhysicalRect> sanitizeSubElementRects(std::span<const RawSubElementRect> rawRects,
                                                   PhysicalRect windowBounds,
@@ -18,14 +158,7 @@ std::vector<PhysicalRect> sanitizeSubElementRects(std::span<const RawSubElementR
     sanitized.reserve(rawRects.size());
 
     for (const RawSubElementRect& raw : rawRects) {
-        if (!std::isfinite(raw.left) || !std::isfinite(raw.top) ||
-            !std::isfinite(raw.right) || !std::isfinite(raw.bottom)) {
-            continue;
-        }
-        if (std::abs(raw.left) > kMaxReasonableSubElementCoord ||
-            std::abs(raw.top) > kMaxReasonableSubElementCoord ||
-            std::abs(raw.right) > kMaxReasonableSubElementCoord ||
-            std::abs(raw.bottom) > kMaxReasonableSubElementCoord) {
+        if (!areRawCoordsFiniteAndReasonable(raw)) {
             continue;
         }
         if (raw.right <= raw.left || raw.bottom <= raw.top) {

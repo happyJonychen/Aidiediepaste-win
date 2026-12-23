@@ -19,6 +19,11 @@
 #include <optional>
 
 class QScreen;
+class QShowEvent;
+
+namespace aidiediepaste::platform {
+class IPinWindowHelper;
+}
 
 namespace aidiediepaste::ui {
 
@@ -34,8 +39,13 @@ public:
     CaptureOverlayWidget(core::MonitorDescriptor monitor,
                          const QImage& capturedImage,
                          QScreen* targetScreen,
+                         platform::IPinWindowHelper* windowHelper = nullptr,
                          QWidget* parent = nullptr);
     ~CaptureOverlayWidget() override;
+
+    // Enforces exact Win32 physical monitor bounds and topmost/tool-window styles
+    // (verifying via GetWindowRect and retrying once if a DPI transition shifted the HWND).
+    void enforceExactPhysicalBounds();
 
     [[nodiscard]] const core::MonitorDescriptor& monitor() const noexcept { return monitor_; }
     [[nodiscard]] int handleHitRadiusPhysical() const noexcept;
@@ -91,6 +101,8 @@ signals:
     void firstPaintCompleted();
 
 protected:
+    void showEvent(QShowEvent* event) override;
+    bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -98,6 +110,8 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
+    [[nodiscard]] double globalPhysicalToWidgetLogicalX(int globalPhysicalX) const noexcept;
+    [[nodiscard]] double globalPhysicalToWidgetLogicalY(int globalPhysicalY) const noexcept;
     [[nodiscard]] QRect computeSelectionDirtyRect(core::PhysicalRect globalSelection,
                                                   bool includeBadge) const;
     [[nodiscard]] QRect computeAnnotationDirtyRect(
@@ -112,6 +126,8 @@ private:
     void drawAnnotationSelectionChrome(QPainter& painter, const core::AnnotationItem& item) const;
 
     core::MonitorDescriptor monitor_;
+    platform::IPinWindowHelper* windowHelper_ = nullptr;
+    bool applyingPhysicalGeometry_ = false;
     QImage frozenImage_; // Untouched physical pixels (used lazily by MosaicCache if Mosaic is drawn)
     QPixmap frozenPixmap_;
     QPixmap dimmedPixmap_;

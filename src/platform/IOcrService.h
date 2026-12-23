@@ -2,6 +2,7 @@
 
 #include <QImage>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -56,12 +57,21 @@ class IOcrService {
 public:
     virtual ~IOcrService() = default;
 
+    // Allocates a strictly monotonic, service-wide request generation safe to share across
+    // multiple UI callers (CaptureController, OcrResultDialog, ScrollPreviewDialog).
+    [[nodiscard]] std::uint64_t nextRequestGeneration() noexcept {
+        return nextGeneration_.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+    }
+
     [[nodiscard]] virtual std::vector<OcrLanguageInfo> availableLanguages() const = 0;
     [[nodiscard]] virtual bool isRapidOcrAvailable() const { return false; }
     virtual void recognizeAsync(OcrRequest request, OcrCallback onDone) = 0;
     virtual void cancelPending(std::uint64_t newGeneration) = 0;
     virtual void releaseIdleResources() {}
     virtual void shutdown() = 0;
+
+private:
+    std::atomic<std::uint64_t> nextGeneration_{0};
 };
 
 } // namespace aidiediepaste::platform

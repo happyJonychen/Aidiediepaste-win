@@ -1,5 +1,6 @@
 #include "ui/CaptureOverlayWidget.h"
 
+#include "platform/IPinWindowHelper.h"
 #include "ui/AnnotationRenderer.h"
 #include "ui/CaptureToolbarTheme.h"
 #include "ui/InlineTextEditor.h"
@@ -13,7 +14,9 @@
 #include <QPen>
 #include <QRegion>
 #include <QScreen>
+#include <QShowEvent>
 #include <QWindow>
+#include <QtLogging>
 
 #include <algorithm>
 #include <array>
@@ -107,9 +110,11 @@ Qt::CursorShape cursorForAnnotationHandle(core::AnnotationHandle handle) {
 CaptureOverlayWidget::CaptureOverlayWidget(core::MonitorDescriptor monitor,
                                            const QImage& capturedImage,
                                            QScreen* targetScreen,
+                                           platform::IPinWindowHelper* windowHelper,
                                            QWidget* parent)
     : QWidget(parent),
       monitor_(std::move(monitor)),
+      windowHelper_(windowHelper),
       frozenImage_(capturedImage) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -126,23 +131,117 @@ CaptureOverlayWidget::CaptureOverlayWidget(core::MonitorDescriptor monitor,
     dimmedPixmap_ = buildDimmedPixmap(frozenPixmap_);
     dimmedPixmap_.setDevicePixelRatio(1.0);
 
-    const QRect targetGeom(monitor_.logicalBounds.x,
-                           monitor_.logicalBounds.y,
-                           monitor_.logicalBounds.width,
-                           monitor_.logicalBounds.height);
+    // 1. Create the native QWindow/HWND BEFORE setGeometry so setScreen() binds the target
+    //    screen first and prevents Qt from scaling coordinates with the primary screen's DPI.
+    createWinId();
+    if (QWindow* handle = windowHandle(); handle != nullptr && targetScreen != nullptr) {
+        handle->setScreen(targetScreen);
+    }
+
+    // 2. Apply initial logical geometry on the target screen (never short-circuited by stale crect).
+    const QRect targetGeom =
+        (targetScreen != nullptr && !targetScreen->geometry().isEmpty())
+            ? targetScreen->geometry()
+            : QRect(monitor_.logicalBounds.x,
+                    monitor_.logicalBounds.y,
+                    std::max(1, monitor_.logicalBounds.width),
+                    std::max(1, monitor_.logicalBounds.height));
     setGeometry(targetGeom);
 
-    if (targetScreen != nullptr) {
-        winId();
-        if (QWindow* handle = windowHandle()) {
-            handle->setScreen(targetScreen);
-        }
-        setGeometry(targetScreen->geometry());
-    }
+    // 3. Enforce exact Win32 physical bounds immediately so multi-monitor mixed-DPI chains
+    //    never place a secondary or 3rd overlay off-screen.
+    enforceExactPhysicalBounds();
 }
 
 CaptureOverlayWidget::~CaptureOverlayWidget() {
     releaseBuffers();
+}
+
+void CaptureOverlayWidget::enforceExactPhysicalBounds() {
+    if (windowHelper_ == nullptr || monitor_.physicalBounds.isEmpty()) {
+        return;
+    }
+
+    const std::uintptr_t nativeId = static_cast<std::uintptr_t>(winId());
+    if (nativeId == 0) {
+        return;
+    }
+
+    applyingPhysicalGeometry_ = true;
+    windowHelper_->applyPinWindowStyles(nativeId);
+    windowHelper_->setWindowPhysicalRect(nativeId, monitor_.physicalBounds, true);
+
+    // Verify via GetWindowRect: moving across mixed-DPI monitors can trigger a synchronous
+    // DPI transition on the first SetWindowPos, so re-assert once if physical bounds differ.
+    const auto actual = windowHelper_->windowPhysicalRect(nativeId);
+    if (!actual.has_value() || *actual != monitor_.physicalBounds) {
+        windowHelper_->setWindowPhysicalRect(nativeId, monitor_.physicalBounds, true);
+        const auto verified = windowHelper_->windowPhysicalRect(nativeId);
+        if (!verified.has_value() || *verified != monitor_.physicalBounds) {
+            qWarning().noquote()
+                << "[CaptureOverlay] Physical bounds mismatch for"
+                << QString::fromStdString(monitor_.id)
+                << "expected=" << monitor_.physicalBounds.x << monitor_.physicalBounds.y
+                << monitor_.physicalBounds.width << "x" << monitor_.physicalBounds.height
+                << "actual="
+                << (verified.has_value()
+                        ? QStringLiteral("%1 %2 %3x%4")
+                              .arg(verified->x)
+                              .arg(verified->y)
+                              .arg(verified->width)
+                              .arg(verified->height)
+                        : QStringLiteral("<none>"));
+        }
+    }
+    applyingPhysicalGeometry_ = false;
+}
+
+void CaptureOverlayWidget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    enforceExactPhysicalBounds();
+}
+
+bool CaptureOverlayWidget::nativeEvent(const QByteArray& eventType,
+                                       void* message,
+                                       qintptr* result) {
+    if (windowHelper_ != nullptr && message != nullptr &&
+        (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG")) {
+        platform::DpiChangedEvent dpiEv{};
+        if (windowHelper_->tryParseDpiChangedMessage(message, dpiEv)) {
+            if (dpiEv.newDpr > 0.1) {
+                monitor_.devicePixelRatio = dpiEv.newDpr;
+            }
+            // Consume WM_DPICHANGED so Qt/Windows never shifts or rescales the capture overlay
+            // to Windows' suggestedRect on mixed-DPI transitions.
+            if (!applyingPhysicalGeometry_) {
+                enforceExactPhysicalBounds();
+                update();
+            }
+            if (result != nullptr) {
+                *result = 0;
+            }
+            return true;
+        }
+    }
+    return QWidget::nativeEvent(eventType, message, result);
+}
+
+double CaptureOverlayWidget::globalPhysicalToWidgetLogicalX(int globalPhysicalX) const noexcept {
+    const int logicalW = width() > 0 ? width() : monitor_.logicalBounds.width;
+    if (monitor_.physicalBounds.width <= 0 || logicalW <= 0) {
+        return 0.0;
+    }
+    return static_cast<double>(globalPhysicalX - monitor_.physicalBounds.x) *
+           static_cast<double>(logicalW) / static_cast<double>(monitor_.physicalBounds.width);
+}
+
+double CaptureOverlayWidget::globalPhysicalToWidgetLogicalY(int globalPhysicalY) const noexcept {
+    const int logicalH = height() > 0 ? height() : monitor_.logicalBounds.height;
+    if (monitor_.physicalBounds.height <= 0 || logicalH <= 0) {
+        return 0.0;
+    }
+    return static_cast<double>(globalPhysicalY - monitor_.physicalBounds.y) *
+           static_cast<double>(logicalH) / static_cast<double>(monitor_.physicalBounds.height);
 }
 
 int CaptureOverlayWidget::handleHitRadiusPhysical() const noexcept {
@@ -414,18 +513,18 @@ void CaptureOverlayWidget::beginInlineText(core::PhysicalPoint globalClickPos,
     }
 
     const int clickX =
-        static_cast<int>(std::lround(monitor_.globalPhysicalToLocalLogicalX(globalClickPos.x)));
+        static_cast<int>(std::lround(globalPhysicalToWidgetLogicalX(globalClickPos.x)));
     const int clickY =
-        static_cast<int>(std::lround(monitor_.globalPhysicalToLocalLogicalY(globalClickPos.y)));
+        static_cast<int>(std::lround(globalPhysicalToWidgetLogicalY(globalClickPos.y)));
 
     const int selX1 =
-        static_cast<int>(std::floor(monitor_.globalPhysicalToLocalLogicalX(overlap.left())));
+        static_cast<int>(std::floor(globalPhysicalToWidgetLogicalX(overlap.left())));
     const int selY1 =
-        static_cast<int>(std::floor(monitor_.globalPhysicalToLocalLogicalY(overlap.top())));
+        static_cast<int>(std::floor(globalPhysicalToWidgetLogicalY(overlap.top())));
     const int selX2 =
-        static_cast<int>(std::ceil(monitor_.globalPhysicalToLocalLogicalX(overlap.right())));
+        static_cast<int>(std::ceil(globalPhysicalToWidgetLogicalX(overlap.right())));
     const int selY2 =
-        static_cast<int>(std::ceil(monitor_.globalPhysicalToLocalLogicalY(overlap.bottom())));
+        static_cast<int>(std::ceil(globalPhysicalToWidgetLogicalY(overlap.bottom())));
     const QRect selectionBounds(selX1,
                                 selY1,
                                 std::max(core::kMinTextWrapWidthLogicalPx, selX2 - selX1),
@@ -513,8 +612,8 @@ std::optional<core::TextAnnotation> CaptureOverlayWidget::takeCommittedInlineTex
         ? std::max(1, static_cast<int>(std::lround(wrapWidthLogical * scaleX)))
         : 0;
 
-    const core::PhysicalPoint anchorPhys = monitor_.localLogicalToGlobalPhysical(
-        static_cast<double>(originLogical.x()), static_cast<double>(originLogical.y()));
+    const core::PhysicalPoint anchorPhys =
+        localEventToGlobalPhysical(QPointF(originLogical));
 
     core::TextAnnotation annotation;
     annotation.anchor = anchorPhys;
@@ -627,10 +726,10 @@ QRect CaptureOverlayWidget::computeSelectionDirtyRect(core::PhysicalRect globalS
         return {};
     }
 
-    const qreal x1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
-    const qreal y1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
-    const qreal x2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
-    const qreal y2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
+    const qreal x1 = globalPhysicalToWidgetLogicalX(overlap.left());
+    const qreal y1 = globalPhysicalToWidgetLogicalY(overlap.top());
+    const qreal x2 = globalPhysicalToWidgetLogicalX(overlap.right());
+    const qreal y2 = globalPhysicalToWidgetLogicalY(overlap.bottom());
     const QRectF localSel(QPointF(x1, y1), QPointF(x2, y2));
 
     QRect dirty = localSel.toAlignedRect().adjusted(
@@ -657,10 +756,10 @@ QRect CaptureOverlayWidget::computeAnnotationDirtyRect(
         return {};
     }
 
-    const qreal x1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
-    const qreal y1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
-    const qreal x2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
-    const qreal y2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
+    const qreal x1 = globalPhysicalToWidgetLogicalX(overlap.left());
+    const qreal y1 = globalPhysicalToWidgetLogicalY(overlap.top());
+    const qreal x2 = globalPhysicalToWidgetLogicalX(overlap.right());
+    const qreal y2 = globalPhysicalToWidgetLogicalY(overlap.bottom());
     return QRectF(QPointF(x1, y1), QPointF(x2, y2))
         .toAlignedRect()
         .adjusted(-kAnnotationChromeDirtyPadLogical,
@@ -671,7 +770,20 @@ QRect CaptureOverlayWidget::computeAnnotationDirtyRect(
 
 core::PhysicalPoint CaptureOverlayWidget::localEventToGlobalPhysical(
     const QPointF& localPos) const {
-    return monitor_.localLogicalToGlobalPhysical(localPos.x(), localPos.y());
+    const int logicalW = width() > 0 ? width() : monitor_.logicalBounds.width;
+    const int logicalH = height() > 0 ? height() : monitor_.logicalBounds.height;
+    const double scaleX = logicalW > 0
+        ? static_cast<double>(monitor_.physicalBounds.width) / static_cast<double>(logicalW)
+        : monitor_.devicePixelRatio;
+    const double scaleY = logicalH > 0
+        ? static_cast<double>(monitor_.physicalBounds.height) / static_cast<double>(logicalH)
+        : monitor_.devicePixelRatio;
+
+    const int localPhysX = std::clamp(
+        static_cast<int>(std::lround(localPos.x() * scaleX)), 0, monitor_.physicalBounds.width);
+    const int localPhysY = std::clamp(
+        static_cast<int>(std::lround(localPos.y() * scaleY)), 0, monitor_.physicalBounds.height);
+    return {monitor_.physicalBounds.x + localPhysX, monitor_.physicalBounds.y + localPhysY};
 }
 
 void CaptureOverlayWidget::drawPhysicalRegion(QPainter& painter,
@@ -721,8 +833,8 @@ void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
         if (!onThisMonitor) {
             return;
         }
-        const qreal hx = monitor_.globalPhysicalToLocalLogicalX(pt.x);
-        const qreal hy = monitor_.globalPhysicalToLocalLogicalY(pt.y);
+        const qreal hx = globalPhysicalToWidgetLogicalX(pt.x);
+        const qreal hy = globalPhysicalToWidgetLogicalY(pt.y);
         const qreal r = static_cast<qreal>(kAnnotationHandleDiameterLogical) * 0.5;
         painter.setPen(QPen(QColor(0x25, 0x63, 0xEB), 1.5));
         painter.setBrush(Qt::white);
@@ -736,10 +848,10 @@ void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
         if (!box->bounds.isEmpty()) {
             const core::PhysicalRect overlap = box->bounds.intersected(monitor_.physicalBounds);
             if (!overlap.isEmpty()) {
-                const qreal bx1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
-                const qreal by1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
-                const qreal bx2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
-                const qreal by2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
+                const qreal bx1 = globalPhysicalToWidgetLogicalX(overlap.left());
+                const qreal by1 = globalPhysicalToWidgetLogicalY(overlap.top());
+                const qreal bx2 = globalPhysicalToWidgetLogicalX(overlap.right());
+                const qreal by2 = globalPhysicalToWidgetLogicalY(overlap.bottom());
                 QPen outlinePen(QColor(0x25, 0x63, 0xEB), 1.0, Qt::DashLine);
                 outlinePen.setCosmetic(true);
                 painter.setPen(outlinePen);
@@ -770,10 +882,10 @@ void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
         const core::PhysicalRect eff = core::textEffectiveBounds(*text);
         const core::PhysicalRect overlap = eff.intersected(monitor_.physicalBounds);
         if (!overlap.isEmpty()) {
-            const qreal tx1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left()) - 2.0;
-            const qreal ty1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top()) - 2.0;
-            const qreal tx2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right()) + 2.0;
-            const qreal ty2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom()) + 2.0;
+            const qreal tx1 = globalPhysicalToWidgetLogicalX(overlap.left()) - 2.0;
+            const qreal ty1 = globalPhysicalToWidgetLogicalY(overlap.top()) - 2.0;
+            const qreal tx2 = globalPhysicalToWidgetLogicalX(overlap.right()) + 2.0;
+            const qreal ty2 = globalPhysicalToWidgetLogicalY(overlap.bottom()) + 2.0;
             QPen framePen(QColor(0x25, 0x63, 0xEB), 1.0, Qt::DashLine);
             framePen.setCosmetic(true);
             painter.setPen(framePen);
@@ -803,10 +915,10 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
     if (!activeRect.isEmpty() && !frozenPixmap_.isNull()) {
         const core::PhysicalRect overlap = activeRect.intersected(monitor_.physicalBounds);
         if (!overlap.isEmpty()) {
-            const qreal x1 = monitor_.globalPhysicalToLocalLogicalX(overlap.left());
-            const qreal y1 = monitor_.globalPhysicalToLocalLogicalY(overlap.top());
-            const qreal x2 = monitor_.globalPhysicalToLocalLogicalX(overlap.right());
-            const qreal y2 = monitor_.globalPhysicalToLocalLogicalY(overlap.bottom());
+            const qreal x1 = globalPhysicalToWidgetLogicalX(overlap.left());
+            const qreal y1 = globalPhysicalToWidgetLogicalY(overlap.top());
+            const qreal x2 = globalPhysicalToWidgetLogicalX(overlap.right());
+            const qreal y2 = globalPhysicalToWidgetLogicalY(overlap.bottom());
             const QRectF localSel(QPointF(x1, y1), QPointF(x2, y2));
             const QRect selDirty = dirty.intersected(localSel.toAlignedRect());
 
@@ -912,8 +1024,8 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
                     if (!onThisMonitor) {
                         continue;
                     }
-                    const qreal hx = monitor_.globalPhysicalToLocalLogicalX(pt.x);
-                    const qreal hy = monitor_.globalPhysicalToLocalLogicalY(pt.y);
+                    const qreal hx = globalPhysicalToWidgetLogicalX(pt.x);
+                    const qreal hy = globalPhysicalToWidgetLogicalY(pt.y);
                     painter.drawRect(
                         QRectF(hx - half, hy - half, kHandleSizeLogical, kHandleSizeLogical));
                 }

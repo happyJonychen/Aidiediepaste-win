@@ -80,10 +80,13 @@ void HybridOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
         return;
     }
 
+    const std::uint64_t hybridToken =
+        activeHybridToken_.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+
     const bool useRapid =
         shouldPreferRapidOcr(request.languageTag) && rapidOcr_.isRapidOcrAvailable();
     if (!useRapid) {
-        // Cancel any stale job on RapidOCR so generations remain coherent.
+        // Cancel any stale job on RapidOCR so backend engines never race.
         rapidOcr_.cancelPending(request.requestGeneration);
         winOcr_.recognizeAsync(
             std::move(request),
@@ -105,9 +108,22 @@ void HybridOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
 
     rapidOcr_.recognizeAsync(
         std::move(request),
-        [this, fallback = std::move(fallbackRequest), cb = std::move(onDone)](
+        [this, hybridToken, fallback = std::move(fallbackRequest), cb = std::move(onDone)](
             std::uint64_t gen, OcrResultData result) mutable {
+            if (!result.ok && result.errorKind == OcrErrorKind::Cancelled) {
+                cb(gen, std::move(result));
+                return;
+            }
+
             if (!result.ok && result.errorKind == OcrErrorKind::InitFailed) {
+                if (activeHybridToken_.load(std::memory_order_acquire) != hybridToken) {
+                    OcrResultData cancelled;
+                    cancelled.ok = false;
+                    cancelled.errorKind = OcrErrorKind::Cancelled;
+                    cancelled.engineKind = OcrEngineKind::RapidOcr;
+                    cb(gen, std::move(cancelled));
+                    return;
+                }
                 // Transparent runtime fallback to Windows.Media.Ocr when RapidOCR DLL/model fails.
                 winOcr_.recognizeAsync(std::move(fallback), std::move(cb));
                 return;
@@ -123,6 +139,7 @@ void HybridOcrService::recognizeAsync(OcrRequest request, OcrCallback onDone) {
 }
 
 void HybridOcrService::cancelPending(std::uint64_t newGeneration) {
+    activeHybridToken_.fetch_add(1U, std::memory_order_acq_rel);
     rapidOcr_.cancelPending(newGeneration);
     winOcr_.cancelPending(newGeneration);
 }
@@ -132,6 +149,7 @@ void HybridOcrService::releaseIdleResources() {
 }
 
 void HybridOcrService::shutdown() {
+    activeHybridToken_.fetch_add(1U, std::memory_order_acq_rel);
     rapidOcr_.shutdown();
     winOcr_.shutdown();
 }

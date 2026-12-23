@@ -1,11 +1,7 @@
 #include "platform/windows/GdiScreenCapturer.h"
 
-#include <QGuiApplication>
-#include <QRect>
-#include <QScreen>
-#include <QString>
+#include "platform/windows/WinMonitorUtils.h"
 
-#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -13,61 +9,6 @@
 
 namespace aidiediepaste::platform {
 namespace {
-
-struct RawWinMonitor {
-    std::wstring deviceName;
-    core::PhysicalRect physicalBounds;
-    bool isPrimary = false;
-};
-
-BOOL CALLBACK enumMonitorProc(HMONITOR hMonitor,
-                              HDC /*hdcMonitor*/,
-                              LPRECT /*lprcMonitor*/,
-                              LPARAM dwData) {
-    auto* monitors = reinterpret_cast<std::vector<RawWinMonitor>*>(dwData);
-    MONITORINFOEXW info{};
-    info.cbSize = sizeof(MONITORINFOEXW);
-    if (::GetMonitorInfoW(hMonitor, &info) != FALSE) {
-        const int width = info.rcMonitor.right - info.rcMonitor.left;
-        const int height = info.rcMonitor.bottom - info.rcMonitor.top;
-        if (width > 0 && height > 0) {
-            monitors->push_back(RawWinMonitor{
-                .deviceName = std::wstring(info.szDevice),
-                .physicalBounds = {info.rcMonitor.left, info.rcMonitor.top, width, height},
-                .isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-            });
-        }
-    }
-    return TRUE;
-}
-
-const QScreen* matchQtScreen(const RawWinMonitor& rawMonitor) {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    const QString devName = QString::fromStdWString(rawMonitor.deviceName);
-
-    for (const QScreen* screen : screens) {
-        if (screen != nullptr && screen->name().compare(devName, Qt::CaseInsensitive) == 0) {
-            return screen;
-        }
-    }
-
-    // Fallback: match by scaled geometry or primary flag if device name differs.
-    for (const QScreen* screen : screens) {
-        if (screen == nullptr) {
-            continue;
-        }
-        const QRect g = screen->geometry();
-        const double dpr = screen->devicePixelRatio();
-        const int estW = static_cast<int>(std::lround(g.width() * dpr));
-        const int estH = static_cast<int>(std::lround(g.height() * dpr));
-        if (std::abs(estW - rawMonitor.physicalBounds.width) <= 2 &&
-            std::abs(estH - rawMonitor.physicalBounds.height) <= 2) {
-            return screen;
-        }
-    }
-
-    return rawMonitor.isPrimary ? QGuiApplication::primaryScreen() : nullptr;
-}
 
 struct ScopedScreenDC {
     HDC hdc = nullptr;
@@ -108,12 +49,9 @@ struct ScopedGdiObject {
 } // namespace
 
 ScreenCaptureResult GdiScreenCapturer::captureAllMonitors() {
-    std::vector<RawWinMonitor> rawMonitors;
-    if (::EnumDisplayMonitors(nullptr,
-                              nullptr,
-                              enumMonitorProc,
-                              reinterpret_cast<LPARAM>(&rawMonitors)) == FALSE ||
-        rawMonitors.empty()) {
+    const std::vector<core::MonitorScreenMatch> matchedMonitors =
+        win_monitor_utils::enumerateMatchedMonitors();
+    if (matchedMonitors.empty()) {
         return {
             .ok = false,
             .monitors = {},
@@ -140,11 +78,12 @@ ScreenCaptureResult GdiScreenCapturer::captureAllMonitors() {
     }
 
     ScreenCaptureResult result;
-    result.monitors.reserve(rawMonitors.size());
+    result.monitors.reserve(matchedMonitors.size());
 
-    for (const auto& raw : rawMonitors) {
-        const int physW = raw.physicalBounds.width;
-        const int physH = raw.physicalBounds.height;
+    for (const auto& matched : matchedMonitors) {
+        const core::MonitorDescriptor& desc = matched.descriptor;
+        const int physW = desc.physicalBounds.width;
+        const int physH = desc.physicalBounds.height;
 
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -173,8 +112,8 @@ ScreenCaptureResult GdiScreenCapturer::captureAllMonitors() {
                                     physW,
                                     physH,
                                     screenDC.hdc,
-                                    raw.physicalBounds.x,
-                                    raw.physicalBounds.y,
+                                    desc.physicalBounds.x,
+                                    desc.physicalBounds.y,
                                     SRCCOPY | CAPTUREBLT);
         ::SelectObject(memDC.hdc, previousObj);
 
@@ -208,25 +147,8 @@ ScreenCaptureResult GdiScreenCapturer::captureAllMonitors() {
             }
         }
 
-        core::MonitorDescriptor desc;
-        desc.id = QString::fromStdWString(raw.deviceName).toStdString();
-        desc.physicalBounds = raw.physicalBounds;
-        desc.isPrimary = raw.isPrimary;
-
-        if (const QScreen* screen = matchQtScreen(raw)) {
-            const QRect g = screen->geometry();
-            desc.logicalBounds = {g.x(), g.y(), g.width(), g.height()};
-            desc.devicePixelRatio = screen->devicePixelRatio();
-        } else {
-            desc.logicalBounds = {raw.physicalBounds.x,
-                                  raw.physicalBounds.y,
-                                  raw.physicalBounds.width,
-                                  raw.physicalBounds.height};
-            desc.devicePixelRatio = 1.0;
-        }
-
         result.monitors.push_back(CapturedMonitor{
-            .descriptor = std::move(desc),
+            .descriptor = desc,
             .image = std::move(image),
         });
     }

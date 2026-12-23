@@ -13,6 +13,7 @@ add_library(aidiediepaste_platform STATIC
     windows/SingleInstanceGuard.cpp
     windows/WinHotkeyManager.h
     windows/WinHotkeyManager.cpp
+    windows/WinMonitorUtils.h
     windows/GdiScreenCapturer.h
     windows/GdiScreenCapturer.cpp
     windows/WinClipboardService.h

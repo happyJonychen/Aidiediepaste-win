@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -28,12 +29,18 @@ bool expect(bool condition, const char* message) {
     return true;
 }
 
-OcrResultData runSync(IOcrService& svc,
-                      const QImage& img,
-                      std::uint64_t gen,
-                      const std::string& lang = "auto") {
-    std::promise<OcrResultData> promise;
-    auto future = promise.get_future();
+struct SyncOcrCallResult {
+    bool completed = false;
+    std::uint64_t finishedGeneration = 0;
+    OcrResultData data;
+};
+
+SyncOcrCallResult runSyncDetailed(IOcrService& svc,
+                                  const QImage& img,
+                                  std::uint64_t gen,
+                                  const std::string& lang = "auto") {
+    auto promise = std::make_shared<std::promise<SyncOcrCallResult>>();
+    auto future = promise->get_future();
 
     OcrRequest req;
     req.requestGeneration = gen;
@@ -41,17 +48,29 @@ OcrResultData runSync(IOcrService& svc,
     req.languageTag = lang;
 
     svc.recognizeAsync(std::move(req),
-                       [&promise](std::uint64_t /*g*/, OcrResultData res) mutable {
-                           promise.set_value(std::move(res));
+                       [promise](std::uint64_t finishedGen, OcrResultData res) mutable {
+                           promise->set_value(SyncOcrCallResult{
+                               .completed = true,
+                               .finishedGeneration = finishedGen,
+                               .data = std::move(res),
+                           });
                        });
 
     if (future.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
-        OcrResultData timeoutRes;
-        timeoutRes.errorKind = OcrErrorKind::Timeout;
-        timeoutRes.detail = "E2E test timed out waiting for RapidOcrService";
+        SyncOcrCallResult timeoutRes;
+        timeoutRes.completed = false;
+        timeoutRes.data.errorKind = OcrErrorKind::Timeout;
+        timeoutRes.data.detail = "E2E test timed out waiting for IOcrService";
         return timeoutRes;
     }
     return future.get();
+}
+
+OcrResultData runSync(IOcrService& svc,
+                      const QImage& img,
+                      std::uint64_t gen,
+                      const std::string& lang = "auto") {
+    return runSyncDetailed(svc, img, gen, lang).data;
 }
 
 QImage renderLines(int width,
@@ -245,12 +264,155 @@ int main(int argc, char* argv[]) {
                      "RapidOcrService must cleanly re-initialize sessions after releaseIdleResources()");
     }
 
+    // 7. Bug 3 Regression: Colliding raw caller generations (gen=1 after cancelPending(5))
+    //    must NEVER be silently dropped on RapidOcrService.
+    {
+        rapid.cancelPending(5);
+        const QImage pinImg = renderLines(
+            420,
+            80,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            24,
+            {QString::fromUtf8("Pin OCR 777")},
+            48,
+            40);
+        const auto callRes = runSyncDetailed(rapid, pinImg, 1);
+        std::cout << "[E2E Colliding Gen Rapid] completed=" << callRes.completed
+                  << " gen=" << callRes.finishedGeneration
+                  << " ok=" << callRes.data.ok << " text=[" << callRes.data.recognizedText << "]\n";
+        ok &= expect(callRes.completed && callRes.finishedGeneration == 1 && callRes.data.ok &&
+                         containsSubstring(callRes.data.recognizedText, "777"),
+                     "RapidOcrService must never silently drop gen=1 after cancelPending(5)");
+    }
+
+    // 8. Bug 3 Safeguard 3: Superseded / cancelled requests always deliver Cancelled (never hang).
+    {
+        const QImage firstImg = renderLines(
+            420,
+            80,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            24,
+            {QString::fromUtf8("First Job 111")},
+            48,
+            40);
+        const QImage secondImg = renderLines(
+            420,
+            80,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            24,
+            {QString::fromUtf8("Second Job 222")},
+            48,
+            40);
+
+        auto firstPromise = std::make_shared<std::promise<SyncOcrCallResult>>();
+        auto firstFuture = firstPromise->get_future();
+        auto secondPromise = std::make_shared<std::promise<SyncOcrCallResult>>();
+        auto secondFuture = secondPromise->get_future();
+
+        const std::uint64_t g1 = rapid.nextRequestGeneration();
+        const std::uint64_t g2 = rapid.nextRequestGeneration();
+        ok &= expect(g2 > g1, "IOcrService::nextRequestGeneration() must be strictly monotonic");
+
+        rapid.recognizeAsync(
+            OcrRequest{.requestGeneration = g1, .image = firstImg, .languageTag = "auto"},
+            [firstPromise](std::uint64_t fg, OcrResultData res) mutable {
+                firstPromise->set_value({true, fg, std::move(res)});
+            });
+        rapid.recognizeAsync(
+            OcrRequest{.requestGeneration = g2, .image = secondImg, .languageTag = "auto"},
+            [secondPromise](std::uint64_t fg, OcrResultData res) mutable {
+                secondPromise->set_value({true, fg, std::move(res)});
+            });
+
+        ok &= expect(firstFuture.wait_for(std::chrono::seconds(30)) == std::future_status::ready,
+                     "Superseded first OCR request must still invoke its callback (never hang)");
+        ok &= expect(secondFuture.wait_for(std::chrono::seconds(30)) == std::future_status::ready,
+                     "Superseding second OCR request must complete promptly");
+        if (firstFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto r1 = firstFuture.get();
+            ok &= expect(r1.finishedGeneration == g1 &&
+                             (r1.data.errorKind == OcrErrorKind::Cancelled || r1.data.ok),
+                         "Superseded first request must deliver Cancelled or completed outcome");
+        }
+        if (secondFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto r2 = secondFuture.get();
+            ok &= expect(r2.finishedGeneration == g2 && r2.data.ok &&
+                             containsSubstring(r2.data.recognizedText, "222"),
+                         "Superseding second request must recognize cleanly");
+        }
+    }
+
     rapid.shutdown();
+
+    // 9. Bug 3 End-to-End Regression on shared HybridOcrService:
+    //    Capture OCR -> close/cancel -> releaseIdleResources -> Pin OCR -> Reverse Pin -> Capture
+    //    plus raw colliding gen=1 < 5 verification.
+    {
+        HybridOcrService sharedHybrid(cacheDir);
+        ok &= expect(sharedHybrid.isRapidOcrAvailable(),
+                     "Shared HybridOcrService must detect staged RapidOCR assets");
+
+        const QImage captureImg = renderLines(
+            480,
+            84,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            24,
+            {QString::fromUtf8("Capture OCR 2026")},
+            48,
+            40);
+        const QImage pinImg = renderLines(
+            480,
+            84,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            24,
+            {QString::fromUtf8("Pin Window 9090")},
+            48,
+            40);
+
+        // Step A: Caller 1 (Capture OCR) recognizes text, then ends capture (cancel + release).
+        const std::uint64_t capGen1 = sharedHybrid.nextRequestGeneration();
+        const auto capRes1 = runSyncDetailed(sharedHybrid, captureImg, capGen1);
+        ok &= expect(capRes1.completed && capRes1.finishedGeneration == capGen1 &&
+                         capRes1.data.ok && containsSubstring(capRes1.data.recognizedText, "2026"),
+                     "Shared HybridOcrService Capture OCR step must succeed");
+        sharedHybrid.cancelPending(sharedHybrid.nextRequestGeneration());
+        sharedHybrid.releaseIdleResources();
+
+        // Step B: Caller 2 (Pin Window OCR) runs on the SAME HybridOcrService instance.
+        const std::uint64_t pinGen1 = sharedHybrid.nextRequestGeneration();
+        ok &= expect(pinGen1 > capGen1, "Shared allocator must hand Pin OCR a strictly higher gen");
+        const auto pinRes1 = runSyncDetailed(sharedHybrid, pinImg, pinGen1);
+        std::cout << "[E2E Shared Hybrid Capture->Pin] completed=" << pinRes1.completed
+                  << " ok=" << pinRes1.data.ok << " text=[" << pinRes1.data.recognizedText << "]\n";
+        ok &= expect(pinRes1.completed && pinRes1.finishedGeneration == pinGen1 &&
+                         pinRes1.data.ok && containsSubstring(pinRes1.data.recognizedText, "9090"),
+                     "Pin OCR after Capture OCR + cancel/release must succeed without hanging");
+        sharedHybrid.cancelPending(sharedHybrid.nextRequestGeneration());
+
+        // Step C: Reverse order (Pin -> Capture) + raw colliding generation (gen = 1 < 5).
+        sharedHybrid.cancelPending(5);
+        const auto rawCollidingRes = runSyncDetailed(sharedHybrid, captureImg, 1);
+        std::cout << "[E2E Shared Hybrid Colliding Gen=1] completed=" << rawCollidingRes.completed
+                  << " gen=" << rawCollidingRes.finishedGeneration
+                  << " ok=" << rawCollidingRes.data.ok << " text=["
+                  << rawCollidingRes.data.recognizedText << "]\n";
+        ok &= expect(rawCollidingRes.completed && rawCollidingRes.finishedGeneration == 1 &&
+                         rawCollidingRes.data.ok &&
+                         containsSubstring(rawCollidingRes.data.recognizedText, "2026"),
+                     "Shared HybridOcrService must never drop colliding raw gen=1 after cancelPending(5)");
+
+        sharedHybrid.shutdown();
+    }
 
     if (!ok) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All real-model RapidOCR E2E tests passed.\n";
+    std::cout << "All real-model RapidOCR + HybridOcrService E2E tests passed.\n";
     return EXIT_SUCCESS;
 }

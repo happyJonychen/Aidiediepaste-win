@@ -9,6 +9,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QFont>
 #include <QGuiApplication>
@@ -196,11 +197,18 @@ void OcrResultDialog::hideEvent(QHideEvent* event) {
 }
 
 void OcrResultDialog::releaseResources() {
-    ++requestGeneration_;
-    ocrService_.cancelPending(requestGeneration_);
+    requestGeneration_ = ocrService_.nextRequestGeneration();
+    if (ocrInFlight_) {
+        ocrInFlight_ = false;
+        ocrService_.cancelPending(requestGeneration_);
+    }
     isRecognizing_ = false;
+    if (statusKind_ == StatusKind::Recognizing) {
+        statusKind_ = StatusKind::Idle;
+    }
     sourceImage_ = QImage();
     ocrService_.releaseIdleResources();
+    updateStatusLabel();
     updateActionButtons();
 }
 
@@ -255,8 +263,9 @@ void OcrResultDialog::positionForAnchorOrScreen(const QRect& anchorLogicalRect,
 }
 
 void OcrResultDialog::runOcrForCurrentImage() {
-    ++requestGeneration_;
-    const std::uint64_t gen = requestGeneration_;
+    const std::uint64_t gen = ocrService_.nextRequestGeneration();
+    requestGeneration_ = gen;
+    ocrInFlight_ = true;
 
     isRecognizing_ = true;
     textEdit_->clear();
@@ -275,9 +284,12 @@ void OcrResultDialog::runOcrForCurrentImage() {
     QPointer<OcrResultDialog> self(this);
     ocrService_.recognizeAsync(
         std::move(req),
-        [this, self](std::uint64_t finishedGen, platform::OcrResultData result) {
+        [self](std::uint64_t finishedGen, platform::OcrResultData result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
             QMetaObject::invokeMethod(
-                this,
+                QCoreApplication::instance(),
                 [self, finishedGen, res = std::move(result)]() mutable {
                     if (self) {
                         self->handleRecognitionFinished(finishedGen, std::move(res));
@@ -289,6 +301,9 @@ void OcrResultDialog::runOcrForCurrentImage() {
 
 void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
                                                 platform::OcrResultData result) {
+    if (generation == requestGeneration_) {
+        ocrInFlight_ = false;
+    }
     if (generation != requestGeneration_ || !isVisible()) {
         return;
     }
@@ -320,7 +335,9 @@ void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
             recognizedCharCount_ = countUnicodeCodePoints(text);
             textEdit_->setFocus(Qt::OtherFocusReason);
         }
-    } else if (result.errorKind != platform::OcrErrorKind::Cancelled) {
+    } else if (result.errorKind == platform::OcrErrorKind::Cancelled) {
+        statusKind_ = StatusKind::Idle;
+    } else {
         statusKind_ = StatusKind::Error;
         lastErrorKind_ = result.errorKind;
         lastErrorTag_ =

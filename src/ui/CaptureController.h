@@ -31,6 +31,7 @@ class AppSettings;
 
 namespace aidiediepaste::platform {
 class IClipboardService;
+class IPinWindowHelper;
 class ISubElementDetector;
 class IWindowDetector;
 }
@@ -58,6 +59,7 @@ public:
                       platform::IWindowDetector& windowDetector,
                       platform::ISubElementDetector& subElementDetector,
                       platform::IClipboardService& clipboard,
+                      platform::IPinWindowHelper& pinHelper,
                       platform::IOcrService& ocrService,
                       QObject* parent = nullptr);
     ~CaptureController() override;
@@ -139,6 +141,10 @@ private:
     [[nodiscard]] double activeDprAt(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] core::RgbaColor activeRgbaColor() const noexcept;
     [[nodiscard]] CaptureOverlayWidget* overlayContaining(core::PhysicalPoint pt) const noexcept;
+    [[nodiscard]] QRect physicalRectToDesktopLogical(const core::MonitorDescriptor& targetMon,
+                                                     core::PhysicalRect physRect,
+                                                     QRect* outMonitorLogical = nullptr,
+                                                     QScreen** outScreen = nullptr) const;
     [[nodiscard]] CaptureOverlayWidget* activeInlineTextOverlay() const noexcept;
     [[nodiscard]] bool hasActiveInlineText() const noexcept;
     [[nodiscard]] bool isEventFromOverlay(const QObject* watched) const noexcept;
@@ -187,6 +193,7 @@ private:
     platform::IWindowDetector& windowDetector_;
     platform::ISubElementDetector& subElementDetector_;
     platform::IClipboardService& clipboard_;
+    platform::IPinWindowHelper& pinHelper_;
     platform::IOcrService& ocrService_;
 
     core::CaptureSession session_;
@@ -225,6 +232,7 @@ private:
     QPointer<AnnotationStyleBar> styleBar_;
     QPointer<CaptureOcrPanel> ocrPanel_;
     std::uint64_t ocrRequestGeneration_ = 0;
+    bool captureOcrInFlight_ = false;
 
     // Run-scoped disk-backed capture history (metadata & editable vector annotations only in RAM)
     core::CaptureHistoryStore historyStore_;
@@ -240,6 +248,7 @@ private:
     // Per-session Tier 2 async sub-element scan tracking
     std::uint64_t subElementSessionGen_ = 0;
     std::uintptr_t inFlightSubElementWindow_ = 0;
+    core::PhysicalRect inFlightSubElementTargetRect_{};
 
     bool trayDelayPending_ = false;
     bool appFilterInstalled_ = false;

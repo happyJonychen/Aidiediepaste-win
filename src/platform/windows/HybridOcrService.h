@@ -4,6 +4,7 @@
 #include "platform/windows/RapidOcrService.h"
 #include "platform/windows/WinOcrService.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -40,6 +41,7 @@ private:
 
     RapidOcrService rapidOcr_;
     WinOcrService winOcr_;
+    std::atomic<std::uint64_t> activeHybridToken_{0};
 
     mutable std::mutex langMutex_;
     std::vector<OcrLanguageInfo> cachedWinLanguages_;

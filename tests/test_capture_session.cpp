@@ -1,16 +1,20 @@
 #include "core/capture/CaptureSession.h"
+#include "core/capture/MonitorScreenMatcher.h"
 #include "core/capture/SubElementFilter.h"
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
 
 #include <QCoreApplication>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -627,6 +631,474 @@ bool testInterItemSeamBridgingPreventsExplorerListFlicker() {
     return ok;
 }
 
+bool testThreeMonitorMixedDpiMatchingAndCaptureSession() {
+    bool ok = true;
+
+    // 1. 3-monitor mixed-DPI horizontal chain:
+    //    Primary laptop 1920x1080 @ 150% + two identical 1920x1080 @ 100% external monitors.
+    const std::vector<PhysicalMonitorInput> horizontal3 = {
+        {
+            .deviceName = "\\\\.\\DISPLAY1",
+            .physicalBounds = {0, 0, 1920, 1080},
+            .nativeDpiScale = 1.5,
+            .isPrimary = true,
+        },
+        {
+            .deviceName = "\\\\.\\DISPLAY2",
+            .physicalBounds = {1920, 0, 1920, 1080},
+            .nativeDpiScale = 1.0,
+            .isPrimary = false,
+        },
+        {
+            .deviceName = "\\\\.\\DISPLAY3",
+            .physicalBounds = {3840, 0, 1920, 1080},
+            .nativeDpiScale = 1.0,
+            .isPrimary = false,
+        },
+    };
+
+    // 1a. Exact device names -> 1-to-1 matched with matchedScreenName preserved.
+    {
+        const std::vector<QtScreenSnapshot> exactScreens = {
+            {.name = "\\\\.\\DISPLAY1", .logicalGeometry = {0, 0, 1280, 720}, .devicePixelRatio = 1.5, .isPrimary = true},
+            {.name = "\\\\.\\DISPLAY2", .logicalGeometry = {1920, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+            {.name = "\\\\.\\DISPLAY3", .logicalGeometry = {3840, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+        };
+        const auto matches = matchPhysicalMonitorsToQtScreens(horizontal3, exactScreens);
+        ok &= expect(matches.size() == 3U, "Exact 3-monitor match must return all 3 monitors");
+        if (matches.size() == 3U) {
+            ok &= expect(matches[0].screenIndex == 0 && matches[1].screenIndex == 1 &&
+                             matches[2].screenIndex == 2,
+                         "Exact 3-monitor match must assign distinct screens 0, 1, 2");
+            ok &= expect(matches[2].descriptor.physicalBounds == PhysicalRect{3840, 0, 1920, 1080} &&
+                             matches[2].descriptor.matchedScreenName == "\\\\.\\DISPLAY3",
+                         "Monitor 3 must preserve exact physical bounds and matchedScreenName");
+        }
+    }
+
+    // 1b. USB-C / DisplayLink dock rename (names differ + stitched logical coords 1280, 3200):
+    //     Two identical 1920x1080 external displays must NEVER collide onto the same QScreen.
+    {
+        const std::vector<QtScreenSnapshot> dockScreens = {
+            {.name = "Dock-Right-1080p", .logicalGeometry = {3200, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+            {.name = "Laptop-Internal", .logicalGeometry = {0, 0, 1280, 720}, .devicePixelRatio = 1.5, .isPrimary = true},
+            {.name = "Dock-Middle-1080p", .logicalGeometry = {1280, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+        };
+        const auto matches = matchPhysicalMonitorsToQtScreens(horizontal3, dockScreens);
+        ok &= expect(matches.size() == 3U, "Renamed dock 3-monitor match must return all 3 monitors");
+        if (matches.size() == 3U) {
+            ok &= expect(matches[0].screenIndex == 1, "Primary monitor must match Laptop-Internal");
+            ok &= expect(matches[1].screenIndex == 2, "Monitor 2 (x=1920) must match Dock-Middle-1080p");
+            ok &= expect(matches[2].screenIndex == 0, "Monitor 3 (x=3840) must match Dock-Right-1080p");
+            ok &= expect(matches[1].screenIndex != matches[2].screenIndex,
+                         "Identical-resolution external monitors must get distinct 1-to-1 QScreens");
+            ok &= expect(findBestQtScreenIndexForDescriptor(matches[2].descriptor, dockScreens) == 0,
+                         "findBestQtScreenIndexForDescriptor must resolve Monitor 3 via matchedScreenName");
+        }
+    }
+
+    // 2. Negative-X chain (-3840, -1920, 0) + mixed DPIs (100% / 125% / 150%) and CaptureSession ops.
+    {
+        const std::vector<PhysicalMonitorInput> negChain = {
+            {.deviceName = "\\\\.\\DISPLAY3", .physicalBounds = {-3840, 0, 1920, 1080}, .nativeDpiScale = 1.0, .isPrimary = false},
+            {.deviceName = "\\\\.\\DISPLAY2", .physicalBounds = {-1920, 0, 1920, 1080}, .nativeDpiScale = 1.25, .isPrimary = false},
+            {.deviceName = "\\\\.\\DISPLAY1", .physicalBounds = {0, 0, 1920, 1080}, .nativeDpiScale = 1.5, .isPrimary = true},
+        };
+        const std::vector<QtScreenSnapshot> negScreens = {
+            {.name = "Ext-FarLeft", .logicalGeometry = {-3840, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+            {.name = "Ext-MidLeft", .logicalGeometry = {-1920, 0, 1536, 864}, .devicePixelRatio = 1.25, .isPrimary = false},
+            {.name = "Primary-Right", .logicalGeometry = {0, 0, 1280, 720}, .devicePixelRatio = 1.5, .isPrimary = true},
+        };
+        const auto matches = matchPhysicalMonitorsToQtScreens(negChain, negScreens);
+        ok &= expect(matches.size() == 3U && matches[0].screenIndex == 0 &&
+                         matches[1].screenIndex == 1 && matches[2].screenIndex == 2,
+                     "Negative-X 3-monitor mixed-DPI chain must match 1-to-1 by position and DPR");
+
+        CaptureSession session;
+        std::vector<MonitorDescriptor> descs;
+        for (const auto& m : matches) {
+            descs.push_back(m.descriptor);
+        }
+        ok &= expect(session.beginCapture() && session.onMonitorsCaptured(std::move(descs)),
+                     "CaptureSession must accept all 3 monitors");
+        ok &= expect(session.virtualBounds() == PhysicalRect{-3840, 0, 5760, 1080},
+                     "3-monitor negative-X virtualBounds must cover [-3840..1920)");
+
+        const MonitorDescriptor* farLeft = session.monitorAt({-3500, 500});
+        ok &= expect(farLeft != nullptr && farLeft->id == "\\\\.\\DISPLAY3",
+                     "monitorAt(-3500, 500) must resolve Monitor 3");
+
+        const PhysicalRect selOnMon3{-3600, 200, 400, 300};
+        const MonitorDescriptor* ownerMon = session.monitorForRect(selOnMon3);
+        ok &= expect(ownerMon != nullptr && ownerMon->id == "\\\\.\\DISPLAY3",
+                     "monitorForRect on Monitor 3 must resolve Monitor 3");
+
+        // Clamping drag starting on Monitor 3 past left desktop edge clamps at -3840.
+        session.beginDrag({-3500, 200}, 6);
+        session.updateDrag({-4500, 500});
+        session.endDrag();
+        ok &= expect(session.selection() == PhysicalRect{-3840, 200, 340, 300},
+                     "Selection drag on Monitor 3 must clamp cleanly at -3840");
+    }
+
+    // 3. L-shaped negative-Y + right-of-primary layout with renamed screens.
+    {
+        const std::vector<PhysicalMonitorInput> lShaped = {
+            {.deviceName = "\\\\.\\DISPLAY1", .physicalBounds = {0, 0, 1920, 1080}, .nativeDpiScale = 1.5, .isPrimary = true},
+            {.deviceName = "\\\\.\\DISPLAY2", .physicalBounds = {0, -1080, 1920, 1080}, .nativeDpiScale = 1.0, .isPrimary = false},
+            {.deviceName = "\\\\.\\DISPLAY3", .physicalBounds = {1920, 0, 1920, 1080}, .nativeDpiScale = 1.0, .isPrimary = false},
+        };
+        const std::vector<QtScreenSnapshot> lScreens = {
+            {.name = "RightMon", .logicalGeometry = {1920, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+            {.name = "TopMon", .logicalGeometry = {0, -1080, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+            {.name = "CenterPrim", .logicalGeometry = {0, 0, 1280, 720}, .devicePixelRatio = 1.5, .isPrimary = true},
+        };
+        const auto matches = matchPhysicalMonitorsToQtScreens(lShaped, lScreens);
+        ok &= expect(matches.size() == 3U && matches[0].screenIndex == 2 &&
+                         matches[1].screenIndex == 1 && matches[2].screenIndex == 0,
+                     "L-shaped negative-Y + right-of-primary 3 monitors must match 1-to-1");
+    }
+
+    // 4. Missing 3rd QScreen (3 Win32 physical monitors, Qt only knows 2 screens):
+    //    Monitor 3 must get screenIndex == -1, exact physicalBounds & nativeDpiScale, never dropped.
+    {
+        const std::vector<PhysicalMonitorInput> threePhys = {
+            {.deviceName = "\\\\.\\DISPLAY1", .physicalBounds = {0, 0, 1920, 1080}, .nativeDpiScale = 1.5, .isPrimary = true},
+            {.deviceName = "\\\\.\\DISPLAY2", .physicalBounds = {1920, 0, 1920, 1080}, .nativeDpiScale = 1.0, .isPrimary = false},
+            {.deviceName = "\\\\.\\DISPLAY3", .physicalBounds = {3840, 0, 2560, 1440}, .nativeDpiScale = 1.25, .isPrimary = false},
+        };
+        const std::vector<QtScreenSnapshot> twoScreens = {
+            {.name = "\\\\.\\DISPLAY1", .logicalGeometry = {0, 0, 1280, 720}, .devicePixelRatio = 1.5, .isPrimary = true},
+            {.name = "\\\\.\\DISPLAY2", .logicalGeometry = {1920, 0, 1920, 1080}, .devicePixelRatio = 1.0, .isPrimary = false},
+        };
+        const auto matches = matchPhysicalMonitorsToQtScreens(threePhys, twoScreens);
+        ok &= expect(matches.size() == 3U, "Missing 3rd QScreen must still return all 3 physical monitors");
+        if (matches.size() == 3U) {
+            ok &= expect(matches[0].screenIndex == 0 && matches[1].screenIndex == 1 &&
+                             matches[2].screenIndex == -1,
+                         "Monitor 3 must remain unmatched (-1) instead of stealing Monitor 2's QScreen");
+            ok &= expect(matches[2].descriptor.physicalBounds == PhysicalRect{3840, 0, 2560, 1440} &&
+                             std::abs(matches[2].descriptor.devicePixelRatio - 1.25) < 0.01 &&
+                             matches[2].descriptor.logicalBounds == LogicalRect{3840, 0, 2048, 1152},
+                         "Unmatched Monitor 3 must preserve physicalBounds, nativeDpiScale 1.25, and synthesized logicalBounds");
+            ok &= expect(findBestQtScreenIndexForDescriptor(matches[2].descriptor, twoScreens) == -1,
+                         "Single-descriptor fallback must not map 1440p Monitor 3 onto 1080p Monitor 2");
+        }
+    }
+
+    return ok;
+}
+
+bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
+    bool ok = true;
+
+    // 1. Atomic leaf policy check
+    ok &= expect(isAtomicSubElementLeaf(50007, "DirectUI"), "DirectUI ListItem is atomic");
+    ok &= expect(isAtomicSubElementLeaf(50007, "Win32"), "Win32 ListItem is atomic");
+    ok &= expect(isAtomicSubElementLeaf(50007, ""), "Empty-framework ListItem is atomic");
+    ok &= expect(!isAtomicSubElementLeaf(50007, "Chrome"), "Chrome ListItem card must remain expandable");
+    ok &= expect(!isAtomicSubElementLeaf(50007, "XAML"), "XAML ListItem card must remain expandable");
+    ok &= expect(!isAtomicSubElementLeaf(50026, "DirectUI"), "DirectUI Group (UIGroupItem) must remain expandable");
+    ok &= expect(isAtomicSubElementLeaf(50000, "XAML"), "Button is atomic");
+    ok &= expect(isAtomicSubElementLeaf(50020, "DirectUI"), "Text is atomic");
+
+    // 2. Simulated deep Windows 11 Tabbed + Grouped File Explorer tree on negative-X monitor:
+    //    Depth 0 CabinetWClass -> Depth 1 (TabBar, CommandBar, 350-item Corporate NavPane,
+    //    ShellTabWindowClass) -> Depth 2 DUIView -> Depth 3 empty {0,0,0,0} offscreen XAML wrapper ->
+    //    Depth 4 DirectUIHWND -> Depth 5 CtrlNotifySink -> Depth 6 SHELLDLL_DefView ->
+    //    Depth 7 UIItemsView -> Depth 8 UIGroupItem 1 & 2 -> Depth 9 UIItem individual files!
+    struct FakeUiaNode {
+        RawSubElementRect bounds;
+        bool hasValidBounds = true;
+        bool isOffscreen = false;
+        int controlType = 50033; // Pane
+        std::string framework = "DirectUI";
+        std::vector<FakeUiaNode> children;
+    };
+
+    const PhysicalRect winBounds{-3840, 0, 1920, 1080};
+    const auto toRaw = [](const PhysicalRect& r) {
+        return RawSubElementRect{
+            static_cast<double>(r.left()),
+            static_cast<double>(r.top()),
+            static_cast<double>(r.right()),
+            static_cast<double>(r.bottom()),
+        };
+    };
+
+    const PhysicalRect tabBarRect{-3840, 0, 1920, 44};
+    const PhysicalRect cmdBarRect{-3840, 44, 1920, 96};
+    const PhysicalRect navPaneRect{-3840, 140, 300, 940};
+    const PhysicalRect fileListRect{-3540, 140, 1620, 940};
+    const PhysicalRect group1Rect{-3530, 160, 1590, 300};
+    const PhysicalRect group2Rect{-3530, 480, 1590, 300};
+    const PhysicalRect file1A{-3520, 190, 1560, 32};
+    const PhysicalRect file1B{-3520, 226, 1560, 32};
+    const PhysicalRect file1C{-3520, 262, 1560, 32};
+    const PhysicalRect file2A{-3520, 510, 1560, 32};
+
+    FakeUiaNode root{.bounds = toRaw(winBounds)};
+
+    // Tab bar with 20 tab buttons
+    FakeUiaNode tabBar{.bounds = toRaw(tabBarRect)};
+    for (int i = 0; i < 20; ++i) {
+        tabBar.children.push_back(FakeUiaNode{
+            .bounds = toRaw({-3830 + i * 90, 4, 84, 36}),
+            .controlType = 50019,
+            .framework = "XAML",
+        });
+    }
+    root.children.push_back(std::move(tabBar));
+
+    // Command bar with 40 toolbar buttons
+    FakeUiaNode cmdBar{.bounds = toRaw(cmdBarRect)};
+    for (int i = 0; i < 40; ++i) {
+        cmdBar.children.push_back(FakeUiaNode{
+            .bounds = toRaw({-3830 + i * 44, 52, 40, 40}),
+            .controlType = 50000,
+            .framework = "XAML",
+        });
+    }
+    root.children.push_back(std::move(cmdBar));
+
+    // Corporate Navigation Pane with 350 OneDrive / SharePoint synced folders (would previously
+    // exhaust kMaxVisitedNodes = 400 before UIItemsView was ever reached!)
+    FakeUiaNode navPane{.bounds = toRaw(navPaneRect)};
+    for (int i = 0; i < 350; ++i) {
+        navPane.children.push_back(FakeUiaNode{
+            .bounds = toRaw({-3830, 150 + (i % 30) * 28, 280, 24}),
+            .controlType = 50024, // TreeItem
+            .framework = "Win32",
+        });
+    }
+    root.children.push_back(std::move(navPane));
+
+    // Deep File List branch (Depth 1..9) including Depth 3 zero-rect isOffscreen=true wrapper!
+    FakeUiaNode group1{.bounds = toRaw(group1Rect), .controlType = 50026};
+    group1.children.push_back(FakeUiaNode{.bounds = toRaw(file1A), .controlType = 50007, .framework = "DirectUI"});
+    group1.children.push_back(FakeUiaNode{.bounds = toRaw(file1B), .controlType = 50007, .framework = "DirectUI"});
+    group1.children.push_back(FakeUiaNode{.bounds = toRaw(file1C), .controlType = 50007, .framework = "DirectUI"});
+
+    FakeUiaNode group2{.bounds = toRaw(group2Rect), .controlType = 50026};
+    group2.children.push_back(FakeUiaNode{.bounds = toRaw(file2A), .controlType = 50007, .framework = "DirectUI"});
+
+    FakeUiaNode uiItemsView{.bounds = toRaw(fileListRect), .controlType = 50008}; // List
+    uiItemsView.children.push_back(std::move(group1));
+    uiItemsView.children.push_back(std::move(group2));
+
+    FakeUiaNode shellDefView{.bounds = toRaw(fileListRect)};
+    shellDefView.children.push_back(std::move(uiItemsView));
+
+    FakeUiaNode ctrlNotifySink{.bounds = toRaw(fileListRect)};
+    ctrlNotifySink.children.push_back(std::move(shellDefView));
+
+    FakeUiaNode directUiHwnd{.bounds = toRaw(winBounds)};
+    directUiHwnd.children.push_back(std::move(ctrlNotifySink));
+
+    // Critical Bug 2 trap: empty {0,0,0,0} layout wrapper reporting isOffscreen == true!
+    FakeUiaNode emptyOffscreenWrapper{
+        .bounds = {0.0, 0.0, 0.0, 0.0},
+        .hasValidBounds = true,
+        .isOffscreen = true,
+        .controlType = 50033,
+        .framework = "XAML",
+    };
+    emptyOffscreenWrapper.children.push_back(std::move(directUiHwnd));
+
+    FakeUiaNode duiView{.bounds = toRaw(winBounds)};
+    duiView.children.push_back(std::move(emptyOffscreenWrapper));
+
+    FakeUiaNode shellTab{.bounds = toRaw(winBounds)};
+    shellTab.children.push_back(std::move(duiView));
+
+    root.children.push_back(std::move(shellTab));
+
+    // Helper simulating WinSubElementDetector's exact point-pruned traversal using evaluateSubElementNode.
+    const auto runSimulatedProbe = [&](PhysicalPoint cursorPt,
+                                       PhysicalRect probeTargetRect,
+                                       int& outExpandedNodes) {
+        struct QItem {
+            const FakeUiaNode* node = nullptr;
+            int depth = 0;
+            PhysicalRect clippedRect;
+        };
+        std::deque<QItem> primaryQ;
+        std::deque<QItem> emptyQ;
+        primaryQ.push_back({&root, 0, winBounds});
+
+        std::vector<RawSubElementRect> rawRects;
+        std::vector<PhysicalRect> resolvedRects;
+        outExpandedNodes = 0;
+        int recorded = 0;
+
+        while ((!primaryQ.empty() || !emptyQ.empty()) &&
+               outExpandedNodes < kMaxSubElementExpandedNodes) {
+            QItem cur;
+            if (!primaryQ.empty()) {
+                cur = primaryQ.front();
+                primaryQ.pop_front();
+            } else {
+                cur = emptyQ.front();
+                emptyQ.pop_front();
+            }
+            ++outExpandedNodes;
+
+            int emptyEnqueued = 0;
+            for (const FakeUiaNode& child : cur.node->children) {
+                const SubElementNodeInput in{
+                    .rawBounds = child.bounds,
+                    .hasValidBounds = child.hasValidBounds,
+                    .isOffscreen = child.isOffscreen,
+                    .uiaControlTypeId = child.controlType,
+                    .frameworkId = child.framework,
+                };
+                const SubElementNodeDecision d =
+                    evaluateSubElementNode(in, winBounds, cursorPt);
+                if (d.recordRect && (recorded < kMaxSubElementRecordedRects || d.containsCursor)) {
+                    rawRects.push_back(child.bounds);
+                    ++recorded;
+                    if (d.markResolved) {
+                        resolvedRects.push_back(d.clippedRect);
+                    }
+                }
+                if (d.descendChildren) {
+                    if (cur.depth + 1 < kMaxSubElementDepth) {
+                        if (d.isEmptyWrapper) {
+                            if (emptyEnqueued < kMaxEmptyWrapperDescentsPerNode) {
+                                emptyQ.push_back({&child, cur.depth + 1, {}});
+                                ++emptyEnqueued;
+                            }
+                        } else {
+                            primaryQ.push_back({&child, cur.depth + 1, d.clippedRect});
+                        }
+                    } else if (d.recordRect) {
+                        resolvedRects.push_back(d.clippedRect);
+                    }
+                }
+            }
+            if (!cur.clippedRect.isEmpty()) {
+                resolvedRects.push_back(cur.clippedRect);
+            }
+        }
+
+        auto subRects = sanitizeSubElementRects(rawRects, winBounds);
+
+        // Safeguard 2: mark probeTargetRect resolved if completed normally without smaller unresolved rect.
+        if (outExpandedNodes < kMaxSubElementExpandedNodes && !probeTargetRect.isEmpty()) {
+            bool hasSmallerUnresolved = false;
+            for (const auto& c : subRects) {
+                if (c.area() < probeTargetRect.area() && c.contains(cursorPt) &&
+                    std::find(resolvedRects.begin(), resolvedRects.end(), c) == resolvedRects.end()) {
+                    hasSmallerUnresolved = true;
+                    break;
+                }
+            }
+            if (!hasSmallerUnresolved) {
+                resolvedRects.push_back(probeTargetRect);
+            }
+        }
+
+        return std::pair{std::move(subRects), std::move(resolvedRects)};
+    };
+
+    // Setup CaptureSession on negative-X monitor with Explorer window + elevated UIPI window.
+    CaptureSession session;
+    ok &= expect(session.beginCapture(), "beginCapture must succeed for Explorer probe test");
+    ok &= expect(session.onMonitorsCaptured({
+                     MonitorDescriptor{
+                         .id = "\\\\.\\DISPLAY3",
+                         .physicalBounds = {-3840, 0, 1920, 1080},
+                         .logicalBounds = {-3840, 0, 1920, 1080},
+                         .devicePixelRatio = 1.0,
+                         .isPrimary = false,
+                     },
+                     MonitorDescriptor{
+                         .id = "\\\\.\\DISPLAY1",
+                         .physicalBounds = {0, 0, 1920, 1080},
+                         .logicalBounds = {0, 0, 1280, 720},
+                         .devicePixelRatio = 1.5,
+                         .isPrimary = true,
+                     },
+                 }),
+                 "onMonitorsCaptured must succeed for Explorer probe test");
+    constexpr std::uintptr_t kExplorerHwnd = 0xE001;
+    constexpr std::uintptr_t kElevatedHwnd = 0xE002;
+    const PhysicalRect elevatedBounds{100, 100, 800, 600};
+    session.setWindowCandidates({
+        WindowCandidate{.nativeHandle = kExplorerHwnd, .bounds = winBounds},
+        WindowCandidate{.nativeHandle = kElevatedHwnd, .bounds = elevatedBounds},
+    });
+
+    // Probe 1: cursor over file1C (Depth 9) on negative-X monitor.
+    const PhysicalPoint ptFile1C{-3200, 275};
+    ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptFile1C),
+                 "Unprobed Explorer window must request initial probe");
+    int expanded1 = 0;
+    auto [subs1, res1] = runSimulatedProbe(
+        ptFile1C, session.subElementProbeTargetRect(kExplorerHwnd, ptFile1C), expanded1);
+    ok &= expect(expanded1 < 25,
+                 "Point-pruned probe must visit < 25 nodes despite 350 NavPane + 60 toolbar siblings");
+
+    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subs1), std::move(res1));
+    ok &= expect(session.updateHoverWindow(ptFile1C), "Hover must update after merge");
+    ok &= expect(session.hoveredWindowRect() == file1C,
+                 "Depth-9 File Explorer UIItem file1C (past empty offscreen wrapper) must be highlighted, not whole file list");
+
+    // Moving to sibling file1A in Group 1: already discovered & resolved -> 0 extra probes!
+    const PhysicalPoint ptFile1A{-3200, 200};
+    ok &= expect(!session.needsSubElementProbe(kExplorerHwnd, ptFile1A),
+                 "Sibling file1A already resolved in Group 1 must require zero extra probes");
+    ok &= expect(session.updateHoverWindow(ptFile1A) && session.hoveredWindowRect() == file1A,
+                 "Hovering sibling file1A must immediately highlight file1A");
+
+    // Tab cycling up to group1Rect must be preserved when a no-op merge adds zero new rects.
+    ok &= expect(session.cycleHoverHierarchy() && session.hoveredWindowRect() == group1Rect,
+                 "Tab on file1A must step up to group1Rect");
+    session.mergeSubElementsForWindow(kExplorerHwnd, {file1A}, {file1A});
+    ok &= expect(session.hoveredWindowRect() == group1Rect,
+                 "Merge adding zero new rects must preserve Tab ancestor cycling state");
+
+    // Moving to Group 2 (unprobed sibling container): triggers targeted probe 2!
+    const PhysicalPoint ptFile2A{-3200, 520};
+    ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptFile2A),
+                 "Moving into unprobed Group 2 must request incremental point-pruned probe");
+    ok &= expect(session.subElementProbeTargetRect(kExplorerHwnd, ptFile2A) == group2Rect,
+                 "Incremental probe target for Group 2 must be group2Rect");
+    int expanded2 = 0;
+    auto [subs2, res2] = runSimulatedProbe(ptFile2A, group2Rect, expanded2);
+    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subs2), std::move(res2));
+    ok &= expect(session.updateHoverWindow(ptFile2A) && session.hoveredWindowRect() == file2A,
+                 "Incremental probe 2 must highlight individual file2A inside Group 2");
+    ok &= expect(!session.needsSubElementProbe(kExplorerHwnd, ptFile2A),
+                 "Resolved file2A must require zero further probes");
+
+    // Safeguard 2: 1-px Win32 vs. UIA border mismatch (e.g., EnumChildWindows SHELLDLL_DefView
+    // 1 px smaller than UIA UIItemsView) while hovering empty whitespace inside file list.
+    const PhysicalRect shellDefView1PxSmaller{-3539, 141, 1618, 938};
+    session.mergeSubElementsForWindow(kExplorerHwnd, {shellDefView1PxSmaller}, {});
+    const PhysicalPoint ptEmptySpace{-3200, 950};
+    ok &= expect(session.subElementProbeTargetRect(kExplorerHwnd, ptEmptySpace) == shellDefView1PxSmaller,
+                 "Empty space probe target is 1-px smaller EnumChildWindows rect");
+    ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptEmptySpace),
+                 "Unresolved 1-px smaller border rect probes once");
+    int expandedEmpty = 0;
+    auto [subsEmpty, resEmpty] =
+        runSimulatedProbe(ptEmptySpace, shellDefView1PxSmaller, expandedEmpty);
+    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subsEmpty), std::move(resEmpty));
+    ok &= expect(!session.needsSubElementProbe(kExplorerHwnd, ptEmptySpace),
+                 "Safeguard 2: normal probe finding no smaller unresolved rect must mark 1-px border rect resolved (0 redundant re-probes)");
+
+    // UIPI elevated window: failed UIA marks windowBounds resolved -> 0 retries.
+    const PhysicalPoint ptElevated{300, 300};
+    ok &= expect(session.needsSubElementProbe(kElevatedHwnd, ptElevated),
+                 "Elevated window initially needs probe");
+    session.mergeSubElementsForWindow(kElevatedHwnd, {}, {elevatedBounds});
+    ok &= expect(!session.needsSubElementProbe(kElevatedHwnd, ptElevated),
+                 "UIPI elevated window with windowBounds marked resolved must never retry");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -643,11 +1115,13 @@ int main(int argc, char* argv[]) {
     allPassed &= testSubElementZOrderIsolationAndSmallestArea();
     allPassed &= testHoverHierarchyTabCyclingAndReset();
     allPassed &= testInterItemSeamBridgingPreventsExplorerListFlicker();
+    allPassed &= testThreeMonitorMixedDpiMatchingAndCaptureSession();
+    allPassed &= testPointPrunedDeepExplorerSubElementsAndIncrementalProbing();
 
     if (!allPassed) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All CaptureSession, SubElement, and M2 AppSettings tests passed.\n";
+    std::cout << "All CaptureSession, MonitorScreenMatcher, SubElement, and M2 AppSettings tests passed.\n";
     return EXIT_SUCCESS;
 }

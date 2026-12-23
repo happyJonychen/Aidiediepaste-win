@@ -9,6 +9,8 @@ add_library(aidiediepaste_core STATIC
     config/TempFileCleanup.h
     config/TempFileCleanup.cpp
     capture/GeometryTypes.h
+    capture/MonitorScreenMatcher.h
+    capture/MonitorScreenMatcher.cpp
     capture/FloatingUiPlacement.h
     capture/CaptureSession.h
     capture/CaptureSession.cpp
