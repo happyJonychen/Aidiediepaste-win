@@ -7,7 +7,7 @@
 namespace aidiediepaste::core {
 namespace {
 
-// Standard Windows UIA CONTROLTYPEID numeric values (kept pure C++20 without <windows.h>).
+// Standard Windows UIA CONTROLTYPEID numeric values (kept pure C++20 without Win32 headers).
 constexpr int kUiaButtonControlTypeId = 50000;
 constexpr int kUiaCheckBoxControlTypeId = 50002;
 constexpr int kUiaEditControlTypeId = 50004;
