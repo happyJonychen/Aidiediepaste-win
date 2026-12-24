@@ -54,6 +54,8 @@ add_library(aidiediepaste_ui STATIC
     HotkeyInputWidget.cpp
     SettingsDialog.h
     SettingsDialog.cpp
+    TranslationUiHelper.h
+    TranslationUiHelper.cpp
     OcrResultDialog.h
     OcrResultDialog.cpp
     ScrollCaptureHud.h

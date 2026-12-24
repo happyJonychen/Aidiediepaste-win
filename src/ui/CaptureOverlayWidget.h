@@ -10,8 +10,11 @@
 #include <QColor>
 #include <QImage>
 #include <QPixmap>
+#include <QPointF>
 #include <QPointer>
 #include <QRect>
+#include <QString>
+#include <QTimer>
 #include <QWidget>
 
 #include <cstddef>
@@ -20,6 +23,7 @@
 
 class QScreen;
 class QShowEvent;
+class QWheelEvent;
 
 namespace aidiediepaste::platform {
 class IPinWindowHelper;
@@ -67,7 +71,27 @@ public:
                                   std::optional<std::size_t> hiddenIndex = std::nullopt);
     void setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem,
                               bool showSelectionChrome = false);
+    // Incremental live freehand Brush append: updates preview in place and invalidates only
+    // the 0-indexed [n-3, n-2, n-1] Bezier tail dirty rect for 120+ FPS 4K responsiveness.
+    void appendPreviewBrushPoint(core::PhysicalPoint pt);
     void setSelectedAnnotationChrome(std::optional<core::AnnotationItem> selectedItem);
+
+    // Lightweight overlay-only transient cursor thickness indicator (auto-hides after ~700 ms).
+    struct WheelThicknessIndicator {
+        enum class Kind {
+            None,
+            StrokeRing,
+            MosaicBlock,
+            TextSize,
+        };
+        Kind kind = Kind::None;
+        QPointF anchorLocalLogical;
+        qreal visualExtentLogical = 0.0; // Exact logical diameter (ring) or side (block)
+        QColor accentColor;
+        QString labelText;
+    };
+    void showWheelThicknessIndicator(const WheelThicknessIndicator& indicator);
+    void clearWheelThicknessIndicator();
 
     // Inline plain-text editing
     void beginInlineText(core::PhysicalPoint globalClickPos,
@@ -96,6 +120,11 @@ signals:
     void pointerMoved(core::PhysicalPoint fallbackPhysicalPos);
     void pointerReleased(core::PhysicalPoint fallbackPhysicalPos, Qt::MouseButton button);
     void pointerDoubleClicked(core::PhysicalPoint fallbackPhysicalPos, Qt::MouseButton button);
+    void wheelScrolled(CaptureOverlayWidget* sourceOverlay,
+                       core::PhysicalPoint fallbackPhysicalPos,
+                       QPointF localLogicalPos,
+                       int angleDeltaY,
+                       bool* handled);
     void inlineTextCommitRequested();
     void inlineTextCancelRequested();
     void firstPaintCompleted();
@@ -108,6 +137,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private:
     [[nodiscard]] double globalPhysicalToWidgetLogicalX(int globalPhysicalX) const noexcept;
@@ -119,11 +149,16 @@ private:
     [[nodiscard]] QRect computeSizeBadgeRect(const QRectF& localLogicalSel,
                                              const QString& labelText) const;
     [[nodiscard]] QRect computeHistoryBadgeRect(const QString& text) const;
+    [[nodiscard]] QRect computeWheelIndicatorPillRect(
+        const WheelThicknessIndicator& indicator) const;
+    [[nodiscard]] QRect computeWheelIndicatorDirtyRect(
+        const WheelThicknessIndicator& indicator) const;
     [[nodiscard]] core::PhysicalPoint localEventToGlobalPhysical(const QPointF& localPos) const;
     void drawPhysicalRegion(QPainter& painter,
                             const QPixmap& source,
                             const QRect& dirtyLogical) const;
     void drawAnnotationSelectionChrome(QPainter& painter, const core::AnnotationItem& item) const;
+    void drawWheelThicknessIndicator(QPainter& painter) const;
 
     core::MonitorDescriptor monitor_;
     platform::IPinWindowHelper* windowHelper_ = nullptr;
@@ -148,6 +183,8 @@ private:
     bool showHandles_ = false;
     bool showSizeBadge_ = false;
     QString historyBadgeText_;
+    WheelThicknessIndicator wheelIndicator_;
+    QTimer wheelIndicatorTimer_;
     bool firstPaintReported_ = false;
 };
 

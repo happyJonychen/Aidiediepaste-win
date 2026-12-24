@@ -8,6 +8,8 @@ add_library(aidiediepaste_platform STATIC
     ISubElementDetector.h
     IWindowDetector.h
     IOcrService.h
+    ISecretProtector.h
+    ITranslationService.h
     IUpdateService.h
     windows/SingleInstanceGuard.h
     windows/SingleInstanceGuard.cpp
@@ -34,10 +36,16 @@ add_library(aidiediepaste_platform STATIC
     windows/RapidOcrService.cpp
     windows/HybridOcrService.h
     windows/HybridOcrService.cpp
+    windows/UpdateDiagnosticsLog.h
+    windows/UpdateDiagnosticsLog.cpp
     windows/WinUpdateService.h
     windows/WinUpdateService.cpp
     windows/PortableUpdateApplier.h
     windows/PortableUpdateApplier.cpp
+    windows/WinSecretProtector.h
+    windows/WinSecretProtector.cpp
+    windows/WinTranslationService.h
+    windows/WinTranslationService.cpp
 )
 
 # Isolated MIT-licensed miniz static library (warning-suppressed so our /W4 /WX stays clean;
@@ -101,6 +109,7 @@ target_link_libraries(aidiediepaste_platform
         aidiediepaste_miniz
         advapi32
         bcrypt
+        crypt32
         dwmapi
         gdi32
         ole32

@@ -17,11 +17,13 @@ void AddAnnotationCommand::undo() {
 UpdateAnnotationCommand::UpdateAnnotationCommand(AnnotationDocument& document,
                                                  std::size_t index,
                                                  AnnotationItem beforeItem,
-                                                 AnnotationItem afterItem)
+                                                 AnnotationItem afterItem,
+                                                 std::uint64_t coalesceKey)
     : document_(document),
       index_(index),
       beforeItem_(std::move(beforeItem)),
-      afterItem_(std::move(afterItem)) {}
+      afterItem_(std::move(afterItem)),
+      coalesceKey_(coalesceKey) {}
 
 void UpdateAnnotationCommand::execute() {
     (void)document_.replaceAt(index_, afterItem_);
@@ -29,6 +31,19 @@ void UpdateAnnotationCommand::execute() {
 
 void UpdateAnnotationCommand::undo() {
     (void)document_.replaceAt(index_, beforeItem_);
+}
+
+bool UpdateAnnotationCommand::tryMergeFrom(const IAnnotationCommand& next) {
+    if (coalesceKey_ == 0) {
+        return false;
+    }
+    const auto* other = dynamic_cast<const UpdateAnnotationCommand*>(&next);
+    if (other == nullptr || other->coalesceKey_ != coalesceKey_ || other->index_ != index_ ||
+        &other->document_ != &document_) {
+        return false;
+    }
+    afterItem_ = other->afterItem_;
+    return true;
 }
 
 DeleteAnnotationCommand::DeleteAnnotationCommand(AnnotationDocument& document,
@@ -51,8 +66,11 @@ void CommandStack::execute(std::unique_ptr<IAnnotationCommand> command) {
         return;
     }
     command->execute();
-    undoStack_.push_back(std::move(command));
     redoStack_.clear();
+    if (!undoStack_.empty() && undoStack_.back()->tryMergeFrom(*command)) {
+        return;
+    }
+    undoStack_.push_back(std::move(command));
 }
 
 bool CommandStack::undo() {

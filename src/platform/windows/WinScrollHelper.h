@@ -4,7 +4,7 @@
 
 namespace aidiediepaste::platform {
 
-// Non-admin (asInvoker) Windows implementation of IScrollHelper backed solely by user32.lib.
+// Non-admin (asInvoker) Windows implementation of IScrollHelper backed by user32.lib + dwmapi.lib.
 class WinScrollHelper final : public IScrollHelper {
 public:
     WinScrollHelper() = default;
@@ -20,6 +20,8 @@ public:
     [[nodiscard]] std::optional<core::PhysicalRect> windowPhysicalRect(
         std::uintptr_t nativeWinId) const override;
     bool setExcludedFromCapture(std::uintptr_t nativeWinId) override;
+    bool disableWindowTransitions(std::uintptr_t nativeWinId) override;
+    void flushDwmComposition() override;
     bool consumeEscapeKeyPressed() override;
 };
 

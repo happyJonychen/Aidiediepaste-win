@@ -22,6 +22,7 @@ add_library(aidiediepaste_core STATIC
     capture/ScrollStitcher.h
     capture/ScrollStitcher.cpp
     annotation/AnnotationTypes.h
+    annotation/AnnotationWheelSizing.h
     annotation/AnnotationDocument.h
     annotation/AnnotationDocument.cpp
     annotation/AnnotationEditing.h
@@ -44,6 +45,9 @@ add_library(aidiediepaste_core STATIC
     update/UpdateTypes.h
     update/UpdateUtils.h
     update/UpdateUtils.cpp
+    translation/TranslationTypes.h
+    translation/TranslationProtocol.h
+    translation/TranslationProtocol.cpp
 )
 
 target_include_directories(aidiediepaste_core

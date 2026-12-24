@@ -76,6 +76,7 @@ private:
 
     ToolbarIconButton* boxButton_ = nullptr;
     ToolbarIconButton* arrowButton_ = nullptr;
+    ToolbarIconButton* brushButton_ = nullptr;
     ToolbarIconButton* textButton_ = nullptr;
     ToolbarIconButton* mosaicButton_ = nullptr;
     ToolbarIconButton* undoButton_ = nullptr;

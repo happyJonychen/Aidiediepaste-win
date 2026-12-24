@@ -3,6 +3,7 @@
 #include "core/config/AppSettings.h"
 #include "core/i18n/AppLanguage.h"
 #include "core/i18n/TranslationCatalog.h"
+#include "platform/IScrollHelper.h"
 #include "ui/AppIcon.h"
 #include "ui/HotkeyCoordinator.h"
 #include "ui/LocalizationManager.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace aidiediepaste::ui {
 namespace {
@@ -477,11 +479,13 @@ private:
 UserGuideDialog::UserGuideDialog(core::AppSettings& settings,
                                  LocalizationManager& localization,
                                  HotkeyCoordinator& hotkeyCoordinator,
+                                 platform::IScrollHelper* windowHelper,
                                  QWidget* parent)
     : QDialog(parent),
       settings_(settings),
       localization_(localization),
-      hotkeyCoordinator_(hotkeyCoordinator) {
+      hotkeyCoordinator_(hotkeyCoordinator),
+      windowHelper_(windowHelper) {
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setAttribute(Qt::WA_DeleteOnClose, true);
     setFixedSize(kDialogWidthPx, kDialogHeightPx);
@@ -584,8 +588,25 @@ UserGuideDialog::UserGuideDialog(core::AppSettings& settings,
     tryCaptureButton_ = new QPushButton(this);
     connect(tryCaptureButton_, &QPushButton::clicked, this, [this]() {
         markOnboardingCompletedOnce();
-        emit tryCaptureNowRequested();
+        // Guarantee zero semi-transparent fade-out ghost on Windows 10/11:
+        // disable DWM transitions AND exclude this HWND from capture BEFORE hiding/closing.
+        if (windowHelper_ != nullptr) {
+            const auto nativeId = static_cast<std::uintptr_t>(winId());
+            if (nativeId != 0) {
+                (void)windowHelper_->disableWindowTransitions(nativeId);
+                (void)windowHelper_->setExcludedFromCapture(nativeId);
+            }
+        }
+        // Synchronously hide the dialog & trigger Qt::WA_DeleteOnClose, then flush DWM
+        // composition before scheduling capture so no closing fade frame can be captured.
         accept();
+        if (isVisible()) {
+            hide();
+        }
+        if (windowHelper_ != nullptr) {
+            windowHelper_->flushDwmComposition();
+        }
+        emit tryCaptureNowRequested();
     });
     footerRow->addWidget(tryCaptureButton_);
 

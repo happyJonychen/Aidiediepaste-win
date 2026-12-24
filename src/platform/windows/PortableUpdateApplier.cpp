@@ -1,6 +1,7 @@
 #include "platform/windows/PortableUpdateApplier.h"
 
 #include "core/update/UpdateUtils.h"
+#include "platform/windows/UpdateDiagnosticsLog.h"
 
 #include <chrono>
 #include <string>
@@ -150,34 +151,54 @@ bool copyFileWithRetry(
 
 bool waitForProcessExitCleanly(DWORD oldPid) {
     if (oldPid == 0 || oldPid == ::GetCurrentProcessId()) {
+        appendUpdateDiagnosticsLog("applier_wait_pid skipped pid=" + std::to_string(oldPid));
         return true;
     }
 
+    const auto waitStart = std::chrono::steady_clock::now();
     HANDLE hProc = ::OpenProcess(SYNCHRONIZE, FALSE, oldPid);
     if (hProc == nullptr) {
         const DWORD err = ::GetLastError();
         // Safeguard 3: ERROR_INVALID_PARAMETER means the old PID has already exited — proceed cleanly!
         if (err == ERROR_INVALID_PARAMETER) {
+            appendUpdateDiagnosticsLog("applier_wait_pid already_exited pid=" +
+                                       std::to_string(oldPid));
             return true;
         }
+        appendUpdateDiagnosticsLog("applier_wait_pid open_failed pid=" + std::to_string(oldPid) +
+                                   " win32=" + std::to_string(err) + " fallback_sleep_ms=400");
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
         return true;
     }
 
     const DWORD waitRes = ::WaitForSingleObject(hProc, 15000);
+    const DWORD waitErr = (waitRes == WAIT_FAILED) ? ::GetLastError() : ERROR_SUCCESS;
     ::CloseHandle(hProc);
 
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - waitStart)
+                               .count();
+
     if (waitRes == WAIT_OBJECT_0) {
+        appendUpdateDiagnosticsLog("applier_wait_pid exited_ok pid=" + std::to_string(oldPid) +
+                                   " elapsedMs=" + std::to_string(elapsedMs));
         // Brief settle to let Windows Defender / filesystem filter drivers release handles.
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         return true;
     }
+
+    appendUpdateDiagnosticsLog("applier_wait_pid failed pid=" + std::to_string(oldPid) +
+                               " waitRes=" + std::to_string(waitRes) +
+                               " win32=" + std::to_string(waitErr) +
+                               " elapsedMs=" + std::to_string(elapsedMs));
     return false;
 }
 
-void launchTargetExecutable(const std::filesystem::path& targetDir,
+bool launchTargetExecutable(const std::filesystem::path& targetDir,
                             const std::vector<std::wstring>& extraArgs) {
-    const std::filesystem::path targetExe = targetDir / L"Aidiediepaste.exe";
+    const std::filesystem::path normTargetDir =
+        std::filesystem::path(targetDir).make_preferred();
+    const std::filesystem::path targetExe = normTargetDir / L"Aidiediepaste.exe";
     std::wstring cmdLine = quoteWindowsCommandLineArg(targetExe.wstring());
     for (const std::wstring& arg : extraArgs) {
         cmdLine.push_back(L' ');
@@ -198,12 +219,21 @@ void launchTargetExecutable(const std::filesystem::path& targetDir,
             FALSE,
             0,
             nullptr,
-            targetDir.c_str(),
+            normTargetDir.c_str(),
             &si,
             &pi)) {
+        const DWORD relaunchedPid = pi.dwProcessId;
         ::CloseHandle(pi.hThread);
         ::CloseHandle(pi.hProcess);
+        appendUpdateDiagnosticsLog("applier_relaunch_ok pid=" + std::to_string(relaunchedPid) +
+                                   " exe=" + wideToUtf8(targetExe.wstring()));
+        return true;
     }
+
+    const DWORD winErr = ::GetLastError();
+    appendUpdateDiagnosticsLog("applier_relaunch_error win32=" + std::to_string(winErr) +
+                               " exe=" + wideToUtf8(targetExe.wstring()));
+    return false;
 }
 
 void removeEmptyParentDirsUpTo(std::filesystem::path dir, const std::filesystem::path& stopAt) {
@@ -378,7 +408,17 @@ std::optional<int> tryRunApplyUpdateCliMode() {
         return std::nullopt;
     }
 
+    sourceDir.make_preferred();
+    targetDir.make_preferred();
+    cleanupRoot.make_preferred();
+
+    appendUpdateDiagnosticsLog("applier_entered waitPid=" + std::to_string(waitPid) +
+                               " version=" + wideToUtf8(updatedVersion) +
+                               " sourceDir=" + wideToUtf8(sourceDir.wstring()) +
+                               " targetDir=" + wideToUtf8(targetDir.wstring()));
+
     if (sourceDir.empty() || targetDir.empty()) {
+        appendUpdateDiagnosticsLog("applier_error missing_source_or_target_dir");
         return 1;
     }
 
@@ -390,7 +430,7 @@ std::optional<int> tryRunApplyUpdateCliMode() {
             failArgs.push_back(L"--post-update-cleanup");
             failArgs.push_back(cleanupRoot.wstring());
         }
-        launchTargetExecutable(targetDir, failArgs);
+        (void)launchTargetExecutable(targetDir, failArgs);
         return 1;
     }
 
@@ -400,15 +440,21 @@ std::optional<int> tryRunApplyUpdateCliMode() {
     const ApplyUpdateOutcome result = applyPortableDirectoryUpdate(opts);
 
     if (!result.ok) {
+        appendUpdateDiagnosticsLog("applier_swap_error rolledBack=" +
+                                   std::string(result.rolledBack ? "true" : "false") +
+                                   " detail=" + result.errorDetail);
         // Safeguard 3: pass --post-update-cleanup on rollback relaunch to prevent %TEMP% leaks.
         std::vector<std::wstring> failArgs = {L"--update-failed", utf8ToWide(result.errorDetail)};
         if (!cleanupRoot.empty()) {
             failArgs.push_back(L"--post-update-cleanup");
             failArgs.push_back(cleanupRoot.wstring());
         }
-        launchTargetExecutable(targetDir, failArgs);
+        (void)launchTargetExecutable(targetDir, failArgs);
         return 1;
     }
+
+    appendUpdateDiagnosticsLog("applier_swap_ok backupDir=" +
+                               wideToUtf8(result.backupDirUsed.wstring()));
 
     std::vector<std::wstring> successArgs;
     if (!cleanupRoot.empty()) {
@@ -423,8 +469,8 @@ std::optional<int> tryRunApplyUpdateCliMode() {
         successArgs.push_back(L"--updated-version");
         successArgs.push_back(updatedVersion);
     }
-    launchTargetExecutable(targetDir, successArgs);
-    return 0;
+    const bool relaunched = launchTargetExecutable(targetDir, successArgs);
+    return relaunched ? 0 : 1;
 }
 
 PostUpdateLaunchInfo parsePostUpdateCliFlags() {

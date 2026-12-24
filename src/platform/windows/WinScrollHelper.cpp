@@ -1,6 +1,7 @@
 #include "platform/windows/WinScrollHelper.h"
 
 #include <windows.h>
+#include <dwmapi.h>
 
 namespace aidiediepaste::platform {
 namespace {
@@ -144,6 +145,28 @@ bool WinScrollHelper::setExcludedFromCapture(std::uintptr_t nativeWinId) {
     }
 
     return ::SetWindowDisplayAffinity(hwnd, kWdaExcludeFromCapture) != FALSE;
+}
+
+bool WinScrollHelper::disableWindowTransitions(std::uintptr_t nativeWinId) {
+    if (nativeWinId == 0) {
+        return false;
+    }
+
+    HWND hwnd = reinterpret_cast<HWND>(nativeWinId);
+    if (::IsWindow(hwnd) == FALSE) {
+        return false;
+    }
+
+    BOOL disable = TRUE;
+    return SUCCEEDED(::DwmSetWindowAttribute(
+        hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable)));
+}
+
+void WinScrollHelper::flushDwmComposition() {
+    BOOL compositionEnabled = FALSE;
+    if (SUCCEEDED(::DwmIsCompositionEnabled(&compositionEnabled)) && compositionEnabled != FALSE) {
+        (void)::DwmFlush();
+    }
 }
 
 bool WinScrollHelper::consumeEscapeKeyPressed() {

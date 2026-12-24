@@ -120,6 +120,58 @@ void renderArrow(QPainter& painter,
     painter.restore();
 }
 
+void renderBrush(QPainter& painter,
+                 const core::BrushAnnotation& brush,
+                 core::PhysicalPoint origin) {
+    if (brush.points.empty() || brush.strokeWidthPx <= 0) {
+        return;
+    }
+
+    const QColor color = toQColor(brush.color);
+    const qreal stroke = static_cast<qreal>(brush.strokeWidthPx);
+    const auto toLocal = [origin](core::PhysicalPoint p) -> QPointF {
+        return {static_cast<qreal>(p.x - origin.x), static_cast<qreal>(p.y - origin.y)};
+    };
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (brush.points.size() == 1U) {
+        const qreal radius = stroke * 0.5;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(toLocal(brush.points.front()), radius, radius);
+        painter.restore();
+        return;
+    }
+
+    QPen pen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+
+    if (brush.points.size() == 2U) {
+        painter.drawLine(toLocal(brush.points[0]), toLocal(brush.points[1]));
+        painter.restore();
+        return;
+    }
+
+    // Smooth C1-continuous quadratic-Bezier midpoint spline passing smoothly through midpoints
+    // while anchored cleanly at exact start (P_0) and end (P_{n-1}) points.
+    QPainterPath path;
+    const QPointF p0 = toLocal(brush.points[0]);
+    const QPointF p1 = toLocal(brush.points[1]);
+    path.moveTo(p0);
+    path.lineTo((p0 + p1) * 0.5);
+    for (std::size_t i = 1U; i + 1U < brush.points.size(); ++i) {
+        const QPointF cur = toLocal(brush.points[i]);
+        const QPointF next = toLocal(brush.points[i + 1U]);
+        path.quadTo(cur, (cur + next) * 0.5);
+    }
+    path.lineTo(toLocal(brush.points.back()));
+    painter.drawPath(path);
+    painter.restore();
+}
+
 void configureTextDocument(QTextDocument& doc, const core::TextAnnotation& text) {
     const QFont font = AnnotationRenderer::buildTextFont(
         text.fontPixelSize,
@@ -282,6 +334,8 @@ void AnnotationRenderer::renderItem(QPainter& painter,
                 renderBox(painter, shape, surfaceOriginPhys);
             } else if constexpr (std::is_same_v<T, core::ArrowAnnotation>) {
                 renderArrow(painter, shape, surfaceOriginPhys);
+            } else if constexpr (std::is_same_v<T, core::BrushAnnotation>) {
+                renderBrush(painter, shape, surfaceOriginPhys);
             } else if constexpr (std::is_same_v<T, core::TextAnnotation>) {
                 renderText(painter, shape, surfaceOriginPhys);
             } else if constexpr (std::is_same_v<T, core::MosaicAnnotation>) {

@@ -145,6 +145,9 @@ private:
     QWidget* fontSectionLabel_ = nullptr;
     QWidget* blockSectionLabel_ = nullptr;
     QWidget* brushWidthSectionLabel_ = nullptr;
+    QWidget* strokeValueReadout_ = nullptr;
+    QWidget* mosaicBlockValueReadout_ = nullptr;
+    QWidget* mosaicBrushValueReadout_ = nullptr;
 
     QAbstractButton* arrowPresetTrigger_ = nullptr;
     QPointer<QWidget> presetPopup_;

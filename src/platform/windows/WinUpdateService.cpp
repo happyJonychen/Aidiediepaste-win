@@ -2,6 +2,7 @@
 
 #include "core/update/UpdateUtils.h"
 #include "core/version/AppInfo.h"
+#include "platform/windows/UpdateDiagnosticsLog.h"
 
 #include <miniz.h>
 
@@ -1023,10 +1024,14 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
     UpdateStageResult result;
     result.version = release.version;
 
+    resetUpdateDiagnosticsLog("stage_begin version=" + release.version +
+                              " asset=" + release.zipAssetName);
+
     if (!core::isAllowedUpdateDownloadUrl(release.sha256SumsUrl) ||
         !core::isAllowedUpdateDownloadUrl(release.zipDownloadUrl)) {
         result.errorKind = UpdateErrorKind::DisallowedUrl;
         result.errorDetail = "Release download URL failed host allowlist validation.";
+        appendUpdateDiagnosticsLog("stage_error disallowed_url");
         return result;
     }
 
@@ -1084,6 +1089,8 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
             result.errorKind = shaFetch.errorKind;
             result.httpStatusCode = shaFetch.httpStatusCode;
             result.errorDetail = shaFetch.errorDetail;
+            appendUpdateDiagnosticsLog("stage_error sha256sums_fetch detail=" +
+                                       result.errorDetail);
             return result;
         }
     }
@@ -1093,8 +1100,10 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
         cleanupOnFailure();
         result.errorKind = UpdateErrorKind::Sha256Mismatch;
         result.errorDetail = "SHA256SUMS.txt does not contain a valid digest for " + release.zipAssetName;
+        appendUpdateDiagnosticsLog("stage_error sha256sums_missing_entry");
         return result;
     }
+    appendUpdateDiagnosticsLog("stage_checksums_ok");
 
     // 2. Stream portable ZIP directly to disk (64 KiB chunks, zero full-file RAM buffer).
     const auto safeZipFile = core::validateZipEntryRelativePath(release.zipAssetName);
@@ -1154,8 +1163,11 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
             result.errorKind = zipFetch.errorKind;
             result.httpStatusCode = zipFetch.httpStatusCode;
             result.errorDetail = zipFetch.errorDetail;
+            appendUpdateDiagnosticsLog("stage_error zip_download detail=" + result.errorDetail);
             return result;
         }
+        appendUpdateDiagnosticsLog("stage_zip_downloaded bytes=" +
+                                   std::to_string(zipFetch.bytesReceived));
     }
 
     // 3. Streaming BCrypt SHA-256 verification — hard abort & delete temp file on mismatch.
@@ -1170,6 +1182,7 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
             ? UpdateErrorKind::Cancelled
             : UpdateErrorKind::Sha256Mismatch;
         result.errorDetail = shaErr;
+        appendUpdateDiagnosticsLog("stage_error sha256_compute detail=" + result.errorDetail);
         return result;
     }
     if (*actualSha256 != *expectedSha256) {
@@ -1177,8 +1190,10 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
         result.errorKind = UpdateErrorKind::Sha256Mismatch;
         result.errorDetail =
             "SHA-256 mismatch: expected " + *expectedSha256 + ", got " + *actualSha256;
+        appendUpdateDiagnosticsLog("stage_error sha256_mismatch");
         return result;
     }
+    appendUpdateDiagnosticsLog("stage_sha256_verified");
 
     // 4. Zip-Slip-guarded in-process miniz extraction.
     if (onProgress) {
@@ -1190,6 +1205,7 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
         cleanupOnFailure();
         result.errorKind = extracted.errorKind;
         result.errorDetail = extracted.errorDetail;
+        appendUpdateDiagnosticsLog("stage_error extract detail=" + result.errorDetail);
         return result;
     }
 
@@ -1198,8 +1214,10 @@ UpdateStageResult WinUpdateService::downloadVerifyAndStage(
     std::filesystem::remove(zipFilePath, rmZipEc);
 
     result.ok = true;
-    result.stagedRootDir = extracted.stagedRootDir;
-    result.cleanupRootDir = sessionDir;
+    result.stagedRootDir = std::filesystem::path(extracted.stagedRootDir).make_preferred();
+    result.cleanupRootDir = std::filesystem::path(sessionDir).make_preferred();
+    appendUpdateDiagnosticsLog("stage_ready stagedRoot=" +
+                               wideToUtf8(result.stagedRootDir.wstring()));
     return result;
 }
 
@@ -1208,20 +1226,33 @@ UpdateLaunchResult WinUpdateService::launchStagedUpdater(
     const std::filesystem::path& targetDir,
     std::uint32_t currentPid) {
     UpdateLaunchResult res;
-    const std::filesystem::path helperExe = staged.stagedRootDir / L"Aidiediepaste.exe";
+    const std::filesystem::path normStagedRoot =
+        std::filesystem::path(staged.stagedRootDir).make_preferred();
+    const std::filesystem::path normTargetDir =
+        std::filesystem::path(targetDir).make_preferred();
+    const std::filesystem::path normCleanupRoot =
+        std::filesystem::path(staged.cleanupRootDir).make_preferred();
+
+    const std::filesystem::path helperExe = normStagedRoot / L"Aidiediepaste.exe";
+    appendUpdateDiagnosticsLog("launch_updater_begin waitPid=" + std::to_string(currentPid) +
+                               " version=" + staged.version +
+                               " stagedRoot=" + wideToUtf8(normStagedRoot.wstring()) +
+                               " targetDir=" + wideToUtf8(normTargetDir.wstring()));
+
     std::error_code ec;
     if (!std::filesystem::is_regular_file(helperExe, ec) || ec) {
         res.errorKind = UpdateErrorKind::LaunchHelperFailed;
         res.errorDetail = "Staged updater executable not found.";
+        appendUpdateDiagnosticsLog("launch_updater_error detail=" + res.errorDetail);
         return res;
     }
 
     std::wstring cmdLine = quoteWindowsCommandLineArg(helperExe.wstring());
     cmdLine += L" --apply-update";
     cmdLine += L" --wait-pid " + std::to_wstring(currentPid);
-    cmdLine += L" --source-dir " + quoteWindowsCommandLineArg(staged.stagedRootDir.wstring());
-    cmdLine += L" --target-dir " + quoteWindowsCommandLineArg(targetDir.wstring());
-    cmdLine += L" --cleanup-root " + quoteWindowsCommandLineArg(staged.cleanupRootDir.wstring());
+    cmdLine += L" --source-dir " + quoteWindowsCommandLineArg(normStagedRoot.wstring());
+    cmdLine += L" --target-dir " + quoteWindowsCommandLineArg(normTargetDir.wstring());
+    cmdLine += L" --cleanup-root " + quoteWindowsCommandLineArg(normCleanupRoot.wstring());
     cmdLine += L" --updated-version " + quoteWindowsCommandLineArg(utf8ToWide(staged.version));
 
     std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
@@ -1239,18 +1270,22 @@ UpdateLaunchResult WinUpdateService::launchStagedUpdater(
         FALSE,
         0,
         nullptr,
-        staged.stagedRootDir.c_str(),
+        normStagedRoot.c_str(),
         &si,
         &pi);
     if (!ok) {
+        const DWORD winErr = ::GetLastError();
         res.errorKind = UpdateErrorKind::LaunchHelperFailed;
-        res.errorDetail = "CreateProcessW failed: " + std::to_string(::GetLastError());
+        res.errorDetail = "CreateProcessW failed: " + std::to_string(winErr);
+        appendUpdateDiagnosticsLog("launch_updater_error detail=" + res.errorDetail);
         return res;
     }
 
+    const DWORD childPid = pi.dwProcessId;
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
     res.ok = true;
+    appendUpdateDiagnosticsLog("launch_updater_ok childPid=" + std::to_string(childPid));
     return res;
 }
 

@@ -33,6 +33,7 @@ struct InlineTextKeyRoutingInput {
     bool isCtrlOnly = false;
     bool hasActiveStyleBarNumericInput = false;
     bool hasActiveOcrPanel = false;
+    bool hasActiveOcrPanelPopup = false;
 };
 
 // Pure key-routing policy for CaptureController::eventFilter(QEvent::KeyPress).
@@ -55,6 +56,9 @@ struct InlineTextKeyRoutingInput {
 
     if (!in.hasActiveInlineText) {
         if (in.hasActiveOcrPanel) {
+            if (in.hasActiveOcrPanelPopup) {
+                return CaptureKeyRouteDecision::PassToWidget;
+            }
             if (in.isEscape) {
                 return CaptureKeyRouteDecision::CloseOcrPanel;
             }

@@ -36,6 +36,9 @@ TrayController::TrayController(core::AppSettings& settings,
                                HotkeyCoordinator& hotkeyCoordinator,
                                platform::IStartupManager& startupManager,
                                platform::IUpdateService& updateService,
+                               platform::IScrollHelper& scrollHelper,
+                               platform::ISecretProtector& secretProtector,
+                               platform::ITranslationService& translationService,
                                std::filesystem::path installDir,
                                std::function<bool()> isCaptureActiveFn,
                                QObject* parent)
@@ -45,6 +48,9 @@ TrayController::TrayController(core::AppSettings& settings,
       hotkeyCoordinator_(hotkeyCoordinator),
       startupManager_(startupManager),
       updateService_(updateService),
+      scrollHelper_(scrollHelper),
+      secretProtector_(secretProtector),
+      translationService_(translationService),
       installDir_(std::move(installDir)),
       isCaptureActiveFn_(std::move(isCaptureActiveFn)),
       trayIcon_(this) {
@@ -280,6 +286,14 @@ void TrayController::updateActionLabels() {
 }
 
 void TrayController::onSettingsTriggered() {
+    openSettingsAtTab(static_cast<int>(SettingsDialog::SettingsTab::GeneralAndHotkeys));
+}
+
+void TrayController::openTranslationSettings() {
+    openSettingsAtTab(static_cast<int>(SettingsDialog::SettingsTab::Translation));
+}
+
+void TrayController::openSettingsAtTab(int tabIndex) {
     // Do not open Settings behind an active fullscreen capture overlay.
     if (isCaptureActiveFn_ && isCaptureActiveFn_()) {
         return;
@@ -289,8 +303,12 @@ void TrayController::onSettingsTriggered() {
     }
 
     if (!settingsDialog_) {
-        settingsDialog_ =
-            new SettingsDialog(settings_, localization_, hotkeyCoordinator_, startupManager_);
+        settingsDialog_ = new SettingsDialog(settings_,
+                                             localization_,
+                                             hotkeyCoordinator_,
+                                             startupManager_,
+                                             secretProtector_,
+                                             translationService_);
         settingsDialog_->setAttribute(Qt::WA_DeleteOnClose, true);
         connect(settingsDialog_,
                 &SettingsDialog::captureShortcutsChanged,
@@ -304,7 +322,12 @@ void TrayController::onSettingsTriggered() {
                 &SettingsDialog::checkForUpdatesRequested,
                 this,
                 &TrayController::openCheckForUpdates);
+        connect(settingsDialog_,
+                &SettingsDialog::translationSettingsChanged,
+                this,
+                &TrayController::translationSettingsChanged);
     }
+    settingsDialog_->selectTab(static_cast<SettingsDialog::SettingsTab>(tabIndex));
     settingsDialog_->show();
     settingsDialog_->raise();
     settingsDialog_->activateWindow();
@@ -316,7 +339,8 @@ void TrayController::openUserGuide() {
     }
 
     if (!userGuideDialog_) {
-        userGuideDialog_ = new UserGuideDialog(settings_, localization_, hotkeyCoordinator_);
+        userGuideDialog_ = new UserGuideDialog(
+            settings_, localization_, hotkeyCoordinator_, &scrollHelper_);
         connect(userGuideDialog_,
                 &UserGuideDialog::tryCaptureNowRequested,
                 this,
@@ -376,10 +400,11 @@ void TrayController::startSilentStartupUpdateCheck() {
     const std::string currentVer(core::kAppVersion);
     const QString skippedVer = settings_.skippedUpdateVersion();
     QPointer<TrayController> self(this);
+    platform::IUpdateService* updateService = &updateService_;
 
-    QThreadPool::globalInstance()->start([this, self, cancelToken, currentVer, skippedVer]() {
+    QThreadPool::globalInstance()->start([updateService, self, cancelToken, currentVer, skippedVer]() {
         const platform::UpdateCheckResult res =
-            updateService_.checkLatestRelease(currentVer, *cancelToken);
+            updateService->checkLatestRelease(currentVer, *cancelToken);
 
         // Silent on offline/network errors, rate limits, up-to-date, or skipped version.
         if (!res.ok || !res.updateAvailable) {
@@ -425,6 +450,11 @@ void TrayController::showUpdateLaunchError(const QString& detail) {
     }
 }
 
+void TrayController::prepareForUpdateRestart() {
+    closeOpenDialogs();
+    trayIcon_.hide();
+}
+
 void TrayController::cancelBackgroundUpdateTasks() {
     if (startupCheckCancelFlag_) {
         startupCheckCancelFlag_->store(true, std::memory_order_relaxed);
@@ -443,6 +473,7 @@ void TrayController::onTrayMessageClicked() {
 void TrayController::closeOpenDialogs() {
     cancelBackgroundUpdateTasks();
     if (updateDialog_) {
+        updateDialog_->allowCloseForRestart();
         updateDialog_->close();
         updateDialog_.clear();
     }

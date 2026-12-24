@@ -3,8 +3,10 @@
 #include "core/capture/FloatingUiPlacement.h"
 #include "core/config/AppSettings.h"
 #include "core/i18n/TranslationCatalog.h"
+#include "platform/ISecretProtector.h"
 #include "ui/ClipboardFileHelper.h"
 #include "ui/LocalizationManager.h"
+#include "ui/TranslationUiHelper.h"
 
 #include <QClipboard>
 #include <QCloseEvent>
@@ -17,6 +19,7 @@
 #include <QHideEvent>
 #include <QLabel>
 #include <QMetaObject>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -68,22 +71,27 @@ int countUnicodeCodePoints(const QString& text) noexcept {
 OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
                                  LocalizationManager& localization,
                                  platform::IOcrService& ocrService,
+                                 platform::ISecretProtector& secretProtector,
+                                 platform::ITranslationService& translationService,
                                  QWidget* parent)
     : QDialog(parent),
       settings_(settings),
       localization_(localization),
       ocrService_(ocrService),
-      selectedLanguageTag_(settings.ocrLanguageTag()) {
+      secretProtector_(secretProtector),
+      translationService_(translationService),
+      selectedLanguageTag_(settings.ocrLanguageTag()),
+      targetLanguage_(settings.translationTargetLanguage()) {
     setWindowFlags((windowFlags() & ~Qt::WindowContextHelpButtonHint) | Qt::Window);
     setModal(false);
-    setMinimumSize(440, 300);
-    resize(560, 400);
+    setMinimumSize(460, 320);
+    resize(580, 420);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 14, 16, 14);
-    root->setSpacing(10);
+    root->setSpacing(9);
 
-    // Top row: OCR language selector
+    // Top row: OCR language selector + engine badge
     auto* topRow = new QHBoxLayout();
     topRow->setSpacing(8);
 
@@ -93,8 +101,6 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
     languageCombo_ = new QComboBox(this);
     languageCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     languageCombo_->setMinimumContentsLength(20);
-    // Safeguard 2: connect strictly to activated() (user-initiated changes only),
-    // never currentIndexChanged(), so programmatic population never re-triggers OCR.
     connect(languageCombo_,
             QOverload<int>::of(&QComboBox::activated),
             this,
@@ -107,7 +113,7 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
 
     root->addLayout(topRow);
 
-    // Center: editable text area for easy full or partial copying
+    // Original OCR editable text area
     textEdit_ = new QPlainTextEdit(this);
     textEdit_->setReadOnly(false);
     textEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
@@ -118,7 +124,80 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
     connect(textEdit_, &QPlainTextEdit::textChanged, this, &OcrResultDialog::updateActionButtons);
     root->addWidget(textEdit_, 1);
 
-    // Status / error banner
+    // Form A Translation control bar: [Target:] [Combo] [Translate] [Translation Settings...]
+    auto* transBar = new QHBoxLayout();
+    transBar->setContentsMargins(0, 0, 0, 0);
+    transBar->setSpacing(8);
+
+    targetLangLabel_ = new QLabel(this);
+    transBar->addWidget(targetLangLabel_);
+
+    targetLangCombo_ = new QComboBox(this);
+    targetLangCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    targetLangCombo_->setMinimumContentsLength(14);
+    connect(targetLangCombo_,
+            QOverload<int>::of(&QComboBox::activated),
+            this,
+            &OcrResultDialog::onTargetLanguageActivated);
+    transBar->addWidget(targetLangCombo_, 1);
+
+    translateButton_ = new QPushButton(this);
+    translateButton_->setAutoDefault(false);
+    connect(translateButton_, &QPushButton::clicked, this, &OcrResultDialog::startTranslation);
+    transBar->addWidget(translateButton_);
+
+    translationSettingsButton_ = new QPushButton(this);
+    translationSettingsButton_->setAutoDefault(false);
+    connect(translationSettingsButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::openTranslationSettingsRequested);
+    transBar->addWidget(translationSettingsButton_);
+
+    root->addLayout(transBar);
+
+    // Expandable Form A Translation Section (hidden until Translate is triggered)
+    translationSection_ = new QWidget(this);
+    translationSection_->setVisible(false);
+    auto* transLayout = new QVBoxLayout(translationSection_);
+    transLayout->setContentsMargins(0, 2, 0, 0);
+    transLayout->setSpacing(6);
+
+    auto* transHeader = new QHBoxLayout();
+    transHeader->setContentsMargins(0, 0, 0, 0);
+    transHeader->setSpacing(8);
+
+    translationTitleLabel_ = new QLabel(translationSection_);
+    QFont boldFont = translationTitleLabel_->font();
+    boldFont.setBold(true);
+    translationTitleLabel_->setFont(boldFont);
+    transHeader->addWidget(translationTitleLabel_, 1);
+
+    copyTranslationButton_ = new QPushButton(translationSection_);
+    copyTranslationButton_->setAutoDefault(false);
+    connect(copyTranslationButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::copyTranslatedText);
+    transHeader->addWidget(copyTranslationButton_);
+
+    transLayout->addLayout(transHeader);
+
+    translationEdit_ = new QPlainTextEdit(translationSection_);
+    translationEdit_->setReadOnly(true);
+    translationEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    translationEdit_->setFont(editorFont);
+    transLayout->addWidget(translationEdit_, 1);
+
+    translationStatusLabel_ = new QLabel(translationSection_);
+    translationStatusLabel_->setWordWrap(true);
+    translationStatusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    translationStatusLabel_->setVisible(false);
+    transLayout->addWidget(translationStatusLabel_);
+
+    root->addWidget(translationSection_, 1);
+
+    // OCR Status / error banner
     statusLabel_ = new QLabel(this);
     statusLabel_->setWordWrap(true);
     statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -164,6 +243,7 @@ void OcrResultDialog::startRecognition(QImage image,
                                        QScreen* targetScreen) {
     sourceImage_ = std::move(image);
     selectedLanguageTag_ = settings_.ocrLanguageTag();
+    targetLanguage_ = settings_.translationTargetLanguage();
 
     if (const auto cached = ocrService_.availableLanguages(); !cached.empty()) {
         availableLanguages_ = cached;
@@ -171,6 +251,9 @@ void OcrResultDialog::startRecognition(QImage image,
     }
 
     populateLanguageCombo();
+    populateTargetLanguageCombo(targetLangCombo_, localization_, targetLanguage_);
+    cancelTranslation();
+    clearTranslation(true);
     positionForAnchorOrScreen(anchorLogicalRect, targetScreen);
 
     if (isMinimized()) {
@@ -182,6 +265,17 @@ void OcrResultDialog::startRecognition(QImage image,
     activateWindow();
 
     runOcrForCurrentImage();
+}
+
+void OcrResultDialog::onTranslationSettingsUpdated() {
+    targetLanguage_ = settings_.translationTargetLanguage();
+    populateTargetLanguageCombo(targetLangCombo_, localization_, targetLanguage_);
+    if (translationStatusKind_ == TranslationStatusKind::Error &&
+        lastTranslationError_.errorKind == platform::TranslationErrorKind::NotConfigured) {
+        translationStatusKind_ = TranslationStatusKind::Idle;
+        lastTranslationError_ = {};
+        updateTranslationLabels();
+    }
 }
 
 void OcrResultDialog::closeEvent(QCloseEvent* event) {
@@ -197,6 +291,9 @@ void OcrResultDialog::hideEvent(QHideEvent* event) {
 }
 
 void OcrResultDialog::releaseResources() {
+    cancelTranslation();
+    clearTranslation(true);
+
     requestGeneration_ = ocrService_.nextRequestGeneration();
     if (ocrInFlight_) {
         ocrInFlight_ = false;
@@ -205,6 +302,9 @@ void OcrResultDialog::releaseResources() {
     isRecognizing_ = false;
     if (statusKind_ == StatusKind::Recognizing) {
         statusKind_ = StatusKind::Idle;
+    }
+    if (textEdit_ != nullptr) {
+        textEdit_->clear();
     }
     sourceImage_ = QImage();
     ocrService_.releaseIdleResources();
@@ -263,6 +363,9 @@ void OcrResultDialog::positionForAnchorOrScreen(const QRect& anchorLogicalRect,
 }
 
 void OcrResultDialog::runOcrForCurrentImage() {
+    cancelTranslation();
+    clearTranslation(true);
+
     const std::uint64_t gen = ocrService_.nextRequestGeneration();
     requestGeneration_ = gen;
     ocrInFlight_ = true;
@@ -370,7 +473,6 @@ void OcrResultDialog::onLanguageActivated(int index) {
         isAutoTag(chosenTag) ? std::string(core::AppSettings::kDefaultOcrLanguageTag) : chosenTag;
     settings_.setOcrLanguageTag(selectedLanguageTag_);
 
-    // Rebuild combo cleanly so any temporary unavailable-tag entry disappears once switched away.
     populateLanguageCombo();
 
     if (!sourceImage_.isNull()) {
@@ -379,7 +481,6 @@ void OcrResultDialog::onLanguageActivated(int index) {
 }
 
 void OcrResultDialog::populateLanguageCombo() {
-    // Safeguard 2: block signals during all programmatic population & retranslation updates.
     const QSignalBlocker blocker(languageCombo_);
     languageCombo_->clear();
 
@@ -405,9 +506,6 @@ void OcrResultDialog::populateLanguageCombo() {
         }
     }
 
-    // Safeguard 3: portable missing-tag resilience. If settings.ini carries a tag not installed
-    // on this machine, keep all installed languages selectable above and append the missing tag
-    // clearly labeled so the user can switch in one click.
     if (!wantAuto && selectedIndex == 0) {
         const QString tagQ = QString::fromUtf8(
             selectedLanguageTag_.data(), static_cast<qsizetype>(selectedLanguageTag_.size()));
@@ -442,28 +540,213 @@ void OcrResultDialog::copyAllAndClose() {
     close();
 }
 
+void OcrResultDialog::onTargetLanguageActivated(int index) {
+    if (index < 0 || index >= targetLangCombo_->count()) {
+        return;
+    }
+    const auto chosen =
+        static_cast<core::TranslationTargetLanguage>(targetLangCombo_->itemData(index).toInt());
+    if (chosen == targetLanguage_) {
+        return;
+    }
+    targetLanguage_ = chosen;
+    settings_.setTranslationTargetLanguage(targetLanguage_);
+}
+
+void OcrResultDialog::startTranslation() {
+    const std::string sourceUtf8 = textEdit_->toPlainText().trimmed().toStdString();
+    if (sourceUtf8.empty()) {
+        return;
+    }
+
+    cancelTranslation();
+
+    const std::uint64_t gen = translationService_.nextRequestGeneration();
+    bool configured = false;
+    platform::TranslationRequest req = buildTranslationRequestFromSettings(
+        settings_.translationSettings(),
+        secretProtector_,
+        sourceUtf8,
+        targetLanguage_,
+        gen,
+        configured);
+
+    translationSection_->setVisible(true);
+    ensureExpandedHeight();
+    translationEdit_->clear();
+    hasResolvedTarget_ = false;
+    lastTranslationError_ = {};
+
+    if (!configured) {
+        isTranslating_ = false;
+        translationStatusKind_ = TranslationStatusKind::Error;
+        lastTranslationError_.errorKind = platform::TranslationErrorKind::NotConfigured;
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    translationRequestGeneration_ = gen;
+    translationInFlight_ = true;
+    isTranslating_ = true;
+    translationStatusKind_ = TranslationStatusKind::Translating;
+    updateTranslationLabels();
+    updateActionButtons();
+
+    QPointer<OcrResultDialog> self(this);
+    translationService_.translateAsync(
+        std::move(req),
+        [self](std::uint64_t finishedGen, platform::TranslationResult result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, finishedGen, res = std::move(result)]() mutable {
+                    if (self) {
+                        self->handleTranslationFinished(finishedGen, std::move(res));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void OcrResultDialog::handleTranslationFinished(std::uint64_t generation,
+                                                platform::TranslationResult result) {
+    if (generation == translationRequestGeneration_) {
+        translationInFlight_ = false;
+    }
+    if (generation != translationRequestGeneration_ || !isVisible()) {
+        return;
+    }
+
+    isTranslating_ = false;
+    if (result.ok) {
+        hasResolvedTarget_ = true;
+        resolvedTargetLanguage_ = result.resolvedTargetLanguage;
+        translationEdit_->setPlainText(QString::fromUtf8(
+            result.translatedText.data(),
+            static_cast<qsizetype>(result.translatedText.size())));
+        translationStatusKind_ = TranslationStatusKind::Done;
+        lastTranslationError_ = {};
+    } else if (result.errorKind == platform::TranslationErrorKind::Cancelled) {
+        translationStatusKind_ = TranslationStatusKind::Idle;
+    } else {
+        hasResolvedTarget_ = false;
+        translationEdit_->clear();
+        translationStatusKind_ = TranslationStatusKind::Error;
+        lastTranslationError_ = result;
+    }
+
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void OcrResultDialog::cancelTranslation() {
+    if (translationInFlight_ && translationRequestGeneration_ != 0) {
+        translationService_.cancelPending(translationRequestGeneration_);
+    }
+    translationInFlight_ = false;
+    isTranslating_ = false;
+    translationRequestGeneration_ = 0;
+}
+
+void OcrResultDialog::clearTranslation(bool collapseSection) {
+    isTranslating_ = false;
+    hasResolvedTarget_ = false;
+    translationStatusKind_ = TranslationStatusKind::Idle;
+    lastTranslationError_ = {};
+    if (translationEdit_ != nullptr) {
+        translationEdit_->clear();
+    }
+    if (collapseSection && translationSection_ != nullptr) {
+        translationSection_->setVisible(false);
+    }
+    updateTranslationLabels();
+}
+
+void OcrResultDialog::copyTranslatedText() {
+    const QString text = translationEdit_->toPlainText();
+    if (text.isEmpty()) {
+        return;
+    }
+
+    (void)ClipboardFileHelper::advanceClipboardGeneration();
+    if (QClipboard* cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+    }
+
+    translationStatusKind_ = TranslationStatusKind::Copied;
+    updateTranslationLabels();
+}
+
+void OcrResultDialog::ensureExpandedHeight() {
+    constexpr int kMinExpandedHeight = 560;
+    if (height() >= kMinExpandedHeight) {
+        return;
+    }
+    QScreen* screen = windowHandle() != nullptr && windowHandle()->screen() != nullptr
+                          ? windowHandle()->screen()
+                          : QGuiApplication::primaryScreen();
+    int targetH = kMinExpandedHeight;
+    if (screen != nullptr) {
+        const QRect avail = screen->availableGeometry();
+        targetH = std::min(targetH, std::max(360, avail.height() - 48));
+        resize(width(), targetH);
+        if (y() + targetH > avail.bottom() - 8) {
+            move(x(), std::max(avail.top() + 8, avail.bottom() - targetH - 8));
+        }
+    } else {
+        resize(width(), targetH);
+    }
+}
+
 void OcrResultDialog::updateActionButtons() {
-    // Safeguard 3: disable Copy All / Copy & Close while busy or when editor has no text.
-    const bool canCopy = !isRecognizing_ && !textEdit_->toPlainText().trimmed().isEmpty();
+    const bool hasSource = !textEdit_->toPlainText().trimmed().isEmpty();
+    const bool canCopy = !isRecognizing_ && hasSource;
     copyAllButton_->setEnabled(canCopy);
     copyAndCloseButton_->setEnabled(canCopy);
+
+    if (translateButton_ != nullptr) {
+        translateButton_->setEnabled(!isRecognizing_ && !isTranslating_ && hasSource);
+        translateButton_->setText(localization_.tr(
+            isTranslating_ ? core::TextKey::TranslationButtonTranslating
+                           : core::TextKey::TranslationButtonTranslate));
+    }
+    if (copyTranslationButton_ != nullptr) {
+        const bool hasTranslated =
+            !isTranslating_ && translationEdit_ != nullptr &&
+            !translationEdit_->toPlainText().trimmed().isEmpty();
+        copyTranslationButton_->setEnabled(hasTranslated);
+    }
 }
 
 void OcrResultDialog::updateEngineTag() {
     if (engineBadge_ == nullptr) {
         return;
     }
+    const bool darkBg = palette().color(QPalette::Window).lightness() < 128;
     if (activeEngine_ == platform::OcrEngineKind::RapidOcr) {
         engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagRapid));
-        engineBadge_->setStyleSheet(QStringLiteral(
-            "QLabel { background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; "
-            "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
+        engineBadge_->setStyleSheet(
+            darkBg
+                ? QStringLiteral(
+                      "QLabel { background-color: #1E3A8A; color: #DBEAFE; border: 1px solid #3B82F6; "
+                      "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }")
+                : QStringLiteral(
+                      "QLabel { background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; "
+                      "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
         engineBadge_->setVisible(true);
     } else if (activeEngine_ == platform::OcrEngineKind::WindowsOcr) {
         engineBadge_->setText(localization_.tr(core::TextKey::OcrEngineTagWindows));
-        engineBadge_->setStyleSheet(QStringLiteral(
-            "QLabel { background-color: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; "
-            "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
+        engineBadge_->setStyleSheet(
+            darkBg
+                ? QStringLiteral(
+                      "QLabel { background-color: #334155; color: #E2E8F0; border: 1px solid #475569; "
+                      "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }")
+                : QStringLiteral(
+                      "QLabel { background-color: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; "
+                      "border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }"));
         engineBadge_->setVisible(true);
     } else {
         engineBadge_->setVisible(false);
@@ -532,16 +815,75 @@ void OcrResultDialog::updateStatusLabel() {
     }
 }
 
+void OcrResultDialog::updateTranslationLabels() {
+    if (translationTitleLabel_ != nullptr) {
+        if (hasResolvedTarget_) {
+            translationTitleLabel_->setText(
+                localization_.tr(core::TextKey::TranslationPaneTitle)
+                    .arg(targetLanguageDisplayName(localization_, resolvedTargetLanguage_)));
+        } else {
+            translationTitleLabel_->setText(
+                localization_.tr(core::TextKey::TranslationPaneTitlePlain));
+        }
+    }
+
+    if (translationStatusLabel_ == nullptr) {
+        return;
+    }
+
+    switch (translationStatusKind_) {
+    case TranslationStatusKind::Idle:
+        translationStatusLabel_->clear();
+        translationStatusLabel_->setVisible(false);
+        return;
+    case TranslationStatusKind::Translating:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusTranslating));
+        translationStatusLabel_->setStyleSheet(QString());
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::Done:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusDone)
+                .arg(targetLanguageDisplayName(localization_, resolvedTargetLanguage_)));
+        translationStatusLabel_->setStyleSheet(QString());
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::Copied:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusCopied));
+        translationStatusLabel_->setStyleSheet(QStringLiteral("color: #16A34A; font-weight: 500;"));
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::Error:
+        translationStatusLabel_->setText(
+            formatTranslationError(localization_, lastTranslationError_, false));
+        translationStatusLabel_->setStyleSheet(QStringLiteral("color: #DC2626; font-weight: 500;"));
+        translationStatusLabel_->setVisible(true);
+        return;
+    }
+}
+
 void OcrResultDialog::retranslateUi() {
     setWindowTitle(localization_.tr(core::TextKey::OcrWindowTitle));
     languageLabel_->setText(localization_.tr(core::TextKey::OcrLanguageLabel));
     populateLanguageCombo();
     textEdit_->setPlaceholderText(localization_.tr(core::TextKey::OcrTextPlaceholder));
+
+    targetLangLabel_->setText(localization_.tr(core::TextKey::TranslationTargetLabel));
+    populateTargetLanguageCombo(targetLangCombo_, localization_, targetLanguage_);
+    translationSettingsButton_->setText(
+        localization_.tr(core::TextKey::TranslationButtonSettings));
+    copyTranslationButton_->setText(localization_.tr(core::TextKey::TranslationButtonCopy));
+    translationEdit_->setPlaceholderText(localization_.tr(core::TextKey::TranslationPlaceholder));
+
     copyAllButton_->setText(localization_.tr(core::TextKey::OcrButtonCopyAll));
     copyAndCloseButton_->setText(localization_.tr(core::TextKey::OcrButtonCopyAndClose));
     closeButton_->setText(localization_.tr(core::TextKey::QtButtonClose));
     updateEngineTag();
     updateStatusLabel();
+    updateTranslationLabels();
+    updateActionButtons();
 }
 
 } // namespace aidiediepaste::ui

@@ -23,7 +23,10 @@ class AppSettings;
 }
 
 namespace aidiediepaste::platform {
+class IScrollHelper;
+class ISecretProtector;
 class IStartupManager;
+class ITranslationService;
 }
 
 namespace aidiediepaste::ui {
@@ -44,6 +47,9 @@ public:
                    HotkeyCoordinator& hotkeyCoordinator,
                    platform::IStartupManager& startupManager,
                    platform::IUpdateService& updateService,
+                   platform::IScrollHelper& scrollHelper,
+                   platform::ISecretProtector& secretProtector,
+                   platform::ITranslationService& translationService,
                    std::filesystem::path installDir,
                    std::function<bool()> isCaptureActiveFn,
                    QObject* parent = nullptr);
@@ -55,10 +61,12 @@ public:
     void setDelayedCaptureState(bool active, int remainingSeconds);
     void refreshDelayedCaptureMenu();
     void openUserGuide();
+    void openTranslationSettings();
     void openCheckForUpdates();
     void openUpdateDialogWithRelease(const core::UpdateReleaseInfo& release);
     void startSilentStartupUpdateCheck();
     void showUpdateLaunchError(const QString& detail);
+    void prepareForUpdateRestart();
     void cancelBackgroundUpdateTasks();
     void closeOpenDialogs();
     void showNotification(const QString& title,
@@ -74,6 +82,7 @@ signals:
     void togglePinsRequested();
     void closeAllPinsRequested();
     void captureShortcutsChanged(const core::CaptureShortcutSet& shortcuts);
+    void translationSettingsChanged();
     void updateRestartRequested(const aidiediepaste::platform::UpdateStageResult& staged);
 
 private:
@@ -82,6 +91,7 @@ private:
     void retranslateUi();
 
     void onSettingsTriggered();
+    void openSettingsAtTab(int tabIndex);
     void onAboutTriggered();
     void onExitTriggered();
     void onTrayMessageClicked();
@@ -93,6 +103,9 @@ private:
     HotkeyCoordinator& hotkeyCoordinator_;
     platform::IStartupManager& startupManager_;
     platform::IUpdateService& updateService_;
+    platform::IScrollHelper& scrollHelper_;
+    platform::ISecretProtector& secretProtector_;
+    platform::ITranslationService& translationService_;
     std::filesystem::path installDir_;
     std::function<bool()> isCaptureActiveFn_;
 

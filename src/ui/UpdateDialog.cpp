@@ -113,6 +113,7 @@ UpdateDialog::UpdateDialog(core::AppSettings& settings,
 
     statusDetailLabel_ = new QLabel(this);
     statusDetailLabel_->setWordWrap(true);
+    statusDetailLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusDetailLabel_->hide();
     root->addWidget(statusDetailLabel_);
 
@@ -186,15 +187,17 @@ void UpdateDialog::startManualCheck() {
     lastErrorKind_ = platform::UpdateErrorKind::None;
     lastHttpStatusCode_ = 0;
     lastErrorDetail_.clear();
+    allowRestartClose_ = false;
     state_ = UiState::Checking;
     applyStateUi();
 
     QPointer<UpdateDialog> self(this);
+    platform::IUpdateService* updateService = &updateService_;
     const std::string currentVer(core::kAppVersion);
 
-    QThreadPool::globalInstance()->start([this, self, cancelToken, currentVer]() {
+    QThreadPool::globalInstance()->start([updateService, self, cancelToken, currentVer]() {
         const platform::UpdateCheckResult res =
-            updateService_.checkLatestRelease(currentVer, *cancelToken);
+            updateService->checkLatestRelease(currentVer, *cancelToken);
 
         QMetaObject::invokeMethod(
             self,
@@ -233,6 +236,7 @@ void UpdateDialog::showPreFetchedRelease(const core::UpdateReleaseInfo& release)
     lastErrorKind_ = platform::UpdateErrorKind::None;
     lastHttpStatusCode_ = 0;
     lastErrorDetail_.clear();
+    allowRestartClose_ = false;
 
     std::string writeReason;
     installDirWritable_ = updateService_.isInstallDirectoryWritable(installDir_, writeReason);
@@ -261,13 +265,15 @@ void UpdateDialog::startDownloadAndStage() {
     const core::UpdateReleaseInfo releaseCopy = currentRelease_;
 
     lastProgress_ = {platform::UpdateStagePhase::FetchingChecksums, 0, releaseCopy.zipSizeBytes};
+    allowRestartClose_ = false;
     state_ = UiState::Working;
     applyStateUi();
 
     QPointer<UpdateDialog> self(this);
+    platform::IUpdateService* updateService = &updateService_;
 
-    QThreadPool::globalInstance()->start([this, self, cancelToken, releaseCopy]() {
-        const platform::UpdateStageResult stageRes = updateService_.downloadVerifyAndStage(
+    QThreadPool::globalInstance()->start([updateService, self, cancelToken, releaseCopy]() {
+        const platform::UpdateStageResult stageRes = updateService->downloadVerifyAndStage(
             releaseCopy,
             *cancelToken,
             [self, cancelToken](const platform::UpdateDownloadProgress& prog) {
@@ -313,11 +319,16 @@ void UpdateDialog::startDownloadAndStage() {
 }
 
 void UpdateDialog::showLaunchError(const QString& detail) {
+    allowRestartClose_ = false;
     lastErrorKind_ = platform::UpdateErrorKind::LaunchHelperFailed;
     lastHttpStatusCode_ = 0;
     lastErrorDetail_ = detail;
     state_ = UiState::Error;
     applyStateUi();
+}
+
+void UpdateDialog::allowCloseForRestart() noexcept {
+    allowRestartClose_ = true;
 }
 
 void UpdateDialog::changeEvent(QEvent* event) {
@@ -328,12 +339,30 @@ void UpdateDialog::changeEvent(QEvent* event) {
 }
 
 void UpdateDialog::closeEvent(QCloseEvent* event) {
+    if (state_ == UiState::Restarting) {
+        // Never block programmatic closes (QCoreApplication::quit() -> tryCloseAllWindows(),
+        // TrayController::closeOpenDialogs(), or explicit prepareForUpdateRestart()).
+        // Note: QDialog::closeEvent() routes through reject() and calls event->ignore() if
+        // reject() returns early, which would abort QCoreApplication::quit() completely!
+        if (allowRestartClose_ || (event != nullptr && !event->spontaneous())) {
+            cancelActiveWorker();
+            if (event != nullptr) {
+                event->accept();
+            }
+            QWidget::closeEvent(event);
+            return;
+        }
+        if (event != nullptr) {
+            event->ignore();
+        }
+        return;
+    }
     cancelActiveWorker();
     QDialog::closeEvent(event);
 }
 
 void UpdateDialog::reject() {
-    if (state_ == UiState::Restarting) {
+    if (state_ == UiState::Restarting && !allowRestartClose_) {
         return;
     }
     cancelActiveWorker();
@@ -506,6 +535,10 @@ void UpdateDialog::applyStateUi() {
         titleLabel_->setText(localization_.tr(core::TextKey::UpdateErrorTitle));
         subtitleLabel_->setText(formatUpdateError(lastErrorKind_, lastHttpStatusCode_));
         subtitleLabel_->show();
+        if (!lastErrorDetail_.isEmpty()) {
+            statusDetailLabel_->setText(lastErrorDetail_);
+            statusDetailLabel_->show();
+        }
 
         openPageButton_->setText(localization_.tr(core::TextKey::UpdateButtonOpenReleasesBrowser));
         openPageButton_->show();

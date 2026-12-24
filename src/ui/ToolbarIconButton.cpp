@@ -180,6 +180,21 @@ void ToolbarIconButton::drawIcon(QPainter& painter,
         break;
     }
 
+    case ToolbarIconKind::Brush: {
+        // Crisp diagonal pen/brush silhouette with fine tip at bottom-left and ferrule divider.
+        QPainterPath penBody;
+        penBody.moveTo(pt(11.1, 2.7));
+        penBody.lineTo(pt(13.3, 4.9));
+        penBody.lineTo(pt(6.3, 11.9));
+        penBody.lineTo(pt(3.1, 12.9));
+        penBody.lineTo(pt(4.1, 9.7));
+        penBody.closeSubpath();
+        painter.drawPath(penBody);
+
+        painter.drawLine(pt(9.4, 4.4), pt(11.6, 6.6));
+        break;
+    }
+
     case ToolbarIconKind::Text: {
         QPainterPath topBar;
         topBar.moveTo(pt(3.4, 4.7));

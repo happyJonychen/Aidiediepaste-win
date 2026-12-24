@@ -4,6 +4,7 @@
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
 #include "platform/IPinWindowHelper.h"
+#include "platform/ISecretProtector.h"
 #include "platform/ISubElementDetector.h"
 #include "platform/IWindowDetector.h"
 #include "ui/ActionTooltip.h"
@@ -13,15 +14,18 @@
 #include "ui/CaptureOcrPanel.h"
 #include "ui/CaptureOverlayWidget.h"
 #include "ui/CaptureShortcutQt.h"
+#include "ui/CaptureToolbarTheme.h"
 #include "ui/ClipboardFileHelper.h"
 #include "ui/ImageSaveHelper.h"
 #include "ui/InlineTextEditor.h"
 #include "ui/LocalizationManager.h"
 #include "ui/MosaicCache.h"
 #include "ui/QtScreenUtils.h"
+#include "ui/TranslationUiHelper.h"
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -45,6 +49,8 @@ namespace {
 
 constexpr int kTrayMenuDismissDelayMs = 180;
 constexpr int kMosaicPointThinningSq = 4; // >= 2 physical px between consecutive brush points
+constexpr int kWheelCoalesceWindowMs = 1200;
+constexpr int kWheelSettingsSaveDebounceMs = 250;
 
 } // namespace
 
@@ -56,6 +62,8 @@ CaptureController::CaptureController(core::AppSettings& settings,
                                      platform::IClipboardService& clipboard,
                                      platform::IPinWindowHelper& pinHelper,
                                      platform::IOcrService& ocrService,
+                                     platform::ISecretProtector& secretProtector,
+                                     platform::ITranslationService& translationService,
                                      QObject* parent)
     : QObject(parent),
       settings_(settings),
@@ -65,9 +73,16 @@ CaptureController::CaptureController(core::AppSettings& settings,
       subElementDetector_(subElementDetector),
       clipboard_(clipboard),
       pinHelper_(pinHelper),
-      ocrService_(ocrService) {
+      ocrService_(ocrService),
+      secretProtector_(secretProtector),
+      translationService_(translationService) {
     loadAnnotationPreferences();
     loadCaptureShortcuts();
+    wheelSettingsSaveTimer_.setSingleShot(true);
+    connect(&wheelSettingsSaveTimer_,
+            &QTimer::timeout,
+            this,
+            &CaptureController::flushPendingWheelSettings);
     connect(&localization_, &LocalizationManager::languageChanged, this, [this]() {
         if (session_.isActive() && historyNav_.isViewingHistory()) {
             updateHistoryBadgeToOverlays();
@@ -171,6 +186,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     isEditingAnnotation_ = false;
     editingAnnotationHandle_ = core::AnnotationHandle::None;
     editingOriginalItem_.reset();
+    resetWheelEditState();
     historyNav_.resetToLive();
     sessionDrafts_.clear();
     liveCapturedImages_.clear();
@@ -257,6 +273,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
                 &CaptureOverlayWidget::pointerDoubleClicked,
                 this,
                 &CaptureController::onPointerDoubleClicked);
+        connect(overlay,
+                &CaptureOverlayWidget::wheelScrolled,
+                this,
+                &CaptureController::onOverlayWheel);
         connect(overlay,
                 &CaptureOverlayWidget::inlineTextCommitRequested,
                 this,
@@ -462,6 +482,8 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
 
 void CaptureController::endSession() {
     cancelPendingSubElementScan();
+    flushPendingWheelSettings();
+    resetWheelEditState();
 
     if (appFilterInstalled_ && qApp != nullptr) {
         qApp->removeEventFilter(this);
@@ -478,6 +500,7 @@ void CaptureController::endSession() {
     isEditingAnnotation_ = false;
     editingAnnotationHandle_ = core::AnnotationHandle::None;
     editingOriginalItem_.reset();
+    resetWheelEditState();
     activeTool_ = core::AnnotationTool::None;
 
     if (tooltip_) {
@@ -486,6 +509,7 @@ void CaptureController::endSession() {
         tooltip_.clear();
     }
 
+    cancelCaptureTranslation();
     if (ocrPanel_) {
         ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
         if (captureOcrInFlight_) {
@@ -649,6 +673,7 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+    clearAllWheelIndicators();
 
     const auto* keyEvent = static_cast<const QKeyEvent*>(event);
     const Qt::KeyboardModifiers mods = keyEvent->modifiers();
@@ -691,6 +716,7 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             .isCtrlOnly = (cleanMods == Qt::ControlModifier),
             .hasActiveStyleBarNumericInput = hasNumericInput,
             .hasActiveOcrPanel = hasOcrPanel,
+            .hasActiveOcrPanelPopup = hasOcrPanel && ocrPanel_->hasOpenComboPopup(),
         });
 
     switch (decision) {
@@ -918,6 +944,8 @@ void CaptureController::setActiveTool(core::AnnotationTool tool) {
         cancelActiveStroke();
     }
     selectedAnnotationIndex_.reset();
+    resetWheelEditState();
+    clearAllWheelIndicators();
 
     activeTool_ = tool;
     if (actionBar_) {
@@ -1090,6 +1118,7 @@ void CaptureController::clearSelectedAnnotation(bool updateUi) {
         return;
     }
     selectedAnnotationIndex_.reset();
+    resetWheelEditState();
     if (updateUi) {
         syncSelectionChromeToOverlays();
         updateActionBarPosition();
@@ -1131,9 +1160,13 @@ void CaptureController::applyStyleToSelectedAnnotation(
     std::optional<int> newStrokeLogical,
     std::optional<int> newFontLogical,
     std::optional<core::ArrowLinePreset> newArrowPreset,
-    std::optional<core::TextFormatStyle> newTextFormat) {
+    std::optional<core::TextFormatStyle> newTextFormat,
+    std::uint64_t coalesceKey) {
     if (!selectedAnnotationIndex_.has_value()) {
         return;
+    }
+    if (coalesceKey == 0) {
+        resetWheelEditState();
     }
     const std::size_t idx = *selectedAnnotationIndex_;
     const core::AnnotationItem* current = annotationDoc_.at(idx);
@@ -1175,6 +1208,17 @@ void CaptureController::applyStyleToSelectedAnnotation(
             arrow->headStyle = core::headStyleForPreset(*newArrowPreset);
             arrow->strokeStyle = core::strokeStyleForPreset(*newArrowPreset);
         }
+    } else if (auto* brush = std::get_if<core::BrushAnnotation>(&afterItem)) {
+        if (newColor.has_value()) {
+            brush->color = toRgba(*newColor);
+        }
+        if (newStrokeLogical.has_value()) {
+            const core::PhysicalPoint refPt =
+                brush->points.empty() ? session_.selection().topLeft() : brush->points.front();
+            const double dpr = activeDprAt(refPt);
+            brush->strokeWidthPx =
+                std::max(1, static_cast<int>(std::lround(*newStrokeLogical * dpr)));
+        }
     } else if (auto* text = std::get_if<core::TextAnnotation>(&afterItem)) {
         bool needsRemeasure = false;
         if (newColor.has_value()) {
@@ -1206,8 +1250,8 @@ void CaptureController::applyStyleToSelectedAnnotation(
         return;
     }
 
-    commandStack_.execute(
-        std::make_unique<core::UpdateAnnotationCommand>(annotationDoc_, idx, beforeItem, afterItem));
+    commandStack_.execute(std::make_unique<core::UpdateAnnotationCommand>(
+        annotationDoc_, idx, beforeItem, afterItem, coalesceKey));
     syncCommittedAnnotationsToOverlays();
     syncSelectionChromeToOverlays();
     updateUndoRedoUi();
@@ -1232,6 +1276,8 @@ void CaptureController::performUndo() {
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
+    resetWheelEditState();
+    clearAllWheelIndicators();
     if (commandStack_.undo()) {
         validateSelectionAfterHistoryChange();
         syncCommittedAnnotationsToOverlays();
@@ -1250,6 +1296,8 @@ void CaptureController::performRedo() {
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
+    resetWheelEditState();
+    clearAllWheelIndicators();
     if (commandStack_.redo()) {
         validateSelectionAfterHistoryChange();
         syncCommittedAnnotationsToOverlays();
@@ -1258,6 +1306,228 @@ void CaptureController::performRedo() {
         updateActionBarPosition();
         refreshHoverCursors(capturer_.currentCursorPhysicalPos());
     }
+}
+
+void CaptureController::clearAllWheelIndicators() {
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->clearWheelThicknessIndicator();
+        }
+    }
+}
+
+void CaptureController::resetWheelEditState() noexcept {
+    wheelAccumulator_.reset();
+    activeWheelCoalesceKey_ = 0;
+    activeWheelCoalesceIndex_.reset();
+}
+
+std::uint64_t CaptureController::nextOrActiveWheelCoalesceKey(std::size_t targetIndex) {
+    const auto now = Clock::now();
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - lastWheelEditTime_).count();
+    if (activeWheelCoalesceKey_ == 0 ||
+        !activeWheelCoalesceIndex_.has_value() ||
+        *activeWheelCoalesceIndex_ != targetIndex ||
+        elapsedMs > kWheelCoalesceWindowMs) {
+        activeWheelCoalesceKey_ = ++wheelCoalesceSeq_;
+        activeWheelCoalesceIndex_ = targetIndex;
+    }
+    lastWheelEditTime_ = now;
+    return activeWheelCoalesceKey_;
+}
+
+void CaptureController::scheduleWheelSettingsSave() {
+    wheelSettingsDirty_ = true;
+    wheelSettingsSaveTimer_.start(kWheelSettingsSaveDebounceMs);
+}
+
+void CaptureController::flushPendingWheelSettings() {
+    wheelSettingsSaveTimer_.stop();
+    if (!wheelSettingsDirty_) {
+        return;
+    }
+    wheelSettingsDirty_ = false;
+    settings_.setAnnotationStrokeWidth(strokeWidthLogical_);
+    settings_.setAnnotationFontSize(fontSizeLogical_);
+    settings_.setAnnotationMosaicBlockSize(mosaicBlockSizePx_);
+    settings_.setAnnotationMosaicBrushWidth(mosaicBrushWidthLogical_);
+}
+
+void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
+                                       core::PhysicalPoint fallbackPos,
+                                       QPointF localLogicalPos,
+                                       int angleDeltaY,
+                                       bool* handled) {
+    (void)fallbackPos;
+    if (handled != nullptr) {
+        *handled = false;
+    }
+    if (!session_.isActive() || sourceOverlay == nullptr) {
+        return;
+    }
+
+    const QPoint globalCursorLogical = QCursor::pos();
+    const bool overOcr = ocrPanel_ && ocrPanel_->isVisible() &&
+                         ocrPanel_->frameGeometry().contains(globalCursorLogical);
+    const bool overActionBar = actionBar_ && actionBar_->isVisible() &&
+                               actionBar_->frameGeometry().contains(globalCursorLogical);
+    const bool overStyleBar = styleBar_ && styleBar_->isVisible() &&
+                              styleBar_->frameGeometry().contains(globalCursorLogical);
+
+    const core::AnnotationTool targetTool = effectiveStyleTool();
+    const bool allow = core::shouldHandleAnnotationWheel(core::AnnotationWheelGuardInput{
+        .isAdjustingWithSelection =
+            (session_.state() == core::CaptureState::Adjusting && session_.hasSelection()),
+        .isDraggingSelection = session_.isDragging(),
+        .isDrawingAnnotation = isDrawingAnnotation_,
+        .isEditingAnnotation = isEditingAnnotation_,
+        .hasActiveInlineText = hasActiveInlineText(),
+        .hasOpenStyleBarPopup = styleBar_ && styleBar_->hasOpenPopup(),
+        .hasOpenStyleBarNumericInput = styleBar_ && styleBar_->isNumericInputOpen(),
+        .cursorOverFloatingUi = overOcr || overActionBar || overStyleBar,
+        .effectiveTool = targetTool,
+    });
+    if (!allow) {
+        return;
+    }
+
+    // Consume wheel events while in an eligible annotation mode even for sub-notch touchpad deltas
+    // so partial accumulation doesn't leak unexpectedly.
+    if (handled != nullptr) {
+        *handled = true;
+    }
+
+    const int notches = wheelAccumulator_.addDelta(angleDeltaY);
+    if (notches == 0) {
+        return;
+    }
+
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    CaptureOverlayWidget::WheelThicknessIndicator indicator{};
+    indicator.anchorLocalLogical = localLogicalPos;
+
+    if (targetTool == core::AnnotationTool::Box || targetTool == core::AnnotationTool::Arrow ||
+        targetTool == core::AnnotationTool::Brush) {
+        int currentLogical = strokeWidthLogical_;
+        QColor ringColor = annotationColor_;
+
+        if (selectedAnnotationIndex_.has_value()) {
+            if (const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_)) {
+                if (const auto* box = std::get_if<core::BoxAnnotation>(item)) {
+                    const double dpr = activeDprAt(box->bounds.topLeft());
+                    currentLogical = core::clampAnnotationStrokeWidth(
+                        static_cast<int>(std::lround(box->strokeWidthPx / dpr)));
+                    ringColor = QColor(box->color.r, box->color.g, box->color.b, box->color.a);
+                } else if (const auto* arrow = std::get_if<core::ArrowAnnotation>(item)) {
+                    const double dpr = activeDprAt(arrow->start);
+                    currentLogical = core::clampAnnotationStrokeWidth(
+                        static_cast<int>(std::lround(arrow->strokeWidthPx / dpr)));
+                    ringColor =
+                        QColor(arrow->color.r, arrow->color.g, arrow->color.b, arrow->color.a);
+                } else if (const auto* brush = std::get_if<core::BrushAnnotation>(item)) {
+                    const core::PhysicalPoint refPt =
+                        brush->points.empty() ? session_.selection().topLeft()
+                                              : brush->points.front();
+                    const double dpr = activeDprAt(refPt);
+                    currentLogical = core::clampAnnotationStrokeWidth(
+                        static_cast<int>(std::lround(brush->strokeWidthPx / dpr)));
+                    ringColor =
+                        QColor(brush->color.r, brush->color.g, brush->color.b, brush->color.a);
+                }
+            }
+        }
+
+        const int nextLogical = core::stepAnnotationStrokeWidth(currentLogical, notches);
+        strokeWidthLogical_ = nextLogical;
+        scheduleWheelSettingsSave();
+        if (styleBar_) {
+            const QSignalBlocker blocker(styleBar_);
+            styleBar_->setSelectedStrokeWidth(nextLogical);
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            const std::uint64_t key = nextOrActiveWheelCoalesceKey(*selectedAnnotationIndex_);
+            applyStyleToSelectedAnnotation(
+                std::nullopt, nextLogical, std::nullopt, std::nullopt, std::nullopt, key);
+        }
+
+        indicator.kind = CaptureOverlayWidget::WheelThicknessIndicator::Kind::StrokeRing;
+        indicator.visualExtentLogical = static_cast<qreal>(nextLogical);
+        indicator.accentColor = ringColor;
+        indicator.labelText = QStringLiteral("%1 px").arg(nextLogical);
+    } else if (targetTool == core::AnnotationTool::Mosaic) {
+        if (mosaicShape_ == core::MosaicShape::Brush) {
+            const int nextBrush = core::stepMosaicBrushWidth(mosaicBrushWidthLogical_, notches);
+            mosaicBrushWidthLogical_ = nextBrush;
+            scheduleWheelSettingsSave();
+            if (styleBar_) {
+                const QSignalBlocker blocker(styleBar_);
+                styleBar_->setSelectedMosaicBrushWidth(nextBrush);
+            }
+
+            indicator.kind = CaptureOverlayWidget::WheelThicknessIndicator::Kind::StrokeRing;
+            indicator.visualExtentLogical = static_cast<qreal>(nextBrush);
+            indicator.accentColor = toolbar_theme::checkedBorder();
+            indicator.labelText = QStringLiteral("%1 px").arg(nextBrush);
+        } else {
+            const int nextBlock = core::stepMosaicBlockSize(mosaicBlockSizePx_, notches);
+            mosaicBlockSizePx_ = nextBlock;
+            scheduleWheelSettingsSave();
+            if (styleBar_) {
+                const QSignalBlocker blocker(styleBar_);
+                styleBar_->setSelectedMosaicBlockSize(nextBlock);
+            }
+
+            // Convert physical mosaic block size to exact logical widget pixels so the preview
+            // square matches rendered mosaic cells 1:1 on 125%/150%/200% displays.
+            const qreal monDpr = std::max<qreal>(1.0, sourceOverlay->monitor().devicePixelRatio);
+            indicator.kind = CaptureOverlayWidget::WheelThicknessIndicator::Kind::MosaicBlock;
+            indicator.visualExtentLogical =
+                std::max<qreal>(4.0, static_cast<qreal>(nextBlock) / monDpr);
+            indicator.accentColor = toolbar_theme::checkedBorder();
+            indicator.labelText = QStringLiteral("%1 px").arg(nextBlock);
+        }
+    } else if (targetTool == core::AnnotationTool::Text) {
+        int currentFont = fontSizeLogical_;
+        if (selectedAnnotationIndex_.has_value()) {
+            if (const core::AnnotationItem* item = annotationDoc_.at(*selectedAnnotationIndex_)) {
+                if (const auto* text = std::get_if<core::TextAnnotation>(item)) {
+                    const CaptureOverlayWidget* host = overlayContaining(text->anchor);
+                    currentFont = (host != nullptr)
+                        ? host->physicalFontSizeToLogical(text->fontPixelSize)
+                        : core::clampAnnotationFontSize(static_cast<int>(
+                              std::lround(text->fontPixelSize / activeDprAt(text->anchor))));
+                }
+            }
+        }
+
+        const int nextFont = core::stepAnnotationFontSize(currentFont, notches);
+        fontSizeLogical_ = nextFont;
+        scheduleWheelSettingsSave();
+        if (styleBar_) {
+            const QSignalBlocker blocker(styleBar_);
+            styleBar_->setSelectedFontSize(nextFont);
+        }
+        if (selectedAnnotationIndex_.has_value()) {
+            const std::uint64_t key = nextOrActiveWheelCoalesceKey(*selectedAnnotationIndex_);
+            applyStyleToSelectedAnnotation(
+                std::nullopt, std::nullopt, nextFont, std::nullopt, std::nullopt, key);
+        }
+
+        indicator.kind = CaptureOverlayWidget::WheelThicknessIndicator::Kind::TextSize;
+        indicator.labelText = QStringLiteral("Aa %1 px").arg(nextFont);
+    }
+
+    // Multi-monitor hygiene: clear any active indicator on sibling monitors before showing here.
+    for (auto& overlay : overlays_) {
+        if (overlay && overlay.data() != sourceOverlay) {
+            overlay->clearWheelThicknessIndicator();
+        }
+    }
+    sourceOverlay->showWheelThicknessIndicator(indicator);
 }
 
 void CaptureController::updateUndoRedoUi() {
@@ -1376,6 +1646,7 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+    clearAllWheelIndicators();
     if (ocrPanel_ && ocrPanel_->isVisible()) {
         closeOcrPanel(false);
     }
@@ -1392,6 +1663,7 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
     isEditingAnnotation_ = false;
     editingAnnotationHandle_ = core::AnnotationHandle::None;
     editingOriginalItem_.reset();
+    resetWheelEditState();
     activeTool_ = core::AnnotationTool::None;
     if (actionBar_) {
         actionBar_->setActiveTool(core::AnnotationTool::None);
@@ -1728,6 +2000,9 @@ core::AnnotationTool CaptureController::effectiveStyleTool() const noexcept {
             if (std::holds_alternative<core::ArrowAnnotation>(*item)) {
                 return core::AnnotationTool::Arrow;
             }
+            if (std::holds_alternative<core::BrushAnnotation>(*item)) {
+                return core::AnnotationTool::Brush;
+            }
             if (std::holds_alternative<core::TextAnnotation>(*item)) {
                 return core::AnnotationTool::Text;
             }
@@ -1773,6 +2048,17 @@ void CaptureController::syncStyleBarToState() {
                 styleBar_->setSelectedStrokeWidth(logicalStroke);
                 styleBar_->setSelectedArrowLinePreset(
                     core::arrowLinePresetFromStyles(arrow->headStyle, arrow->strokeStyle));
+                return;
+            }
+            if (const auto* brush = std::get_if<core::BrushAnnotation>(item)) {
+                const core::PhysicalPoint refPt =
+                    brush->points.empty() ? session_.selection().topLeft() : brush->points.front();
+                const double dpr = activeDprAt(refPt);
+                const int logicalStroke = core::clampAnnotationStrokeWidth(
+                    static_cast<int>(std::lround(brush->strokeWidthPx / dpr)));
+                styleBar_->setSelectedColor(
+                    QColor(brush->color.r, brush->color.g, brush->color.b, brush->color.a));
+                styleBar_->setSelectedStrokeWidth(logicalStroke);
                 return;
             }
             if (const auto* text = std::get_if<core::TextAnnotation>(item)) {
@@ -1922,6 +2208,7 @@ void CaptureController::updateActionBarPosition() {
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+    clearAllWheelIndicators();
 
     if (!actionBar_) {
         return;
@@ -2041,6 +2328,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+    clearAllWheelIndicators();
 
     if (button == Qt::RightButton) {
         // Progressive back-out:
@@ -2234,6 +2522,14 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
                 .strokeStyle = core::strokeStyleForPreset(arrowLinePreset_),
             };
             break;
+        case core::AnnotationTool::Brush: {
+            core::BrushAnnotation brush{};
+            brush.color = activeRgbaColor();
+            brush.strokeWidthPx = strokePx;
+            (void)core::appendBrushPointDecimated(brush, clamped);
+            activePreviewItem_ = std::move(brush);
+            break;
+        }
         case core::AnnotationTool::Mosaic:
             if (mosaicShape_ == core::MosaicShape::Rect) {
                 activePreviewItem_ = core::MosaicAnnotation{
@@ -2339,6 +2635,15 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
             box->bounds = core::PhysicalRect::fromPoints(annotationDragStart_, clamped);
         } else if (auto* arrow = std::get_if<core::ArrowAnnotation>(&(*activePreviewItem_))) {
             arrow->end = clamped;
+        } else if (auto* brush = std::get_if<core::BrushAnnotation>(&(*activePreviewItem_))) {
+            if (core::appendBrushPointDecimated(*brush, clamped)) {
+                for (auto& overlay : overlays_) {
+                    if (overlay) {
+                        overlay->appendPreviewBrushPoint(clamped);
+                    }
+                }
+            }
+            return;
         } else if (auto* mosaic = std::get_if<core::MosaicAnnotation>(&(*activePreviewItem_))) {
             if (mosaic->shape == core::MosaicShape::Rect) {
                 mosaic->rect = core::PhysicalRect::fromPoints(annotationDragStart_, clamped);
@@ -2720,6 +3025,7 @@ void CaptureController::commitOcr() {
     if (tooltip_) {
         tooltip_->dismissImmediately();
     }
+    clearAllWheelIndicators();
     if (styleBar_) {
         if (styleBar_->isNumericInputOpen()) {
             styleBar_->commitNumericInput();
@@ -2747,8 +3053,24 @@ void CaptureController::commitOcr() {
                 &CaptureOcrPanel::closeRequested,
                 this,
                 [this]() { closeOcrPanel(true); });
+        connect(ocrPanel_,
+                &CaptureOcrPanel::targetLanguageChanged,
+                this,
+                [this](core::TranslationTargetLanguage language) {
+                    settings_.setTranslationTargetLanguage(language);
+                });
+        connect(ocrPanel_,
+                &CaptureOcrPanel::translateRequested,
+                this,
+                &CaptureController::startCaptureTranslation);
+        connect(ocrPanel_,
+                &CaptureOcrPanel::panelSizeChanged,
+                this,
+                &CaptureController::repositionOcrPanel);
     }
 
+    cancelCaptureTranslation();
+    ocrPanel_->setTargetLanguage(settings_.translationTargetLanguage());
     ocrPanel_->setRecognizing(ocrService_.isRapidOcrAvailable());
     repositionOcrPanel();
     ocrPanel_->show();
@@ -2814,12 +3136,14 @@ void CaptureController::repositionOcrPanel() {
 }
 
 void CaptureController::closeOcrPanel(bool restoreOverlayFocus) {
+    cancelCaptureTranslation();
     ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
     if (captureOcrInFlight_) {
         captureOcrInFlight_ = false;
         ocrService_.cancelPending(ocrRequestGeneration_);
     }
     if (ocrPanel_) {
+        ocrPanel_->clearTranslation(true);
         ocrPanel_->hide();
     }
     ocrService_.releaseIdleResources();
@@ -2885,6 +3209,83 @@ void CaptureController::handleOcrRecognitionFinished(std::uint64_t generation,
     if (result.ok && !result.recognizedText.empty()) {
         ocrPanel_->focusEditor();
     }
+}
+
+void CaptureController::startCaptureTranslation(const QString& sourceText,
+                                                core::TranslationTargetLanguage targetLang) {
+    if (!session_.isActive() || !ocrPanel_ || !ocrPanel_->isVisible()) {
+        return;
+    }
+
+    cancelCaptureTranslation();
+
+    const std::string sourceUtf8 = sourceText.trimmed().toStdString();
+    if (sourceUtf8.empty()) {
+        platform::TranslationResult emptyRes;
+        emptyRes.errorKind = platform::TranslationErrorKind::EmptyText;
+        ocrPanel_->setTranslationResult(emptyRes);
+        return;
+    }
+
+    const std::uint64_t gen = translationService_.nextRequestGeneration();
+    bool configured = false;
+    platform::TranslationRequest req = buildTranslationRequestFromSettings(
+        settings_.translationSettings(),
+        secretProtector_,
+        sourceUtf8,
+        targetLang,
+        gen,
+        configured);
+
+    ocrPanel_->setTranslating();
+
+    if (!configured) {
+        platform::TranslationResult unconf;
+        unconf.errorKind = platform::TranslationErrorKind::NotConfigured;
+        ocrPanel_->setTranslationResult(unconf);
+        return;
+    }
+
+    translationRequestGeneration_ = gen;
+    captureTranslationInFlight_ = true;
+
+    QPointer<CaptureController> self(this);
+    translationService_.translateAsync(
+        std::move(req),
+        [self](std::uint64_t finishedGen, platform::TranslationResult result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, finishedGen, res = std::move(result)]() mutable {
+                    if (self) {
+                        self->handleCaptureTranslationFinished(finishedGen, std::move(res));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void CaptureController::handleCaptureTranslationFinished(std::uint64_t generation,
+                                                         platform::TranslationResult result) {
+    if (generation == translationRequestGeneration_) {
+        captureTranslationInFlight_ = false;
+    }
+    if (!session_.isActive() || generation != translationRequestGeneration_ ||
+        !ocrPanel_ || !ocrPanel_->isVisible()) {
+        return;
+    }
+
+    ocrPanel_->setTranslationResult(result);
+}
+
+void CaptureController::cancelCaptureTranslation() {
+    if (captureTranslationInFlight_ && translationRequestGeneration_ != 0) {
+        translationService_.cancelPending(translationRequestGeneration_);
+    }
+    captureTranslationInFlight_ = false;
+    translationRequestGeneration_ = 0;
 }
 
 void CaptureController::commitScrollCapture() {

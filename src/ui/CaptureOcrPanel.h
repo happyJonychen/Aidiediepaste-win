@@ -1,6 +1,8 @@
 #pragma once
 
+#include "core/translation/TranslationTypes.h"
 #include "platform/IOcrService.h"
+#include "platform/ITranslationService.h"
 
 #include <QPointer>
 #include <QRect>
@@ -9,6 +11,8 @@
 
 #include <string>
 
+class QComboBox;
+class QFrame;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -19,9 +23,11 @@ namespace aidiediepaste::ui {
 class ActionTooltip;
 class LocalizationManager;
 
-// Theme-independent fixed-light external floating side panel for in-capture offline OCR.
+// Theme-independent fixed-light external floating side panel for in-capture offline OCR
+// and Form A sidebar translation (Original OCR + Translated comparison).
 // - Positioned strictly outside the capture selection rectangle via core::computeOcrSidePanelRect().
-// - Focusable (NO WS_EX_NOACTIVATE) so users can select partial text and press Ctrl+C natively.
+// - Focusable (NO WS_EX_NOACTIVATE) so users can select partial text and press Ctrl+C natively
+//   in both the Original OCR and Translation panes.
 // - Closing via X or Esc closes ONLY this panel while keeping the capture session open.
 class CaptureOcrPanel final : public QWidget {
     Q_OBJECT
@@ -43,12 +49,21 @@ public:
     void setRecognitionResult(const platform::OcrResultData& result);
     void focusEditor();
 
-    // Matches both Pass-1 QWidgetWindow* (`windowHandle()`) and Pass-2 QWidget* / descendants.
+    void setTargetLanguage(core::TranslationTargetLanguage language);
+    void setTranslating();
+    void setTranslationResult(const platform::TranslationResult& result);
+    void clearTranslation(bool collapseSection);
+
+    // Matches Pass-1 QWidgetWindow*, Pass-2 QWidget*/descendants, and Target Language combo popup.
     [[nodiscard]] bool isPanelObject(const QObject* watched) const noexcept;
+    [[nodiscard]] bool hasOpenComboPopup() const noexcept;
 
 signals:
     void rerecognizeRequested();
     void closeRequested();
+    void targetLanguageChanged(core::TranslationTargetLanguage language);
+    void translateRequested(const QString& sourceText, core::TranslationTargetLanguage targetLang);
+    void panelSizeChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -65,10 +80,23 @@ private:
         Error,
     };
 
+    enum class TranslationStatusKind {
+        Idle,
+        Translating,
+        Done,
+        Copied,
+        Error,
+    };
+
     void copyAllText();
+    void copyTranslatedText();
+    void onTargetLanguageActivated(int index);
+    void onTranslateButtonClicked();
+    void setTranslationExpanded(bool expanded);
     void updateActionButtons();
     void updateEngineTag();
     void updateStatusLabel();
+    void updateTranslationLabels();
     void retranslateUi();
 
     LocalizationManager& localization_;
@@ -82,6 +110,15 @@ private:
     QLabel* statusLabel_ = nullptr;
     QPushButton* copyAllButton_ = nullptr;
 
+    QFrame* translationDivider_ = nullptr;
+    QComboBox* targetLangCombo_ = nullptr;
+    QPushButton* translateButton_ = nullptr;
+    QWidget* translationSection_ = nullptr;
+    QLabel* translationTitleLabel_ = nullptr;
+    QPushButton* copyTranslationButton_ = nullptr;
+    QPlainTextEdit* translationEdit_ = nullptr;
+    QLabel* translationStatusLabel_ = nullptr;
+
     bool isRecognizing_ = false;
     StatusKind statusKind_ = StatusKind::Idle;
     StatusKind statusBeforeCopied_ = StatusKind::Idle;
@@ -90,6 +127,17 @@ private:
     platform::OcrErrorKind lastErrorKind_ = platform::OcrErrorKind::None;
     std::string lastErrorTag_;
     QTimer copiedFeedbackTimer_;
+
+    core::TranslationTargetLanguage targetLanguage_ = core::TranslationTargetLanguage::AutoZhEn;
+    bool translationExpanded_ = false;
+    bool isTranslating_ = false;
+    bool hasResolvedTarget_ = false;
+    core::TranslationTargetLanguage resolvedTargetLanguage_ =
+        core::TranslationTargetLanguage::SimplifiedChinese;
+    TranslationStatusKind translationStatusKind_ = TranslationStatusKind::Idle;
+    TranslationStatusKind translationStatusBeforeCopied_ = TranslationStatusKind::Idle;
+    platform::TranslationResult lastTranslationError_;
+    QTimer translationCopiedTimer_;
 };
 
 } // namespace aidiediepaste::ui

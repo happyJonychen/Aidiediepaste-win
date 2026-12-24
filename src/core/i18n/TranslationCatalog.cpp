@@ -229,6 +229,135 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::SettingsStatusAppliedUpdate,
      "Update check preference saved to settings.ini.",
      "自动检查更新设置已保存至 settings.ini。"},
+    {TextKey::SettingsTabGeneralHotkeys, "General && Hotkeys", "常规与快捷键"},
+    {TextKey::SettingsTabTranslation, "Translation", "翻译"},
+    {TextKey::SettingsStatusAppliedTranslation,
+     "Translation settings saved (secrets encrypted via Windows DPAPI).",
+     "翻译设置已保存（密钥已通过 Windows DPAPI 加密存储）。"},
+
+    // Translation Providers, Presets, Target Languages & Settings UI
+    {TextKey::TranslationProviderOpenAi, "OpenAI-Compatible", "OpenAI 兼容接口"},
+    {TextKey::TranslationProviderYoudao, "Youdao AI Cloud", "有道智云翻译"},
+    {TextKey::TranslationProviderBaidu, "Baidu Translate", "百度翻译开放平台"},
+    {TextKey::TranslationProviderDeepL, "DeepL API", "DeepL API"},
+    {TextKey::TranslationPresetDeepSeek, "DeepSeek", "DeepSeek"},
+    {TextKey::TranslationPresetQwen, "Qwen (DashScope)", "通义千问 (DashScope)"},
+    {TextKey::TranslationPresetZhipuGlm, "Zhipu GLM", "智谱 GLM"},
+    {TextKey::TranslationPresetOpenAi, "OpenAI", "OpenAI"},
+    {TextKey::TranslationPresetOllamaLocal, "Ollama (Local)", "Ollama（本地）"},
+    {TextKey::TranslationPresetLmStudioLocal, "LM Studio (Local)", "LM Studio（本地）"},
+    {TextKey::TranslationPresetCustom, "Custom", "自定义"},
+    {TextKey::TranslationTargetAutoZhEn, "Auto (ZH ↔ EN)", "自动（中 ↔ 英）"},
+    {TextKey::TranslationTargetZhCn, "Simplified Chinese", "简体中文"},
+    {TextKey::TranslationTargetEn, "English", "英文"},
+    {TextKey::TranslationTargetJa, "Japanese", "日文"},
+    {TextKey::TranslationTargetKo, "Korean", "韩文"},
+    {TextKey::TranslationTargetFr, "French", "法文"},
+    {TextKey::TranslationTargetDe, "German", "德文"},
+    {TextKey::SettingsGroupTranslationEngine, "Translation Engine", "翻译引擎"},
+    {TextKey::SettingsGroupTranslationCredentials, "Provider Settings", "服务商配置"},
+    {TextKey::SettingsLabelTranslationProvider, "Provider:", "翻译服务商："},
+    {TextKey::SettingsLabelTranslationTargetLang, "Default Target Language:", "默认目标语言："},
+    {TextKey::SettingsLabelOpenAiPreset, "Quick Preset:", "快捷预设："},
+    {TextKey::SettingsLabelOpenAiBaseUrl, "Base URL:", "接口地址 (Base URL)："},
+    {TextKey::SettingsLabelOpenAiApiKey, "API Key:", "API 密钥："},
+    {TextKey::SettingsLabelOpenAiModel, "Model:", "模型名称："},
+    {TextKey::SettingsPlaceholderApiKeyRequired, "Enter API key...", "输入 API 密钥..."},
+    {TextKey::SettingsPlaceholderApiKeyOptional,
+     "Optional for local endpoints",
+     "本地接口可留空"},
+    {TextKey::SettingsPlaceholderModel,
+     "Enter or refresh model name...",
+     "输入或点击刷新获取模型..."},
+    {TextKey::SettingsButtonShowSecret, "Show", "显示"},
+    {TextKey::SettingsButtonHideSecret, "Hide", "隐藏"},
+    {TextKey::SettingsButtonRefreshModels, "Refresh Models", "刷新模型"},
+    {TextKey::SettingsButtonRefreshingModels, "Refreshing...", "刷新中..."},
+    {TextKey::SettingsLabelYoudaoAppKey, "App Key:", "应用 ID (App Key)："},
+    {TextKey::SettingsLabelYoudaoAppSecret, "App Secret:", "应用密钥 (App Secret)："},
+    {TextKey::SettingsLabelBaiduAppId, "App ID:", "应用 ID (App ID)："},
+    {TextKey::SettingsLabelBaiduSecretKey, "Secret Key:", "密钥 (Secret Key)："},
+    {TextKey::SettingsLabelDeepLAuthKey, "Auth Key:", "认证密钥 (Auth Key)："},
+    {TextKey::SettingsHintDeepL,
+     "Keys ending in ':fx' automatically use DeepL API Free; other keys use DeepL API Pro.",
+     "以“:fx”结尾的密钥自动使用 DeepL Free 接口，其余自动使用 DeepL Pro 接口。"},
+    {TextKey::SettingsButtonTestConnection, "Test Connection", "测试连接"},
+    {TextKey::SettingsButtonTestingConnection, "Testing...", "测试中..."},
+    {TextKey::SettingsDpapiSecurityNote,
+     "API keys and secrets are encrypted with Windows DPAPI (current user only) before saving to "
+     "config/settings.ini. Remote endpoints require HTTPS; HTTP is allowed only for local loopback "
+     "(127.0.0.1 / localhost).",
+     "API 密钥与秘钥在写入 config/settings.ini 前会使用 Windows DPAPI（仅限当前用户）加密。"
+     "远程接口强制使用 HTTPS，仅本机回环地址（127.0.0.1 / localhost）允许使用 HTTP。"},
+    {TextKey::SettingsTranslationModelsLoaded,
+     "Loaded %1 model(s) from endpoint.",
+     "已从接口获取 %1 个模型。"},
+    {TextKey::SettingsTranslationModelsEmpty,
+     "Endpoint responded, but no models were returned.",
+     "接口已响应，但未返回可用模型列表。"},
+    {TextKey::SettingsTranslationTestSuccess,
+     "Connection OK: \"Hello\" → \"%1\"",
+     "连接成功：“Hello” → “%1”"},
+    {TextKey::SettingsTranslationErrInvalidUrl,
+     "Invalid Base URL. Use https:// for remote endpoints (http:// is allowed only for "
+     "127.0.0.1, localhost, or [::1]).",
+     "无效的接口地址。远程服务必须使用 https://（仅 127.0.0.1、localhost 或 [::1] 允许使用 http://）。"},
+
+    // Form A Sidebar Translation UI & Errors
+    {TextKey::TranslationTargetLabel, "Target:", "目标："},
+    {TextKey::TranslationButtonTranslate, "Translate", "翻译"},
+    {TextKey::TranslationButtonTranslating, "Translating...", "翻译中..."},
+    {TextKey::TranslationButtonCopy, "Copy Translation", "复制译文"},
+    {TextKey::TranslationButtonSettings, "Translation Settings...", "翻译设置..."},
+    {TextKey::TranslationPaneTitle, "Translation (%1)", "译文（%1）"},
+    {TextKey::TranslationPaneTitlePlain, "Translation", "译文"},
+    {TextKey::TranslationPlaceholder,
+     "Translated text will appear here...",
+     "翻译结果将显示在此处..."},
+    {TextKey::TranslationStatusTranslating, "Translating...", "正在翻译..."},
+    {TextKey::TranslationStatusDone, "Translated to %1", "已翻译为%1"},
+    {TextKey::TranslationStatusCopied,
+     "Copied translation to clipboard.",
+     "已复制译文到剪贴板。"},
+    {TextKey::TranslationStatusCopiedShort, "Translation copied", "已复制译文"},
+    {TextKey::TranslationErrNotConfiguredCapture,
+     "Translation engine not configured. Open Tray → Settings → Translation to add an API key or "
+     "local endpoint.",
+     "尚未配置翻译引擎。请打开系统托盘 → 设置 → 翻译，填写 API 密钥或本地模型接口。"},
+    {TextKey::TranslationErrNotConfiguredDialog,
+     "Translation engine not configured. Click \"Translation Settings...\" to configure an API key "
+     "or local endpoint.",
+     "尚未配置翻译引擎。点击“翻译设置...”配置 API 密钥或本地模型接口。"},
+    {TextKey::TranslationErrEmptyText,
+     "No source text available to translate.",
+     "没有可供翻译的文本。"},
+    {TextKey::TranslationErrInvalidUrl,
+     "Disallowed or invalid translation endpoint URL (remote hosts require HTTPS).",
+     "翻译接口地址无效或不受允许（远程服务必须使用 HTTPS）。"},
+    {TextKey::TranslationErrNetwork,
+     "Could not connect to the translation service. Check your network, proxy, or local server.",
+     "无法连接到翻译服务，请检查网络连接、代理设置或本地服务状态。"},
+    {TextKey::TranslationErrTimeout,
+     "Translation request timed out. Please try again.",
+     "翻译请求超时，请稍后重试。"},
+    {TextKey::TranslationErrAuth,
+     "Authentication failed. Verify your API key or credentials in Settings → Translation.",
+     "鉴权失败，请在“设置 → 翻译”中检查 API 密钥或应用凭证。"},
+    {TextKey::TranslationErrRateLimited,
+     "Translation rate limit or quota exceeded. Please try again later.",
+     "已触发翻译频率限制或配额不足，请稍后重试。"},
+    {TextKey::TranslationErrHttp,
+     "Translation service returned HTTP %1.",
+     "翻译服务返回异常 HTTP 状态码（%1）。"},
+    {TextKey::TranslationErrParse,
+     "Could not parse the translation response.",
+     "无法解析翻译服务返回的数据。"},
+    {TextKey::TranslationErrProvider,
+     "Translation failed: %1",
+     "翻译失败：%1"},
+    {TextKey::TranslationErrProviderGeneric,
+     "Translation request failed.",
+     "翻译请求失败。"},
 
     // AboutDialog
     {TextKey::AboutWindowTitle, "About Aidiediepaste", "关于 Aidiediepaste"},
@@ -271,6 +400,8 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     // CaptureActionBar buttons & tooltips
     {TextKey::ToolBox, "Box", "矩形框"},
     {TextKey::ToolArrowLine, "Arrow / Line", "箭头 / 直线"},
+    {TextKey::ToolBrushName, "Brush", "画笔"},
+    {TextKey::ToolBrushTooltip, "Brush (Wheel to adjust size)", "画笔（滚轮调节粗细）"},
     {TextKey::ToolText, "Text", "文字"},
     {TextKey::ToolMosaic, "Mosaic", "马赛克"},
     {TextKey::ToolUndoName, "Undo", "撤销"},
@@ -320,9 +451,18 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "字号（%1-%2 px，点击可自定义输入）"},
     {TextKey::StyleFontSizePresetsTooltip, "Preset Font Sizes", "预设字号"},
     {TextKey::StyleStrokeWidthTooltip, "Stroke Width: %1 px", "线宽：%1 px"},
+    {TextKey::StyleStrokeWidthReadoutTooltip,
+     "Current Stroke Width: %1 px (Scroll mouse wheel to adjust)",
+     "当前线宽：%1 px（滚动鼠标滚轮可调节）"},
     {TextKey::StyleFontSizeTooltip, "Font Size: %1 px", "字号：%1 px"},
     {TextKey::StyleBlockSizeTooltip, "Block Size: %1 px", "块大小：%1 px"},
+    {TextKey::StyleBlockSizeReadoutTooltip,
+     "Current Block Size: %1 px (Scroll mouse wheel in Rect mode to adjust)",
+     "当前块大小：%1 px（矩形模式下滚轮可调节）"},
     {TextKey::StyleBrushWidthTooltip, "Brush Width: %1 px", "画笔宽度：%1 px"},
+    {TextKey::StyleBrushWidthReadoutTooltip,
+     "Current Brush Width: %1 px (Scroll mouse wheel to adjust)",
+     "当前画笔宽度：%1 px（滚动鼠标滚轮可调节）"},
     {TextKey::ColorRed, "Red", "红色"},
     {TextKey::ColorOrange, "Orange", "橙色"},
     {TextKey::ColorYellow, "Yellow", "黄色"},
@@ -541,15 +681,15 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::GuidePage2Title, "Annotate & Edit Anytime", "标注与随时编辑"},
     {TextKey::GuidePage2BodyHtml,
      "<ul>"
-     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, resizable formatted Text, and brush or rectangle Mosaic.</li>"
+     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, smooth freehand Brush strokes, resizable formatted Text, and brush or rectangle Mosaic — scroll the mouse wheel to adjust thickness or size live.</li>"
      "<li><b>Multi-Line Text:</b> Inside a text box, press <code>Enter</code> for a newline, <code>Ctrl+Enter</code> to commit, and double-click later to re-edit.</li>"
-     "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, or Text to move, resize, restyle, or press <code>Delete</code> to remove.</li>"
+     "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, Brush, or Text to move, resize, restyle, or press <code>Delete</code> to remove.</li>"
      "<li><b>Undo / Redo:</b> Press <code>Ctrl+Z</code> and <code>Ctrl+Y</code> anytime before copying, saving, or pinning.</li>"
      "</ul>",
      "<ul>"
-     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、可调宽度与格式的文字框，以及涂抹/矩形马赛克。</li>"
+     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、顺滑自由画笔、可调宽度与格式的文字框，以及涂抹/矩形马赛克；滚动鼠标滚轮可实时调节粗细或字号。</li>"
      "<li><b>多行文字：</b>在文字框内按 <code>Enter</code> 换行，按 <code>Ctrl+Enter</code> 确认提交，双击已提交文字可再次编辑。</li>"
-     "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除。</li>"
+     "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线、画笔或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除。</li>"
      "<li><b>撤销 / 重做：</b>随时按 <code>Ctrl+Z</code> 撤销、<code>Ctrl+Y</code> 重做，原始底图始终无损。</li>"
      "</ul>"},
     {TextKey::GuidePage3Title, "Pin to Screen", "贴图到屏幕"},
@@ -566,16 +706,20 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "<li><b>缩放与透明：</b>滚轮自由缩放，按住 <code>Ctrl+Wheel</code> 调节不透明度，双击贴图或按 <code>Esc</code> 关闭。</li>"
      "<li><b>快捷操作：</b>右键贴图即可复制、复制为文件 (<code>Ctrl+Shift+C</code>)、文字识别 (<code>Ctrl+O</code>) 或另存为 (<code>Ctrl+S</code>)。</li>"
      "</ul>"},
-    {TextKey::GuidePage4Title, "Offline OCR & Scrolling Capture", "离线文字识别与滚动截屏"},
+    {TextKey::GuidePage4Title,
+     "Offline OCR, Translation & Scrolling Capture",
+     "离线文字识别、翻译与滚动截屏"},
     {TextKey::GuidePage4BodyHtml,
      "<ul>"
      "<li><b>100% Offline OCR:</b> Press <code>Ctrl+O</code> in capture or on any pin to extract Chinese &amp; English text locally with zero network access.</li>"
-     "<li><b>Non-Intrusive Side Panel:</b> During capture, the OCR panel opens outside your selection so you can copy partial or full text without losing your screenshot — press <code>Esc</code> to close only the OCR panel.</li>"
+     "<li><b>Sidebar Translation:</b> Click <b>Translate</b> inside the OCR panel or result dialog to compare original and translated text side-by-side (configure your own API key or local Ollama/LM Studio in <b>Settings → Translation</b>).</li>"
+     "<li><b>Non-Intrusive Side Panel:</b> During capture, the OCR panel opens outside your selection so you can copy text or translations without losing your screenshot — press <code>Esc</code> to close only the OCR panel.</li>"
      "<li><b>Scrolling Capture (Beta):</b> Press <code>Ctrl+L</code> after selecting a scrollable region to stitch long webpages, documents, or chats into one image.</li>"
      "</ul>",
      "<ul>"
      "<li><b>完全离线文字识别：</b>在截图或贴图上按 <code>Ctrl+O</code> 即可本地离线识别中英文文字，全程无需联网。</li>"
-     "<li><b>不打断截图流程：</b>识别结果面板显示在选区外侧，可自由选取或一键复制而不关闭当前截图；按 <code>Esc</code> 仅关闭识别面板。</li>"
+     "<li><b>侧边栏即时翻译：</b>在识别面板或结果窗口点击<b>翻译</b>，即可对照查看原文与译文（可在<b>设置 → 翻译</b>中配置自有 API 密钥或本地 Ollama / LM Studio）。</li>"
+     "<li><b>不打断截图流程：</b>识别结果面板显示在选区外侧，可自由选取或一键复制原文与译文而不关闭当前截图；按 <code>Esc</code> 仅关闭识别面板。</li>"
      "<li><b>滚动截屏 (Beta)：</b>框选可滚动区域后按 <code>Ctrl+L</code>，即可自动或手动滚动拼接长网页、文档与聊天记录。</li>"
      "</ul>"},
     {TextKey::GuidePage5Title, "System Tray & Portable Settings", "系统托盘与便携设置"},

@@ -13,6 +13,10 @@ namespace aidiediepaste::core {
 class AppSettings;
 }
 
+namespace aidiediepaste::platform {
+class IScrollHelper;
+}
+
 namespace aidiediepaste::ui {
 
 class HotkeyCoordinator;
@@ -31,6 +35,7 @@ public:
     UserGuideDialog(core::AppSettings& settings,
                     LocalizationManager& localization,
                     HotkeyCoordinator& hotkeyCoordinator,
+                    platform::IScrollHelper* windowHelper = nullptr,
                     QWidget* parent = nullptr);
     ~UserGuideDialog() override = default;
 
@@ -58,6 +63,7 @@ private:
     core::AppSettings& settings_;
     LocalizationManager& localization_;
     HotkeyCoordinator& hotkeyCoordinator_;
+    platform::IScrollHelper* windowHelper_ = nullptr;
 
     QWidget* illustrationBanner_ = nullptr;
     QLabel* pageTitleLabel_ = nullptr;

@@ -180,14 +180,46 @@ add_executable(test_update
 
 target_link_libraries(test_update
     PRIVATE
+        aidiediepaste_ui
         aidiediepaste_platform
         aidiediepaste_core
         aidiediepaste_miniz
         Qt6::Core
+        Qt6::Widgets
         aidiediepaste_compiler_options
 )
 
 add_test(NAME update_tests COMMAND test_update)
+
+add_executable(test_user_guide
+    test_user_guide.cpp
+)
+
+target_link_libraries(test_user_guide
+    PRIVATE
+        aidiediepaste_ui
+        aidiediepaste_platform
+        aidiediepaste_core
+        Qt6::Core
+        Qt6::Widgets
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME user_guide_tests COMMAND test_user_guide)
+
+add_executable(test_translation
+    test_translation.cpp
+)
+
+target_link_libraries(test_translation
+    PRIVATE
+        aidiediepaste_platform
+        aidiediepaste_core
+        Qt6::Core
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME translation_tests COMMAND test_translation)
 
 # Ensure Qt6Core runtime DLL (and QPA plugins for QGuiApplication font rendering) are discoverable.
 set_tests_properties(
@@ -203,7 +235,7 @@ set_tests_properties(
     i18n_tests
     ocr_tests
     app_icon_tests
-    update_tests
+    translation_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
@@ -213,4 +245,12 @@ set_tests_properties(
     PROPERTIES
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+)
+
+set_tests_properties(
+    update_tests
+    user_guide_tests
+    PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_QPA_PLATFORM=set:offscreen"
 )

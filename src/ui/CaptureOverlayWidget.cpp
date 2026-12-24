@@ -15,6 +15,7 @@
 #include <QRegion>
 #include <QScreen>
 #include <QShowEvent>
+#include <QWheelEvent>
 #include <QWindow>
 #include <QtLogging>
 
@@ -36,6 +37,10 @@ constexpr int kHistoryBadgePaddingH = 12;
 constexpr int kHistoryBadgePaddingV = 5;
 constexpr int kHistoryBadgeTopMargin = 14;
 constexpr int kDirtyMarginLogical = 18;
+constexpr int kWheelIndicatorTimeoutMs = 700;
+constexpr int kWheelPillPaddingH = 7;
+constexpr int kWheelPillPaddingV = 3;
+constexpr int kWheelPillOffset = 10;
 
 core::PhysicalRect activeHighlightRect(const core::PhysicalRect& selection,
                                        const std::optional<core::PhysicalRect>& hoverWindow) {
@@ -123,6 +128,12 @@ CaptureOverlayWidget::CaptureOverlayWidget(core::MonitorDescriptor monitor,
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::CrossCursor);
+
+    wheelIndicatorTimer_.setSingleShot(true);
+    connect(&wheelIndicatorTimer_,
+            &QTimer::timeout,
+            this,
+            &CaptureOverlayWidget::clearWheelThicknessIndicator);
 
     // Keep pixmaps in raw physical coordinates (dpr = 1.0) and map explicitly in paintEvent
     // so fractional DPI (125% / 150% / 175%) stays 1:1 sharp without crop or blur.
@@ -477,6 +488,99 @@ void CaptureOverlayWidget::setPreviewAnnotation(std::optional<core::AnnotationIt
     }
 }
 
+void CaptureOverlayWidget::appendPreviewBrushPoint(core::PhysicalPoint pt) {
+    if (!previewItem_.has_value()) {
+        return;
+    }
+    auto* brush = std::get_if<core::BrushAnnotation>(&(*previewItem_));
+    if (brush == nullptr) {
+        return;
+    }
+
+    brush->points.push_back(pt);
+    if (brush->cachedPointBounds.isEmpty()) {
+        brush->cachedPointBounds = core::computeBrushPointBounds(brush->points);
+    } else {
+        brush->cachedPointBounds = brush->cachedPointBounds.united({pt.x, pt.y, 1, 1});
+    }
+
+    // Dirty rect covers 0-indexed [n-3, n-2, n-1] so the entire updated quadratic-Bezier tail
+    // quadTo(P_{n-2}, mid(P_{n-2}, P_{n-1})) -> lineTo(P_{n-1}) repaints with zero trails.
+    const std::size_t n = brush->points.size();
+    const std::size_t startIdx = (n >= 3U) ? (n - 3U) : 0U;
+    int minX = brush->points[startIdx].x;
+    int maxX = minX;
+    int minY = brush->points[startIdx].y;
+    int maxY = minY;
+    for (std::size_t i = startIdx + 1U; i < n; ++i) {
+        minX = std::min(minX, brush->points[i].x);
+        maxX = std::max(maxX, brush->points[i].x);
+        minY = std::min(minY, brush->points[i].y);
+        maxY = std::max(maxY, brush->points[i].y);
+    }
+
+    const int padPhys = (std::max(1, brush->strokeWidthPx) + 1) / 2 + 6;
+    const core::PhysicalRect segPhys{
+        minX - padPhys,
+        minY - padPhys,
+        (maxX - minX) + 1 + padPhys * 2,
+        (maxY - minY) + 1 + padPhys * 2,
+    };
+    const core::PhysicalRect overlap = segPhys.intersected(monitor_.physicalBounds);
+    if (overlap.isEmpty()) {
+        return;
+    }
+
+    const qreal x1 = globalPhysicalToWidgetLogicalX(overlap.left());
+    const qreal y1 = globalPhysicalToWidgetLogicalY(overlap.top());
+    const qreal x2 = globalPhysicalToWidgetLogicalX(overlap.right());
+    const qreal y2 = globalPhysicalToWidgetLogicalY(overlap.bottom());
+    const QRect dirty = QRectF(QPointF(x1, y1), QPointF(x2, y2))
+                            .toAlignedRect()
+                            .adjusted(-4, -4, 4, 4)
+                            .intersected(rect());
+    if (!dirty.isEmpty()) {
+        update(dirty);
+    }
+}
+
+void CaptureOverlayWidget::showWheelThicknessIndicator(
+    const WheelThicknessIndicator& indicator) {
+    if (indicator.kind == WheelThicknessIndicator::Kind::None) {
+        clearWheelThicknessIndicator();
+        return;
+    }
+
+    const QRect oldDirty = computeWheelIndicatorDirtyRect(wheelIndicator_);
+    wheelIndicator_ = indicator;
+    const QRect newDirty = computeWheelIndicatorDirtyRect(wheelIndicator_);
+
+    wheelIndicatorTimer_.start(kWheelIndicatorTimeoutMs);
+
+    QRegion dirtyRegion;
+    if (const QRect r = oldDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (const QRect r = newDirty.intersected(rect()); !r.isEmpty()) {
+        dirtyRegion += r;
+    }
+    if (!dirtyRegion.isEmpty()) {
+        update(dirtyRegion);
+    }
+}
+
+void CaptureOverlayWidget::clearWheelThicknessIndicator() {
+    wheelIndicatorTimer_.stop();
+    if (wheelIndicator_.kind == WheelThicknessIndicator::Kind::None) {
+        return;
+    }
+    const QRect oldDirty = computeWheelIndicatorDirtyRect(wheelIndicator_).intersected(rect());
+    wheelIndicator_ = {};
+    if (!oldDirty.isEmpty()) {
+        update(oldDirty);
+    }
+}
+
 void CaptureOverlayWidget::setSelectedAnnotationChrome(
     std::optional<core::AnnotationItem> selectedItem) {
     if (selectedChromeItem_ == selectedItem) {
@@ -667,6 +771,8 @@ InlineTextEditor* CaptureOverlayWidget::inlineTextEditor() const noexcept {
 
 void CaptureOverlayWidget::releaseBuffers() {
     cancelInlineText();
+    wheelIndicatorTimer_.stop();
+    wheelIndicator_ = {};
     previewItem_.reset();
     previewShowsChrome_ = false;
     selectedChromeItem_.reset();
@@ -713,6 +819,57 @@ QRect CaptureOverlayWidget::computeHistoryBadgeRect(const QString& text) const {
     const int x = std::clamp((width() - pillW) / 2, 8, std::max(8, width() - pillW - 8));
     const int y = std::clamp(kHistoryBadgeTopMargin, 8, std::max(8, height() - pillH - 8));
     return {x, y, pillW, pillH};
+}
+
+QRect CaptureOverlayWidget::computeWheelIndicatorPillRect(
+    const WheelThicknessIndicator& indicator) const {
+    if (indicator.kind == WheelThicknessIndicator::Kind::None || indicator.labelText.isEmpty()) {
+        return {};
+    }
+
+    const QFontMetrics fm(toolbar_theme::uiFont(11, QFont::DemiBold));
+    const int pillW = fm.horizontalAdvance(indicator.labelText) + kWheelPillPaddingH * 2 + 4;
+    const int pillH = fm.height() + kWheelPillPaddingV * 2 + 4;
+
+    const qreal halfExtent = (indicator.kind == WheelThicknessIndicator::Kind::TextSize)
+                                 ? 4.0
+                                 : std::max<qreal>(6.0, indicator.visualExtentLogical * 0.5);
+    const qreal ax = indicator.anchorLocalLogical.x();
+    const qreal ay = indicator.anchorLocalLogical.y();
+
+    int x = static_cast<int>(std::lround(ax + halfExtent + kWheelPillOffset));
+    int y = static_cast<int>(std::lround(ay + halfExtent + kWheelPillOffset));
+
+    if (x + pillW > width() - 6) {
+        x = static_cast<int>(std::lround(ax - halfExtent - kWheelPillOffset)) - pillW;
+    }
+    if (y + pillH > height() - 6) {
+        y = static_cast<int>(std::lround(ay - halfExtent - kWheelPillOffset)) - pillH;
+    }
+
+    x = std::clamp(x, 6, std::max(6, width() - pillW - 6));
+    y = std::clamp(y, 6, std::max(6, height() - pillH - 6));
+    return {x, y, pillW, pillH};
+}
+
+QRect CaptureOverlayWidget::computeWheelIndicatorDirtyRect(
+    const WheelThicknessIndicator& indicator) const {
+    if (indicator.kind == WheelThicknessIndicator::Kind::None) {
+        return {};
+    }
+
+    QRect dirty = computeWheelIndicatorPillRect(indicator).adjusted(-4, -4, 4, 4);
+    if (indicator.kind == WheelThicknessIndicator::Kind::StrokeRing ||
+        indicator.kind == WheelThicknessIndicator::Kind::MosaicBlock) {
+        const qreal half = std::max<qreal>(3.0, indicator.visualExtentLogical * 0.5) + 6.0;
+        const QRect shapeRect = QRectF(indicator.anchorLocalLogical.x() - half,
+                                       indicator.anchorLocalLogical.y() - half,
+                                       half * 2.0,
+                                       half * 2.0)
+                                    .toAlignedRect();
+        dirty = dirty.isEmpty() ? shapeRect : dirty.united(shapeRect);
+    }
+    return dirty;
 }
 
 QRect CaptureOverlayWidget::computeSelectionDirtyRect(core::PhysicalRect globalSelection,
@@ -877,6 +1034,29 @@ void CaptureOverlayWidget::drawAnnotationSelectionChrome(QPainter& painter,
         if (arrow->start != arrow->end) {
             drawCircularHandle(arrow->start);
             drawCircularHandle(arrow->end);
+        }
+    } else if (const auto* brush = std::get_if<core::BrushAnnotation>(&item)) {
+        const core::PhysicalRect pts = core::brushPointsBounds(*brush);
+        if (!pts.isEmpty()) {
+            const int halfStroke = (std::max(1, brush->strokeWidthPx) + 1) / 2;
+            const core::PhysicalRect paddedPhys{
+                pts.x - halfStroke,
+                pts.y - halfStroke,
+                pts.width + halfStroke * 2,
+                pts.height + halfStroke * 2,
+            };
+            const core::PhysicalRect overlap = paddedPhys.intersected(monitor_.physicalBounds);
+            if (!overlap.isEmpty()) {
+                const qreal bx1 = globalPhysicalToWidgetLogicalX(overlap.left()) - 2.0;
+                const qreal by1 = globalPhysicalToWidgetLogicalY(overlap.top()) - 2.0;
+                const qreal bx2 = globalPhysicalToWidgetLogicalX(overlap.right()) + 2.0;
+                const qreal by2 = globalPhysicalToWidgetLogicalY(overlap.bottom()) + 2.0;
+                QPen framePen(QColor(0x25, 0x63, 0xEB), 1.0, Qt::DashLine);
+                framePen.setCosmetic(true);
+                painter.setPen(framePen);
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRoundedRect(QRectF(QPointF(bx1, by1), QPointF(bx2, by2)), 3.0, 3.0);
+            }
         }
     } else if (const auto* text = std::get_if<core::TextAnnotation>(&item)) {
         const core::PhysicalRect eff = core::textEffectiveBounds(*text);
@@ -1077,10 +1257,72 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
         }
     }
 
+    // Overlay-only transient cursor thickness indicator (never exported).
+    if (wheelIndicator_.kind != WheelThicknessIndicator::Kind::None) {
+        drawWheelThicknessIndicator(painter);
+    }
+
     if (!firstPaintReported_) {
         firstPaintReported_ = true;
         emit firstPaintCompleted();
     }
+}
+
+void CaptureOverlayWidget::drawWheelThicknessIndicator(QPainter& painter) const {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QPointF center = wheelIndicator_.anchorLocalLogical;
+    const QColor accent = wheelIndicator_.accentColor.isValid()
+                              ? wheelIndicator_.accentColor
+                              : toolbar_theme::checkedBorder();
+
+    if (wheelIndicator_.kind == WheelThicknessIndicator::Kind::StrokeRing) {
+        const qreal diameter = std::max<qreal>(1.0, wheelIndicator_.visualExtentLogical);
+        const qreal radius = diameter * 0.5;
+        if (diameter <= 4.0) {
+            // Tiny widths (1-4 px): filled center dot + crisp white outer halo for visibility.
+            painter.setPen(QPen(QColor(255, 255, 255, 235), 1.5));
+            painter.setBrush(accent);
+            painter.drawEllipse(center, std::max<qreal>(1.5, radius), std::max<qreal>(1.5, radius));
+        } else {
+            // Dual-contrast halo ring so light, dark, and colorful strokes stay legible everywhere.
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(255, 255, 255, 220), 2.8));
+            painter.drawEllipse(center, radius, radius);
+            painter.setPen(QPen(accent, 1.4));
+            painter.drawEllipse(center, radius, radius);
+        }
+    } else if (wheelIndicator_.kind == WheelThicknessIndicator::Kind::MosaicBlock) {
+        const qreal side = std::max<qreal>(4.0, wheelIndicator_.visualExtentLogical);
+        const QRectF sq(center.x() - side * 0.5, center.y() - side * 0.5, side, side);
+        const qreal half = side * 0.5;
+        // Subtle 2x2 mosaic block checker preview
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(15, 23, 42, 85));
+        painter.drawRect(QRectF(sq.left(), sq.top(), half, half));
+        painter.drawRect(QRectF(sq.left() + half, sq.top() + half, half, half));
+        painter.setBrush(QColor(255, 255, 255, 115));
+        painter.drawRect(QRectF(sq.left() + half, sq.top(), half, half));
+        painter.drawRect(QRectF(sq.left(), sq.top() + half, half, half));
+
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(255, 255, 255, 225), 2.2));
+        painter.drawRect(sq);
+        painter.setPen(QPen(toolbar_theme::checkedBorder(), 1.1));
+        painter.drawRect(sq);
+    }
+
+    const QRect pillRect = computeWheelIndicatorPillRect(wheelIndicator_);
+    if (!pillRect.isEmpty()) {
+        toolbar_theme::paintRoundedSurface(painter, pillRect, 7.0);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+        painter.setFont(toolbar_theme::uiFont(11, QFont::DemiBold));
+        painter.setPen(toolbar_theme::textPrimary());
+        painter.drawText(pillRect, Qt::AlignCenter, wheelIndicator_.labelText);
+    }
+
+    painter.restore();
 }
 
 void CaptureOverlayWidget::mousePressEvent(QMouseEvent* event) {
@@ -1103,6 +1345,25 @@ void CaptureOverlayWidget::mouseReleaseEvent(QMouseEvent* event) {
 void CaptureOverlayWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     emit pointerDoubleClicked(localEventToGlobalPhysical(event->position()), event->button());
     event->accept();
+}
+
+void CaptureOverlayWidget::wheelEvent(QWheelEvent* event) {
+    if (event == nullptr) {
+        return;
+    }
+    const int deltaY = event->angleDelta().y();
+    if (deltaY == 0) {
+        event->ignore();
+        return;
+    }
+    bool handled = false;
+    const QPointF localPos = event->position();
+    emit wheelScrolled(this, localEventToGlobalPhysical(localPos), localPos, deltaY, &handled);
+    if (handled) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
 }
 
 } // namespace aidiediepaste::ui

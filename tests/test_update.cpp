@@ -1,11 +1,25 @@
+#include "core/config/AppSettings.h"
+#include "core/config/PortableConfig.h"
+#include "core/i18n/TranslationCatalog.h"
 #include "core/update/UpdateTypes.h"
 #include "core/update/UpdateUtils.h"
+#include "platform/IUpdateService.h"
 #include "platform/windows/PortableUpdateApplier.h"
+#include "platform/windows/UpdateDiagnosticsLog.h"
 #include "platform/windows/WinUpdateService.h"
+#include "ui/LocalizationManager.h"
+#include "ui/UpdateDialog.h"
 
 #include <miniz.h>
 
+#include <QApplication>
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QThreadPool>
+#include <QTimer>
 
 #include <atomic>
 #include <chrono>
@@ -16,7 +30,10 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <windows.h>
 
 namespace {
 
@@ -35,8 +52,14 @@ struct TempDir {
     }
 
     ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+            if (!ec || !fs::exists(path, ec)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
     }
 };
 
@@ -502,10 +525,433 @@ bool testPortableDirectorySwapAndRollback() {
     return ok;
 }
 
+fs::path currentExecutablePath() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) {
+            return {};
+        }
+        if (len < buf.size() - 1U) {
+            buf.resize(len);
+            return fs::path(buf).make_preferred();
+        }
+        buf.resize(buf.size() * 2U);
+    }
+}
+
+std::string wideToUtf8Local(std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int needed = ::WideCharToMultiByte(
+        CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    ::WideCharToMultiByte(
+        CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+class MockUpdateService final : public IUpdateService {
+public:
+    UpdateStageResult stageResultToReturn;
+
+    UpdateCheckResult checkLatestRelease(std::string_view /*currentVersion*/,
+                                         const std::atomic_bool& /*cancelFlag*/) override {
+        return {};
+    }
+
+    bool isInstallDirectoryWritable(const fs::path& /*installDir*/,
+                                    std::string& /*reasonOut*/) override {
+        return true;
+    }
+
+    UpdateStageResult downloadVerifyAndStage(const UpdateReleaseInfo& /*release*/,
+                                             const std::atomic_bool& /*cancelFlag*/,
+                                             ProgressCallback onProgress) override {
+        if (onProgress) {
+            onProgress({UpdateStagePhase::DownloadingZip, 1024, 1024});
+        }
+        return stageResultToReturn;
+    }
+
+    UpdateLaunchResult launchStagedUpdater(const UpdateStageResult& /*staged*/,
+                                           const fs::path& /*targetDir*/,
+                                           std::uint32_t /*currentPid*/) override {
+        return {.ok = true, .errorKind = UpdateErrorKind::None, .errorDetail = {}};
+    }
+
+    void cleanupStaleTempUpdates(const fs::path& /*explicitCleanupDir*/,
+                                 const fs::path& /*explicitBackupDir*/) override {}
+
+    void cancelActiveRequests(const std::atomic_bool* /*cancelFlag*/) noexcept override {}
+};
+
+QPushButton* findVisibleButtonByText(QWidget* root, const QString& expectedText) {
+    const auto buttons = root->findChildren<QPushButton*>();
+    for (QPushButton* btn : buttons) {
+        if (btn != nullptr && btn->isVisibleTo(root) && btn->text() == expectedText) {
+            return btn;
+        }
+    }
+    return nullptr;
+}
+
+bool testStagedLauncherAndCliApplyEndToEnd() {
+    bool ok = true;
+
+    const fs::path selfExe = currentExecutablePath();
+    if (!expect(!selfExe.empty() && fs::is_regular_file(selfExe),
+                "Current test executable path must be resolvable")) {
+        return false;
+    }
+
+    resetUpdateDiagnosticsLog("test_e2e_begin");
+
+    // Unicode + spaces in all staged/target/cleanup paths to exercise CreateProcessW quoting.
+    TempDir temp(L"e2e_cli_测试 dir");
+    const fs::path stagedRoot = temp.path / L"staged 测试 dir";
+    const fs::path targetDir = temp.path / L"target 测试 dir";
+    const fs::path cleanupRoot = temp.path / L"cleanup 测试 root";
+
+    fs::create_directories(stagedRoot);
+    fs::create_directories(targetDir);
+    fs::create_directories(cleanupRoot);
+
+    // Stage a real copy of test_update.exe as Aidiediepaste.exe (NO fake Qt6*.dll here so
+    // Windows loads real Qt6 DLLs from PATH on both local runs and CI).
+    std::error_code copyEc;
+    fs::copy_file(selfExe, stagedRoot / L"Aidiediepaste.exe", fs::copy_options::overwrite_existing, copyEc);
+    if (!expect(!copyEc, "Copying test executable into stagedRoot must succeed")) {
+        return false;
+    }
+    writeFileText(stagedRoot / L"payload.txt", "NEW_PAYLOAD_0.8.0");
+    writeFileText(stagedRoot / L"sub" / L"extra.dat", "NEW_EXTRA_0.8.0");
+    writeFileText(stagedRoot / L"config" / L"settings.ini", "HOSTILE_OVERWRITE_MUST_BE_SKIPPED");
+
+    // Populate targetDir simulating an older portable installation with user config & notes.
+    writeFileText(targetDir / L"Aidiediepaste.exe", "OLD_EXE_STUB");
+    writeFileText(targetDir / L"payload.txt", "OLD_PAYLOAD_0.7.0");
+    writeFileText(targetDir / L"config" / L"settings.ini", "[General]\nlanguage=en\n");
+    writeFileText(targetDir / L"user_notes.txt", "KEEP_USER_NOTES");
+    writeFileText(cleanupRoot / L"stage_marker.tmp", "temp");
+
+    // Spawn a real helper process that sleeps ~250 ms and exits cleanly, giving a live oldPid.
+    std::wstring dummyCmd = L"\"" + selfExe.wstring() + L"\" --test-dummy-old-process 250";
+    std::vector<wchar_t> mutableDummyCmd(dummyCmd.begin(), dummyCmd.end());
+    mutableDummyCmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL spawnedOld = ::CreateProcessW(selfExe.c_str(),
+                                             mutableDummyCmd.data(),
+                                             nullptr,
+                                             nullptr,
+                                             FALSE,
+                                             0,
+                                             nullptr,
+                                             temp.path.c_str(),
+                                             &si,
+                                             &pi);
+    if (!expect(spawnedOld != FALSE, "Spawning dummy exiting old process must succeed")) {
+        return false;
+    }
+    ::CloseHandle(pi.hThread);
+    const std::uint32_t oldPid = static_cast<std::uint32_t>(pi.dwProcessId);
+
+    UpdateStageResult staged{};
+    staged.ok = true;
+    staged.stagedRootDir = stagedRoot;
+    staged.cleanupRootDir = cleanupRoot;
+    staged.version = "0.8.0";
+
+    WinUpdateService service;
+    const UpdateLaunchResult launchRes = service.launchStagedUpdater(staged, targetDir, oldPid);
+    ok &= expect(launchRes.ok, "WinUpdateService::launchStagedUpdater must launch staged child");
+
+    const DWORD oldWait = ::WaitForSingleObject(pi.hProcess, 5000);
+    ::CloseHandle(pi.hProcess);
+    ok &= expect(oldWait == WAIT_OBJECT_0, "Dummy old process must exit cleanly");
+
+    const fs::path relaunchMarker = targetDir / L"relaunch_marker.txt";
+    bool markerFound = false;
+    for (int i = 0; i < 200; ++i) {
+        std::error_code exEc;
+        if (fs::is_regular_file(relaunchMarker, exEc) && !exEc) {
+            markerFound = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    ok &= expect(markerFound,
+                 "Staged --apply-update child must wait for oldPid, replace files, and relaunch target");
+    if (markerFound) {
+        const std::string markerText = readFileText(relaunchMarker);
+        ok &= expect(markerText.find("version=0.8.0\n") != std::string::npos,
+                     "Relaunched target must receive --updated-version 0.8.0");
+        ok &= expect(markerText.find("failed=\n") != std::string::npos,
+                     "Relaunched target must not report --update-failed");
+        ok &= expect(markerText.find("backup=") != std::string::npos &&
+                         markerText.find("_update_backup_") != std::string::npos,
+                     "Relaunched target must receive --backup-dir");
+        ok &= expect(markerText.find("cleanup=") != std::string::npos &&
+                         markerText.find("cleanup ") != std::string::npos,
+                     "Relaunched target must receive --post-update-cleanup");
+    }
+
+    ok &= expect(readFileText(targetDir / L"payload.txt") == "NEW_PAYLOAD_0.8.0",
+                 "Target payload.txt must be updated by --apply-update child");
+    ok &= expect(readFileText(targetDir / L"sub" / L"extra.dat") == "NEW_EXTRA_0.8.0",
+                 "Target sub/extra.dat must be installed by --apply-update child");
+    ok &= expect(readFileText(targetDir / L"config" / L"settings.ini") == "[General]\nlanguage=en\n",
+                 "Target config/settings.ini must remain untouched");
+    ok &= expect(readFileText(targetDir / L"user_notes.txt") == "KEEP_USER_NOTES",
+                 "Target unrelated user_notes.txt must remain untouched");
+
+    // Verify bounded updater.log recorded both launcher and child applier milestones.
+    const fs::path logPath = defaultUpdateDiagnosticsLogPath();
+    ok &= expect(!logPath.empty() && fs::is_regular_file(logPath),
+                 "updater.log must exist after staged launch & apply");
+    if (!logPath.empty() && fs::is_regular_file(logPath)) {
+        const std::string logText = readFileText(logPath);
+        ok &= expect(logText.find("launch_updater_ok") != std::string::npos,
+                     "updater.log must record launch_updater_ok");
+        ok &= expect(logText.find("applier_entered") != std::string::npos,
+                     "updater.log must record applier_entered");
+        ok &= expect(logText.find("applier_swap_ok") != std::string::npos,
+                     "updater.log must record applier_swap_ok");
+        ok &= expect(logText.find("applier_relaunch_ok") != std::string::npos,
+                     "updater.log must record applier_relaunch_ok");
+    }
+
+    // Brief settle so the relaunched target child finishes exiting cleanly before TempDir cleanup.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    return ok;
+}
+
+bool testUpdateDialogRestartQuitAndErrorTransitions() {
+    bool ok = true;
+
+    TempDir cfgTemp(L"dialog_cfg");
+    auto loc = resolveConfigLocation(cfgTemp.path, cfgTemp.path);
+    AppSettings settings(std::move(loc));
+    aidiediepaste::ui::LocalizationManager localization(settings);
+
+    UpdateReleaseInfo release{};
+    release.version = "0.8.0";
+    release.zipAssetName = "Aidiediepaste-0.8.0-win64-portable.zip";
+    release.zipSizeBytes = 1024;
+    release.releaseNotesMarkdown = "## Bug Fixes\n- Fixed self-updater restart";
+
+    MockUpdateService mockService;
+    mockService.stageResultToReturn.ok = true;
+    mockService.stageResultToReturn.version = "0.8.0";
+    mockService.stageResultToReturn.stagedRootDir = cfgTemp.path / L"staged";
+    mockService.stageResultToReturn.cleanupRootDir = cfgTemp.path / L"cleanup";
+
+    const QString downloadText = localization.tr(TextKey::UpdateButtonDownloadAndUpdate);
+
+    // Part A: Launch failure transitions cleanly from Restarting -> Error with visible detail,
+    // and allows closing/rejecting the dialog cleanly.
+    {
+        auto* dlg = new aidiediepaste::ui::UpdateDialog(
+            settings, localization, mockService, cfgTemp.path);
+        QPointer<aidiediepaste::ui::UpdateDialog> guard(dlg);
+
+        bool sawReadySignal = false;
+        bool wasRestartingOnSignal = false;
+        QEventLoop loop;
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        QObject::connect(&watchdog, &QTimer::timeout, &loop, &QEventLoop::quit);
+
+        QObject::connect(dlg,
+                         &aidiediepaste::ui::UpdateDialog::updateReadyToRestart,
+                         dlg,
+                         [&](const UpdateStageResult&) {
+                             sawReadySignal = true;
+                             wasRestartingOnSignal = dlg->isRestartingState();
+                             dlg->showLaunchError(QStringLiteral("CreateProcessW failed: 5"));
+                             loop.quit();
+                         });
+
+        dlg->showPreFetchedRelease(release);
+        dlg->show();
+        QCoreApplication::processEvents();
+
+        QPushButton* downloadBtn = findVisibleButtonByText(dlg, downloadText);
+        ok &= expect(downloadBtn != nullptr, "Download & Update button must be visible");
+        if (downloadBtn != nullptr) {
+            watchdog.start(3000);
+            downloadBtn->click();
+            if (!sawReadySignal) {
+                loop.exec();
+            }
+            watchdog.stop();
+        }
+
+        ok &= expect(sawReadySignal && wasRestartingOnSignal,
+                     "UpdateDialog must enter Restarting state and emit updateReadyToRestart");
+        ok &= expect(!dlg->isRestartingState() && dlg->isErrorState(),
+                     "showLaunchError must transition UpdateDialog out of Restarting into Error");
+        ok &= expect(dlg->lastErrorDetail() == QStringLiteral("CreateProcessW failed: 5"),
+                     "showLaunchError must preserve error detail");
+
+        bool detailVisible = false;
+        for (QLabel* lbl : dlg->findChildren<QLabel*>()) {
+            if (lbl != nullptr && lbl->isVisibleTo(dlg) &&
+                lbl->text().contains(QStringLiteral("CreateProcessW failed: 5"))) {
+                detailVisible = true;
+                break;
+            }
+        }
+        ok &= expect(detailVisible, "Error detail must be visibly displayed in UiState::Error");
+
+        static_cast<QDialog*>(dlg)->reject();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        ok &= expect(guard.isNull(),
+                     "UpdateDialog in Error state must close and destroy cleanly on reject()");
+    }
+
+    // Part B (Direct Bug 2 Regression): Calling QCoreApplication::quit() while UpdateDialog is
+    // visible in UiState::Restarting MUST NOT be aborted by UpdateDialog::closeEvent/reject()!
+    {
+        auto* dlg = new aidiediepaste::ui::UpdateDialog(
+            settings, localization, mockService, cfgTemp.path);
+        QPointer<aidiediepaste::ui::UpdateDialog> guard(dlg);
+
+        bool sawReadySignal = false;
+        bool wasRestartingOnSignal = false;
+        bool timedOut = false;
+
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        QObject::connect(&watchdog, &QTimer::timeout, qApp, [&]() {
+            timedOut = true;
+            QCoreApplication::exit(99);
+        });
+
+        QObject::connect(dlg,
+                         &aidiediepaste::ui::UpdateDialog::updateReadyToRestart,
+                         qApp,
+                         [&](const UpdateStageResult&) {
+                             sawReadySignal = true;
+                             wasRestartingOnSignal = dlg->isRestartingState();
+                             QCoreApplication::quit();
+                         });
+
+        dlg->showPreFetchedRelease(release);
+        dlg->show();
+        QCoreApplication::processEvents();
+
+        QPushButton* downloadBtn = findVisibleButtonByText(dlg, downloadText);
+        ok &= expect(downloadBtn != nullptr, "Download & Update button must be visible (Part B)");
+        if (downloadBtn != nullptr) {
+            watchdog.start(3000);
+            QTimer::singleShot(0, downloadBtn, &QPushButton::click);
+            const int exitCode = QApplication::exec();
+            watchdog.stop();
+            ok &= expect(!timedOut && exitCode == 0,
+                         "QCoreApplication::quit() MUST exit cleanly while UpdateDialog is Restarting");
+        }
+
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        ok &= expect(sawReadySignal && wasRestartingOnSignal,
+                     "Part B must exercise Restarting -> QCoreApplication::quit()");
+        ok &= expect(guard.isNull(),
+                     "UpdateDialog must close and destroy cleanly on QCoreApplication::quit()");
+    }
+
+    // Part C: Explicit prepareForUpdateRestart path (allowCloseForRestart + close + quit).
+    {
+        auto* dlg = new aidiediepaste::ui::UpdateDialog(
+            settings, localization, mockService, cfgTemp.path);
+        QPointer<aidiediepaste::ui::UpdateDialog> guard(dlg);
+
+        bool timedOut = false;
+        QTimer watchdog;
+        watchdog.setSingleShot(true);
+        QObject::connect(&watchdog, &QTimer::timeout, qApp, [&]() {
+            timedOut = true;
+            QCoreApplication::exit(99);
+        });
+
+        QObject::connect(dlg,
+                         &aidiediepaste::ui::UpdateDialog::updateReadyToRestart,
+                         qApp,
+                         [&](const UpdateStageResult&) {
+                             dlg->allowCloseForRestart();
+                             dlg->close();
+                             QCoreApplication::quit();
+                         });
+
+        dlg->showPreFetchedRelease(release);
+        dlg->show();
+        QCoreApplication::processEvents();
+
+        QPushButton* downloadBtn = findVisibleButtonByText(dlg, downloadText);
+        ok &= expect(downloadBtn != nullptr, "Download & Update button must be visible (Part C)");
+        if (downloadBtn != nullptr) {
+            watchdog.start(3000);
+            QTimer::singleShot(0, downloadBtn, &QPushButton::click);
+            const int exitCode = QApplication::exec();
+            watchdog.stop();
+            ok &= expect(!timedOut && exitCode == 0,
+                         "allowCloseForRestart() + close() + quit() must exit cleanly");
+        }
+
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        ok &= expect(guard.isNull(),
+                     "UpdateDialog must destroy cleanly on allowCloseForRestart() + close()");
+    }
+
+    (void)QThreadPool::globalInstance()->waitForDone(2000);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
-    QCoreApplication app(argc, argv);
+    // Helper mode 1: Simulate an exiting old Aidiediepaste.exe process with a live PID.
+    if (argc >= 3 && std::string(argv[1]) == "--test-dummy-old-process") {
+        const int sleepMs = std::max(0, std::atoi(argv[2]));
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+        return 0;
+    }
+
+    // Helper mode 2: Run the REAL pre-GUI Win32 --apply-update CLI handler before QApplication.
+    if (const auto cliExit = tryRunApplyUpdateCliMode(); cliExit.has_value()) {
+        return *cliExit;
+    }
+
+    // Helper mode 3: Handle post-update relaunch flags and emit atomic marker file for E2E test.
+    const PostUpdateLaunchInfo postInfo = parsePostUpdateCliFlags();
+    if (!postInfo.updatedVersion.empty() || !postInfo.updateFailedReason.empty()) {
+        const fs::path selfDir = currentExecutablePath().parent_path();
+        if (!selfDir.empty()) {
+            const fs::path tmpMarker = selfDir / L"relaunch_marker.txt.tmp";
+            const fs::path finalMarker = selfDir / L"relaunch_marker.txt";
+            std::ostringstream ss;
+            ss << "version=" << postInfo.updatedVersion << '\n'
+               << "failed=" << postInfo.updateFailedReason << '\n'
+               << "cleanup=" << wideToUtf8Local(postInfo.cleanupRoot.wstring()) << '\n'
+               << "backup=" << wideToUtf8Local(postInfo.backupDir.wstring()) << '\n';
+            writeFileText(tmpMarker, ss.str());
+            ::MoveFileExW(tmpMarker.c_str(), finalMarker.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        return 0;
+    }
+
+    QApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(false);
 
     bool ok = true;
     ok &= testSemVerParsingAndComparison();
@@ -514,11 +960,14 @@ int main(int argc, char* argv[]) {
     ok &= testUrlAllowlistAndZipSlip();
     ok &= testBcryptSha256AndMinizExtraction();
     ok &= testPortableDirectorySwapAndRollback();
+    ok &= testStagedLauncherAndCliApplyEndToEnd();
+    ok &= testUpdateDialogRestartQuitAndErrorTransitions();
 
     if (!ok) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All update domain, BCrypt SHA-256, miniz extraction, and self-updater tests passed.\n";
+    std::cout << "All update domain, BCrypt SHA-256, miniz extraction, UpdateDialog quit/error, "
+                 "and end-to-end self-updater CLI tests passed.\n";
     return EXIT_SUCCESS;
 }

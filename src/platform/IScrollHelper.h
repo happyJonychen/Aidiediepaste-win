@@ -28,6 +28,13 @@ public:
     // Returns false cleanly on older builds (e.g. Windows 10 1903/1909) so callers can fall back.
     virtual bool setExcludedFromCapture(std::uintptr_t nativeWinId) = 0;
 
+    // Disables DWM window open/close/minimize transition animations
+    // (DWMWA_TRANSITIONS_FORCEDISABLED) so hiding a dialog never leaves a fading ghost.
+    virtual bool disableWindowTransitions(std::uintptr_t nativeWinId) = 0;
+
+    // Flushes pending DWM composition frames (DwmFlush); graceful no-op if DWM is unavailable.
+    virtual void flushDwmComposition() = 0;
+
     // Polls & clears Escape key state cleanly without global hooks or RegisterHotKey conflicts.
     virtual bool consumeEscapeKeyPressed() = 0;
 };

@@ -9,8 +9,10 @@
 #include "platform/windows/HybridOcrService.h"
 #include "platform/windows/WinPinWindowHelper.h"
 #include "platform/windows/WinScrollHelper.h"
+#include "platform/windows/WinSecretProtector.h"
 #include "platform/windows/WinStartupManager.h"
 #include "platform/windows/WinSubElementDetector.h"
+#include "platform/windows/WinTranslationService.h"
 #include "platform/windows/WinUpdateService.h"
 #include "platform/windows/WinWindowDetector.h"
 #include "ui/AppIcon.h"
@@ -61,8 +63,9 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    const std::filesystem::path exeDir(
-        QCoreApplication::applicationDirPath().toStdWString());
+    const std::filesystem::path exeDir =
+        std::filesystem::path(QCoreApplication::applicationDirPath().toStdWString())
+            .make_preferred();
     const std::filesystem::path fallbackAppDir(
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
             .toStdWString());
@@ -87,6 +90,8 @@ int main(int argc, char* argv[]) {
     aidiediepaste::platform::WinScrollHelper scrollHelper;
     aidiediepaste::platform::WinStartupManager startupManager;
     aidiediepaste::platform::HybridOcrService ocrService;
+    aidiediepaste::platform::WinSecretProtector secretProtector;
+    aidiediepaste::platform::WinTranslationService translationService;
     aidiediepaste::platform::WinUpdateService updateService;
 
     aidiediepaste::ui::CaptureController captureController(
@@ -97,7 +102,9 @@ int main(int argc, char* argv[]) {
         subElementDetector,
         clipboardService,
         pinWindowHelper,
-        ocrService);
+        ocrService,
+        secretProtector,
+        translationService);
     aidiediepaste::ui::ScrollCaptureController scrollController(
         localization, screenCapturer, scrollHelper);
     aidiediepaste::ui::DelayedCaptureController delayedCaptureController(
@@ -108,7 +115,8 @@ int main(int argc, char* argv[]) {
         settings, localization, clipboardService);
     aidiediepaste::ui::PinManager pinManager(
         settings, localization, clipboardService, pinWindowHelper);
-    aidiediepaste::ui::OcrResultDialog ocrDialog(settings, localization, ocrService);
+    aidiediepaste::ui::OcrResultDialog ocrDialog(
+        settings, localization, ocrService, secretProtector, translationService);
 
     aidiediepaste::ui::HotkeyCoordinator hotkeyCoordinator(
         settings,
@@ -140,6 +148,9 @@ int main(int argc, char* argv[]) {
         hotkeyCoordinator,
         startupManager,
         updateService,
+        scrollHelper,
+        secretProtector,
+        translationService,
         exeDir,
         [&captureController, &scrollController]() {
             return captureController.isSessionActive() || scrollController.isActive();
@@ -173,9 +184,11 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::TrayController::tryCaptureFromGuideRequested,
                      &captureController,
                      [&captureController, &scrollController, &delayedCaptureController]() {
-                         // Wait ~120 ms so UserGuideDialog finishes closing before BitBlt.
+                         // UserGuideDialog already disabled DWM transitions, applied
+                         // WDA_EXCLUDEFROMCAPTURE, hid synchronously, and flushed DWM;
+                         // wait a short 70 ms settle so underlying desktop repaints complete.
                          QTimer::singleShot(
-                             120,
+                             70,
                              &captureController,
                              [&captureController, &scrollController, &delayedCaptureController]() {
                                  if (!captureController.isSessionActive() &&
@@ -225,6 +238,7 @@ int main(int argc, char* argv[]) {
                          const auto launchRes =
                              updateService.launchStagedUpdater(staged, exeDir, currentPid);
                          if (launchRes.ok) {
+                             trayController.prepareForUpdateRestart();
                              QCoreApplication::quit();
                          } else {
                              trayController.showUpdateLaunchError(QString::fromUtf8(
@@ -269,6 +283,14 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::PinManager::ocrImageReady,
                      &ocrDialog,
                      &aidiediepaste::ui::OcrResultDialog::startRecognition);
+    QObject::connect(&ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::openTranslationSettingsRequested,
+                     &trayController,
+                     &aidiediepaste::ui::TrayController::openTranslationSettings);
+    QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::translationSettingsChanged,
+                     &ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::onTranslationSettingsUpdated);
     QObject::connect(&captureController,
                      &aidiediepaste::ui::CaptureController::statusNotification,
                      &trayController,
@@ -291,11 +313,13 @@ int main(int argc, char* argv[]) {
         scrollPreviewDialog.close();
         captureController.endSession();
         ocrDialog.close();
+        translationService.shutdown();
         ocrService.shutdown();
         subElementDetector.shutdown();
         pinManager.closeAllPins();
-        // Wait for any in-flight async PNG/JPEG saves & history writes BEFORE removing temp dir.
-        QThreadPool::globalInstance()->waitForDone();
+        // Wait for any in-flight async PNG/JPEG saves & history writes BEFORE removing temp dir
+        // (bounded so an unresponsive background task can never stall self-update restart).
+        (void)QThreadPool::globalInstance()->waitForDone(5000);
         captureController.cleanupHistoryStorage();
     });
 

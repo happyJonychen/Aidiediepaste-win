@@ -77,23 +77,36 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
 
     const auto addToolButton = [this, mainLayout, &registerButton](
                                    ToolbarIconKind kind,
-                                   core::TextKey labelKey,
+                                   core::TextKey nameKey,
+                                   core::TextKey tipKey,
                                    core::AnnotationTool tool) -> ToolbarIconButton* {
-        const QString text = localization_.tr(labelKey);
-        auto* btn = new ToolbarIconButton(kind, text, text, ToolbarButtonRole::Normal, this);
+        auto* btn = new ToolbarIconButton(kind,
+                                          localization_.tr(nameKey),
+                                          localization_.tr(tipKey),
+                                          ToolbarButtonRole::Normal,
+                                          this);
         btn->setCheckable(true);
         connect(btn, &QAbstractButton::clicked, this, [this, tool]() { onToolButtonClicked(tool); });
         mainLayout->addWidget(btn);
-        return registerButton(btn, labelKey, labelKey);
+        return registerButton(btn, nameKey, tipKey);
     };
 
-    boxButton_ = addToolButton(ToolbarIconKind::Box, core::TextKey::ToolBox, core::AnnotationTool::Box);
-    arrowButton_ = addToolButton(
-        ToolbarIconKind::Arrow, core::TextKey::ToolArrowLine, core::AnnotationTool::Arrow);
-    textButton_ =
-        addToolButton(ToolbarIconKind::Text, core::TextKey::ToolText, core::AnnotationTool::Text);
-    mosaicButton_ = addToolButton(
-        ToolbarIconKind::Mosaic, core::TextKey::ToolMosaic, core::AnnotationTool::Mosaic);
+    boxButton_ = addToolButton(
+        ToolbarIconKind::Box, core::TextKey::ToolBox, core::TextKey::ToolBox, core::AnnotationTool::Box);
+    arrowButton_ = addToolButton(ToolbarIconKind::Arrow,
+                                 core::TextKey::ToolArrowLine,
+                                 core::TextKey::ToolArrowLine,
+                                 core::AnnotationTool::Arrow);
+    brushButton_ = addToolButton(ToolbarIconKind::Brush,
+                                 core::TextKey::ToolBrushName,
+                                 core::TextKey::ToolBrushTooltip,
+                                 core::AnnotationTool::Brush);
+    textButton_ = addToolButton(
+        ToolbarIconKind::Text, core::TextKey::ToolText, core::TextKey::ToolText, core::AnnotationTool::Text);
+    mosaicButton_ = addToolButton(ToolbarIconKind::Mosaic,
+                                  core::TextKey::ToolMosaic,
+                                  core::TextKey::ToolMosaic,
+                                  core::AnnotationTool::Mosaic);
 
     undoButton_ = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Undo,
@@ -259,6 +272,9 @@ void CaptureActionBar::syncToolButtonStates() {
     }
     if (arrowButton_ != nullptr) {
         arrowButton_->setChecked(activeTool_ == core::AnnotationTool::Arrow);
+    }
+    if (brushButton_ != nullptr) {
+        brushButton_->setChecked(activeTool_ == core::AnnotationTool::Brush);
     }
     if (textButton_ != nullptr) {
         textButton_->setChecked(activeTool_ == core::AnnotationTool::Text);

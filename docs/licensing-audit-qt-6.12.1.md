@@ -1,6 +1,6 @@
 # Qt 6.12.1 & Runtime Licensing Audit (V1 Complete — Windows x64)
 
-- **Audit Date**: 2026-12-17
+- **Audit Date**: 2026-12-24 (V0.8.0 Release)
 - **Pinned Qt Kit**: Qt 6.12.1 (`msvc2022_64`, shared libraries `BUILD_SHARED_LIBS=yes`)
 - **Primary SBOM Source**: `qtbase-6.12.1.cdx.json` (CycloneDX 1.6, `qtbase@5af1a37e31a869cd6eb8a73d82e2c71a450e6634`) & `config_qtbase.summary`
 - **Distribution Channel**: Portable Windows x64 ZIP (GitHub Releases / direct download)
@@ -88,19 +88,22 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 
 - **PE Import Closure (`dumpbin /dependents onnxruntime.dll`)**: Imports strictly `KERNEL32.dll`, `ADVAPI32.dll`, already-bundled MSVC CRT DLLs (`MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`), and Windows 10/11 OS API Sets (`api-ms-win-crt-*.dll`, `api-ms-win-core-path-l1-1-0.dll`). Zero OpenCV DLLs, zero `onnxruntime_providers_shared.dll`, and zero unaudited dependencies. Total audited portable binaries: **13**.
 
-## 5. Portable Self-Updater Dependencies (Added in V0.6.0-P4)
+## 5. Portable Self-Updater & Sidebar Translation Dependencies (V0.6.0-P4 & V0.8.0-P3)
 
 | Component | Version / Source | Concluded License | Shipped Binaries Added | Compliance Mechanism |
 | :--- | :--- | :--- | :--- | :--- |
 | `miniz` | `3.0.2` (`richgel999/miniz`, release ZIP SHA-256 `ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5`) | `MIT` | **0** (statically compiled into `Aidiediepaste.exe`) | Verbatim notice shipped in `THIRD_PARTY_LICENSES/miniz-LICENSE.txt` and `README.txt` |
-| Windows `WinHTTP` (`winhttp.lib`) | Windows OS System32 (`WINHTTP.dll`) | Windows OS System Component | **0** | Built-in OS HTTPS client (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`); avoids `Qt6Network.dll` & OpenSSL |
-| Windows CNG `BCrypt` (`bcrypt.lib`) | Windows OS System32 (`bcrypt.dll`) | Windows OS System Component | **0** | Built-in OS SHA-256 verification against `SHA256SUMS.txt` |
+| Windows `WinHTTP` (`winhttp.lib`) | Windows OS System32 (`WINHTTP.dll`) | Windows OS System Component | **0** | Built-in OS HTTPS/HTTP client (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` for remote HTTPS; `NO_PROXY` for local loopback Ollama/LM Studio); avoids `Qt6Network.dll` & OpenSSL |
+| Windows CNG `BCrypt` (`bcrypt.lib`) | Windows OS System32 (`bcrypt.dll`) | Windows OS System Component | **0** | Built-in OS SHA-256 (`SHA256SUMS.txt` & Youdao `v3` signing), MD5 (Baidu Translate signing), and `BCryptGenRandom` salts |
+| Windows DPAPI (`crypt32.lib`) | Windows OS System32 (`CRYPT32.dll`) | Windows OS System Component | **0** | Built-in OS current-user `CryptProtectData` / `CryptUnprotectData` secret encryption for portable `config/settings.ini` (`dpapi:v1:<base64>`) |
+
+> **Zero New Bundled DLLs in V0.8.0**: Adding Form A Sidebar Translation and Windows DPAPI secret storage links strictly against OS-provided System32 DLLs (`CRYPT32.dll`, `WINHTTP.dll`, `bcrypt.dll`). Shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models.
 
 ## 6. Compliance Verification Checklist
 - [x] CMake enforces `TYPE == SHARED_LIBRARY` on `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`.
 - [x] `scripts/package-portable.ps1` enforces a strict fail-closed allowlist of **13** deployed binaries (`Aidiediepaste.exe`, 6 Qt DLLs/plugins, 5 MSVC CRT DLLs, and `onnxruntime.dll`) plus both PP-OCRv4 ONNX models.
 - [x] `scripts/fetch-ocr-assets.ps1` enforces fail-closed SHA-256 verification on ONNX Runtime NuGet, `onnxruntime.dll`, and both PP-OCRv4 models.
-- [x] CI and Release workflows verify PE DLL closure (`dumpbin /dependents` across all 13 binaries including `onnxruntime.dll` and `Aidiediepaste.exe`'s OS-only `WINHTTP.dll`/`bcrypt.dll` imports) and `SHA256SUMS.txt` integrity automatically.
+- [x] CI and Release workflows verify PE DLL closure (`dumpbin /dependents` across all 13 binaries including `onnxruntime.dll` and `Aidiediepaste.exe`'s OS-only `CRYPT32.dll`/`WINHTTP.dll`/`bcrypt.dll` imports) and `SHA256SUMS.txt` integrity automatically.
 - [x] `LICENSE` (Apache-2.0) and `THIRD_PARTY_LICENSES/` (`README.txt`, `LGPL-3.0-only.txt`, `GPL-3.0-only.txt`, `QT_BUNDLED_NOTICES.txt`, `ONNXRUNTIME-MIT.txt`, `PADDLEOCR-RAPIDOCR-APACHE-2.0.txt`, `miniz-LICENSE.txt`) are bundled in every portable release.
 - [x] About dialog explicitly states Qt LGPLv3 usage, relinking freedom, and links to Qt 6.12.1 corresponding source.
 - [x] Zero GPL-only, AGPL, SSPL, Business Source License, or non-commercial dependencies.

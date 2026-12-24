@@ -8,6 +8,7 @@ namespace aidiediepaste::ui {
 enum class ToolbarIconKind {
     Box,
     Arrow,
+    Brush,
     Text,
     Mosaic,
     Undo,

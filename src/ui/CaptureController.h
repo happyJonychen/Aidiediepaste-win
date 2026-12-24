@@ -3,18 +3,23 @@
 #include "core/annotation/AnnotationDocument.h"
 #include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
+#include "core/annotation/AnnotationWheelSizing.h"
 #include "core/annotation/CommandStack.h"
 #include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
 #include "core/hotkeys/HotkeyBinding.h"
+#include "core/translation/TranslationTypes.h"
 #include "platform/IOcrService.h"
 #include "platform/IScreenCapturer.h"
+#include "platform/ITranslationService.h"
 #include "ui/CaptureHistoryStorage.h"
 
 #include <QColor>
 #include <QImage>
 #include <QObject>
+#include <QPointF>
 #include <QPointer>
+#include <QTimer>
 
 #include <chrono>
 #include <cstddef>
@@ -32,6 +37,7 @@ class AppSettings;
 namespace aidiediepaste::platform {
 class IClipboardService;
 class IPinWindowHelper;
+class ISecretProtector;
 class ISubElementDetector;
 class IWindowDetector;
 }
@@ -61,6 +67,8 @@ public:
                       platform::IClipboardService& clipboard,
                       platform::IPinWindowHelper& pinHelper,
                       platform::IOcrService& ocrService,
+                      platform::ISecretProtector& secretProtector,
+                      platform::ITranslationService& translationService,
                       QObject* parent = nullptr);
     ~CaptureController() override;
 
@@ -162,10 +170,21 @@ private:
         std::optional<int> newStrokeLogical,
         std::optional<int> newFontLogical,
         std::optional<core::ArrowLinePreset> newArrowPreset = std::nullopt,
-        std::optional<core::TextFormatStyle> newTextFormat = std::nullopt);
+        std::optional<core::TextFormatStyle> newTextFormat = std::nullopt,
+        std::uint64_t coalesceKey = 0);
     void validateSelectionAfterHistoryChange();
     void performUndo();
     void performRedo();
+    void onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
+                        core::PhysicalPoint fallbackPos,
+                        QPointF localLogicalPos,
+                        int angleDeltaY,
+                        bool* handled);
+    void clearAllWheelIndicators();
+    void resetWheelEditState() noexcept;
+    [[nodiscard]] std::uint64_t nextOrActiveWheelCoalesceKey(std::size_t targetIndex);
+    void scheduleWheelSettingsSave();
+    void flushPendingWheelSettings();
 
     void onPointerPressed(core::PhysicalPoint fallbackPos,
                           int handleRadiusPx,
@@ -185,6 +204,11 @@ private:
     void closeOcrPanel(bool restoreOverlayFocus);
     void restoreFocusToActiveOverlay();
     void handleOcrRecognitionFinished(std::uint64_t generation, platform::OcrResultData result);
+    void startCaptureTranslation(const QString& sourceText,
+                                 core::TranslationTargetLanguage targetLang);
+    void handleCaptureTranslationFinished(std::uint64_t generation,
+                                          platform::TranslationResult result);
+    void cancelCaptureTranslation();
     void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
 
     core::AppSettings& settings_;
@@ -195,6 +219,8 @@ private:
     platform::IClipboardService& clipboard_;
     platform::IPinWindowHelper& pinHelper_;
     platform::IOcrService& ocrService_;
+    platform::ISecretProtector& secretProtector_;
+    platform::ITranslationService& translationService_;
 
     core::CaptureSession session_;
     core::AnnotationDocument annotationDoc_;
@@ -233,6 +259,8 @@ private:
     QPointer<CaptureOcrPanel> ocrPanel_;
     std::uint64_t ocrRequestGeneration_ = 0;
     bool captureOcrInFlight_ = false;
+    std::uint64_t translationRequestGeneration_ = 0;
+    bool captureTranslationInFlight_ = false;
 
     // Run-scoped disk-backed capture history (metadata & editable vector annotations only in RAM)
     core::CaptureHistoryStore historyStore_;
@@ -254,6 +282,13 @@ private:
     bool appFilterInstalled_ = false;
     bool forwardingToInlineText_ = false;
     bool firstPaintLogged_ = false;
+    core::WheelNotchAccumulator wheelAccumulator_;
+    std::uint64_t wheelCoalesceSeq_ = 0;
+    std::uint64_t activeWheelCoalesceKey_ = 0;
+    std::optional<std::size_t> activeWheelCoalesceIndex_;
+    Clock::time_point lastWheelEditTime_{};
+    QTimer wheelSettingsSaveTimer_;
+    bool wheelSettingsDirty_ = false;
     TriggerSource triggerSource_ = TriggerSource::Hotkey;
     Clock::time_point triggerTime_{};
     double lastCaptureDurationMs_ = 0.0;

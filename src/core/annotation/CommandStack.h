@@ -4,6 +4,7 @@
 #include "core/annotation/AnnotationTypes.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -14,6 +15,10 @@ public:
     virtual ~IAnnotationCommand() = default;
     virtual void execute() = 0;
     virtual void undo() = 0;
+
+    // Optional in-place merge for continuous edits (e.g. consecutive wheel thickness ticks
+    // on the same selected annotation). Called after `next.execute()`.
+    virtual bool tryMergeFrom(const IAnnotationCommand& /*next*/) { return false; }
 };
 
 class AddAnnotationCommand final : public IAnnotationCommand {
@@ -33,16 +38,19 @@ public:
     UpdateAnnotationCommand(AnnotationDocument& document,
                             std::size_t index,
                             AnnotationItem beforeItem,
-                            AnnotationItem afterItem);
+                            AnnotationItem afterItem,
+                            std::uint64_t coalesceKey = 0);
 
     void execute() override;
     void undo() override;
+    bool tryMergeFrom(const IAnnotationCommand& next) override;
 
 private:
     AnnotationDocument& document_;
     std::size_t index_ = 0;
     AnnotationItem beforeItem_;
     AnnotationItem afterItem_;
+    std::uint64_t coalesceKey_ = 0;
 };
 
 class DeleteAnnotationCommand final : public IAnnotationCommand {

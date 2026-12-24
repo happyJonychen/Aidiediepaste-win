@@ -45,6 +45,13 @@ public:
     // Transitions cleanly from Restarting to Error if launching the staged updater helper fails.
     void showLaunchError(const QString& detail);
 
+    // Explicitly permits closing the dialog while in UiState::Restarting during app shutdown.
+    void allowCloseForRestart() noexcept;
+
+    [[nodiscard]] bool isRestartingState() const noexcept { return state_ == UiState::Restarting; }
+    [[nodiscard]] bool isErrorState() const noexcept { return state_ == UiState::Error; }
+    [[nodiscard]] QString lastErrorDetail() const { return lastErrorDetail_; }
+
 signals:
     void updateReadyToRestart(const aidiediepaste::platform::UpdateStageResult& staged);
 
@@ -79,6 +86,7 @@ private:
 
     std::shared_ptr<std::atomic_bool> activeCancelFlag_;
     UiState state_ = UiState::Checking;
+    bool allowRestartClose_ = false;
 
     core::UpdateReleaseInfo currentRelease_;
     bool installDirWritable_ = true;

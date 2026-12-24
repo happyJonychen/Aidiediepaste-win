@@ -4,6 +4,7 @@
 #include "core/config/PortableConfig.h"
 #include "core/hotkeys/HotkeyBinding.h"
 #include "core/i18n/AppLanguage.h"
+#include "core/translation/TranslationTypes.h"
 
 #include <QSettings>
 #include <QString>
@@ -114,6 +115,14 @@ public:
 
     [[nodiscard]] QString skippedUpdateVersion() const;
     void setSkippedUpdateVersion(const QString& version);
+
+    // Typed translation preferences (persisted under [Translation], zero Registry writes).
+    // All secret fields store DPAPI-encrypted blobs ("dpapi:v1:<base64>") or empty string.
+    [[nodiscard]] TranslationStoredSettings translationSettings() const;
+    void setTranslationSettings(const TranslationStoredSettings& settings);
+
+    [[nodiscard]] TranslationTargetLanguage translationTargetLanguage() const;
+    void setTranslationTargetLanguage(TranslationTargetLanguage language);
 
     static inline constexpr auto kDefaultLanguageKey = "auto";
     static inline constexpr auto kDefaultOcrLanguageTag = "auto";

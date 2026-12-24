@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -43,6 +44,7 @@ enum class AnnotationTool {
     None,
     Box,
     Arrow,
+    Brush,
     Text,
     Mosaic,
 };
@@ -173,6 +175,32 @@ enum class ArrowLinePreset {
 // All annotation coordinates and stroke/font/block sizes are stored in global physical pixels
 // so preview and exported Copy/Save output are 100% pixel-locked across mixed-DPI monitors.
 
+inline constexpr int kMinAnnotationStrokeWidthPx = 1;
+inline constexpr int kMaxAnnotationStrokeWidthPx = 24;
+inline constexpr int kDefaultAnnotationStrokeWidthPx = 4;
+
+inline constexpr int kMinMosaicBlockSizePx = 4;
+inline constexpr int kMaxMosaicBlockSizePx = 36;
+inline constexpr int kDefaultMosaicBlockSizePx = 12;
+
+inline constexpr int kMinMosaicBrushWidthPx = 8;
+inline constexpr int kMaxMosaicBrushWidthPx = 64;
+inline constexpr int kDefaultMosaicBrushWidthPx = 28;
+
+inline constexpr int kBrushPointDecimationMinDistPx = 2;
+
+[[nodiscard]] constexpr int clampAnnotationStrokeWidth(int widthPx) noexcept {
+    return std::clamp(widthPx, kMinAnnotationStrokeWidthPx, kMaxAnnotationStrokeWidthPx);
+}
+
+[[nodiscard]] constexpr int clampMosaicBlockSize(int blockSizePx) noexcept {
+    return std::clamp(blockSizePx, kMinMosaicBlockSizePx, kMaxMosaicBlockSizePx);
+}
+
+[[nodiscard]] constexpr int clampMosaicBrushWidth(int brushWidthPx) noexcept {
+    return std::clamp(brushWidthPx, kMinMosaicBrushWidthPx, kMaxMosaicBrushWidthPx);
+}
+
 struct BoxAnnotation {
     PhysicalRect bounds;
     RgbaColor color;
@@ -191,6 +219,75 @@ struct ArrowAnnotation {
 
     [[nodiscard]] constexpr bool operator==(const ArrowAnnotation&) const noexcept = default;
 };
+
+struct BrushAnnotation {
+    std::vector<PhysicalPoint> points; // Global physical pixels
+    RgbaColor color;
+    int strokeWidthPx = kDefaultAnnotationStrokeWidthPx;
+    // Inclusive physical point AABB {minX, minY, (maxX - minX) + 1, (maxY - minY) + 1}.
+    // Derived cache: omitted from operator== so aggregate-initialized strokes compare cleanly.
+    PhysicalRect cachedPointBounds;
+
+    [[nodiscard]] bool operator==(const BrushAnnotation& other) const noexcept {
+        return points == other.points && color == other.color &&
+               strokeWidthPx == other.strokeWidthPx;
+    }
+};
+
+// Computes inclusive physical AABB {minX, minY, spanX + 1, spanY + 1} for non-empty brush points.
+[[nodiscard]] inline PhysicalRect computeBrushPointBounds(
+    std::span<const PhysicalPoint> points) noexcept {
+    if (points.empty()) {
+        return {};
+    }
+    int minX = points.front().x;
+    int maxX = minX;
+    int minY = points.front().y;
+    int maxY = minY;
+    for (const PhysicalPoint& pt : points) {
+        minX = std::min(minX, pt.x);
+        maxX = std::max(maxX, pt.x);
+        minY = std::min(minY, pt.y);
+        maxY = std::max(maxY, pt.y);
+    }
+    return {minX, minY, (maxX - minX) + 1, (maxY - minY) + 1};
+}
+
+[[nodiscard]] inline PhysicalRect brushPointsBounds(const BrushAnnotation& brush) noexcept {
+    if (brush.points.empty()) {
+        return {};
+    }
+    if (!brush.cachedPointBounds.isEmpty()) {
+        return brush.cachedPointBounds;
+    }
+    return computeBrushPointBounds(brush.points);
+}
+
+// Appends `pt` to `brush.points` if it is the first point or at least `minDistPx` away from the
+// previous point, keeping `brush.cachedPointBounds` updated in O(1). Returns true iff appended.
+inline bool appendBrushPointDecimated(BrushAnnotation& brush,
+                                      PhysicalPoint pt,
+                                      int minDistPx = kBrushPointDecimationMinDistPx) {
+    if (brush.points.empty()) {
+        brush.points.push_back(pt);
+        brush.cachedPointBounds = {pt.x, pt.y, 1, 1};
+        return true;
+    }
+    const PhysicalPoint& last = brush.points.back();
+    const std::int64_t dx = static_cast<std::int64_t>(pt.x) - static_cast<std::int64_t>(last.x);
+    const std::int64_t dy = static_cast<std::int64_t>(pt.y) - static_cast<std::int64_t>(last.y);
+    const std::int64_t minDist = static_cast<std::int64_t>(std::max(0, minDistPx));
+    if (dx * dx + dy * dy < minDist * minDist) {
+        return false;
+    }
+    brush.points.push_back(pt);
+    if (brush.cachedPointBounds.isEmpty()) {
+        brush.cachedPointBounds = computeBrushPointBounds(brush.points);
+    } else {
+        brush.cachedPointBounds = brush.cachedPointBounds.united({pt.x, pt.y, 1, 1});
+    }
+    return true;
+}
 
 inline constexpr int kMinAnnotationFontSizePx = 8;
 inline constexpr int kMaxAnnotationFontSizePx = 144;
@@ -295,7 +392,7 @@ struct MosaicAnnotation {
 };
 
 using AnnotationItem =
-    std::variant<BoxAnnotation, ArrowAnnotation, TextAnnotation, MosaicAnnotation>;
+    std::variant<BoxAnnotation, ArrowAnnotation, BrushAnnotation, TextAnnotation, MosaicAnnotation>;
 
 // True Euclidean floor division (avoids C++ truncating-toward-zero seam at coordinate 0
 // when aligning global mosaic blocks across monitors with negative coordinates).
@@ -319,6 +416,8 @@ using AnnotationItem =
                 return !shape.bounds.isEmpty() && shape.strokeWidthPx > 0;
             } else if constexpr (std::is_same_v<T, ArrowAnnotation>) {
                 return shape.start != shape.end && shape.strokeWidthPx > 0;
+            } else if constexpr (std::is_same_v<T, BrushAnnotation>) {
+                return !shape.points.empty() && shape.strokeWidthPx > 0;
             } else if constexpr (std::is_same_v<T, TextAnnotation>) {
                 if (shape.fontPixelSize <= 0) {
                     return false;
@@ -414,6 +513,18 @@ using AnnotationItem =
                     base.width + pad * 2,
                     base.height + pad * 2,
                 };
+            } else if constexpr (std::is_same_v<T, BrushAnnotation>) {
+                const PhysicalRect pts = brushPointsBounds(shape);
+                if (pts.isEmpty()) {
+                    return {};
+                }
+                const int pad = (std::max(1, shape.strokeWidthPx) + 1) / 2 + 4;
+                return {
+                    pts.x - pad,
+                    pts.y - pad,
+                    pts.width + pad * 2,
+                    pts.height + pad * 2,
+                };
             } else if constexpr (std::is_same_v<T, TextAnnotation>) {
                 const PhysicalRect eff = textEffectiveBounds(shape);
                 if (eff.isEmpty()) {
@@ -479,6 +590,15 @@ using AnnotationItem =
                 copy.start.y += dy;
                 copy.end.x += dx;
                 copy.end.y += dy;
+            } else if constexpr (std::is_same_v<T, BrushAnnotation>) {
+                for (auto& pt : copy.points) {
+                    pt.x += dx;
+                    pt.y += dy;
+                }
+                if (!copy.cachedPointBounds.isEmpty()) {
+                    copy.cachedPointBounds.x += dx;
+                    copy.cachedPointBounds.y += dy;
+                }
             } else if constexpr (std::is_same_v<T, TextAnnotation>) {
                 copy.anchor.x += dx;
                 copy.anchor.y += dy;

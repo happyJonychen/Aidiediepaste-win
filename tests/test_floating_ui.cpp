@@ -427,6 +427,26 @@ bool testOcrPanelKeyRouting() {
                      "Esc while OcrPanel is open must return CloseOcrPanel without ending capture");
     }
 
+    // 2b. When Target Language combo popup inside OcrPanel is open, Esc/Enter/arrows must
+    //     PassToWidget so the dropdown dismisses/commits before Esc closes OcrPanel.
+    for (const bool isEsc : {false, true}) {
+        for (const bool isEnter : {false, true}) {
+            const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                .hasActiveInlineText = false,
+                .inlineTextHasFocus = false,
+                .target = CaptureKeyEventTarget::OcrPanelWidget,
+                .isEscape = isEsc,
+                .isReturnOrEnter = isEnter,
+                .isCtrlOnly = false,
+                .hasActiveStyleBarNumericInput = false,
+                .hasActiveOcrPanel = true,
+                .hasActiveOcrPanelPopup = true,
+            });
+            ok &= expect(d == CaptureKeyRouteDecision::PassToWidget,
+                         "Keys while OcrPanel combo popup is open must pass directly to widget");
+        }
+    }
+
     // 3. Overlay shortcuts still work when user focuses capture overlay while OcrPanel stays open
     const auto overlayCtrlC = routeCaptureKeyPress(InlineTextKeyRoutingInput{
         .hasActiveInlineText = false,

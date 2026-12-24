@@ -235,6 +235,38 @@ bool hitTestAnnotationBody(const AnnotationItem& item,
         return pointNearTriangle(p, p2, leftWing, rightWing, static_cast<double>(margin));
     }
 
+    if (const auto* brush = std::get_if<BrushAnnotation>(&item)) {
+        if (brush->points.empty() || brush->strokeWidthPx <= 0) {
+            return false;
+        }
+        const int tolInt =
+            std::max(margin, (std::max(1, brush->strokeWidthPx) + 1) / 2 + margin);
+        const PhysicalRect ptsBounds = brushPointsBounds(*brush);
+        if (ptsBounds.isEmpty() || pt.x < ptsBounds.left() - tolInt ||
+            pt.x > (ptsBounds.right() - 1) + tolInt || pt.y < ptsBounds.top() - tolInt ||
+            pt.y > (ptsBounds.bottom() - 1) + tolInt) {
+            return false;
+        }
+
+        const Point2D p{static_cast<double>(pt.x), static_cast<double>(pt.y)};
+        const double tol = static_cast<double>(tolInt);
+        if (brush->points.size() == 1U) {
+            const auto& p0 = brush->points.front();
+            return std::hypot(p.x - static_cast<double>(p0.x), p.y - static_cast<double>(p0.y)) <=
+                   tol;
+        }
+        for (std::size_t i = 0; i + 1U < brush->points.size(); ++i) {
+            const Point2D a{static_cast<double>(brush->points[i].x),
+                            static_cast<double>(brush->points[i].y)};
+            const Point2D b{static_cast<double>(brush->points[i + 1U].x),
+                            static_cast<double>(brush->points[i + 1U].y)};
+            if (distanceToSegment(p, a, b) <= tol) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     if (const auto* text = std::get_if<TextAnnotation>(&item)) {
         const PhysicalRect bounds = textEffectiveBounds(*text);
         if (bounds.isEmpty()) {
@@ -314,6 +346,27 @@ AnnotationItem moveAnnotationClamped(const AnnotationItem& original,
                 copy.start.y = shape.start.y + clampedDy;
                 copy.end.x = shape.end.x + clampedDx;
                 copy.end.y = shape.end.y + clampedDy;
+            } else if constexpr (std::is_same_v<T, BrushAnnotation>) {
+                const PhysicalRect pts = brushPointsBounds(shape);
+                if (!pts.isEmpty()) {
+                    const int minX = pts.left();
+                    const int maxX = pts.right() - 1;
+                    const int minY = pts.top();
+                    const int maxY = pts.bottom() - 1;
+
+                    const int newMinX = clampAxisOrigin(
+                        minX + dx, maxX - minX, clampBounds.left(), clampBounds.right());
+                    const int newMinY = clampAxisOrigin(
+                        minY + dy, maxY - minY, clampBounds.top(), clampBounds.bottom());
+                    const int clampedDx = newMinX - minX;
+                    const int clampedDy = newMinY - minY;
+
+                    for (auto& pt : copy.points) {
+                        pt.x += clampedDx;
+                        pt.y += clampedDy;
+                    }
+                    copy.cachedPointBounds = {minX + clampedDx, minY + clampedDy, pts.width, pts.height};
+                }
             } else if constexpr (std::is_same_v<T, TextAnnotation>) {
                 const PhysicalRect eff = textEffectiveBounds(shape);
                 copy.anchor.x = clampAxisOrigin(

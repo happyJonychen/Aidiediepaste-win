@@ -413,6 +413,87 @@ bool testTranslationCatalogCompletenessAndParity() {
     checkToken(TextKey::UpdateStageFetchingChecksums, "SHA256SUMS.txt");
     checkToken(TextKey::UpdateErrSha256Mismatch, "SHA-256");
 
+    // V0.8.0 P2 Brush & Mouse-Wheel Thickness catalog spot checks
+    for (const TextKey key : {
+             TextKey::ToolBrushName,
+             TextKey::ToolBrushTooltip,
+             TextKey::StyleStrokeWidthReadoutTooltip,
+             TextKey::StyleBlockSizeReadoutTooltip,
+             TextKey::StyleBrushWidthReadoutTooltip,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.8.0 P2 Brush & Wheel keys must have non-empty EN and ZH-CN strings");
+    }
+
+    // V0.8.0 P3 Sidebar Translation & Tabbed Settings catalog spot checks
+    for (const TextKey key : {
+             TextKey::SettingsTabGeneralHotkeys,
+             TextKey::SettingsTabTranslation,
+             TextKey::SettingsStatusAppliedTranslation,
+             TextKey::TranslationProviderOpenAi,
+             TextKey::TranslationProviderYoudao,
+             TextKey::TranslationProviderBaidu,
+             TextKey::TranslationPresetQwen,
+             TextKey::TranslationPresetZhipuGlm,
+             TextKey::TranslationPresetOllamaLocal,
+             TextKey::TranslationPresetLmStudioLocal,
+             TextKey::TranslationPresetCustom,
+             TextKey::TranslationTargetAutoZhEn,
+             TextKey::TranslationTargetZhCn,
+             TextKey::TranslationTargetEn,
+             TextKey::TranslationTargetJa,
+             TextKey::TranslationTargetKo,
+             TextKey::TranslationTargetFr,
+             TextKey::TranslationTargetDe,
+             TextKey::SettingsGroupTranslationEngine,
+             TextKey::SettingsGroupTranslationCredentials,
+             TextKey::SettingsLabelTranslationProvider,
+             TextKey::SettingsLabelTranslationTargetLang,
+             TextKey::SettingsLabelOpenAiPreset,
+             TextKey::SettingsLabelOpenAiBaseUrl,
+             TextKey::SettingsLabelOpenAiApiKey,
+             TextKey::SettingsLabelOpenAiModel,
+             TextKey::SettingsButtonShowSecret,
+             TextKey::SettingsButtonHideSecret,
+             TextKey::SettingsButtonRefreshModels,
+             TextKey::SettingsButtonTestConnection,
+             TextKey::SettingsDpapiSecurityNote,
+             TextKey::SettingsTranslationModelsLoaded,
+             TextKey::SettingsTranslationTestSuccess,
+             TextKey::SettingsTranslationErrInvalidUrl,
+             TextKey::TranslationTargetLabel,
+             TextKey::TranslationButtonTranslate,
+             TextKey::TranslationButtonTranslating,
+             TextKey::TranslationButtonCopy,
+             TextKey::TranslationButtonSettings,
+             TextKey::TranslationPaneTitle,
+             TextKey::TranslationPaneTitlePlain,
+             TextKey::TranslationStatusTranslating,
+             TextKey::TranslationStatusDone,
+             TextKey::TranslationStatusCopied,
+             TextKey::TranslationStatusCopiedShort,
+             TextKey::TranslationErrNotConfiguredCapture,
+             TextKey::TranslationErrNotConfiguredDialog,
+             TextKey::TranslationErrInvalidUrl,
+             TextKey::TranslationErrNetwork,
+             TextKey::TranslationErrTimeout,
+             TextKey::TranslationErrAuth,
+             TextKey::TranslationErrRateLimited,
+             TextKey::TranslationErrHttp,
+             TextKey::TranslationErrParse,
+             TextKey::TranslationErrProvider,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.8.0 P3 Sidebar Translation & Tabbed Settings keys must have non-empty EN and ZH-CN strings");
+    }
+    checkToken(TextKey::SettingsDpapiSecurityNote, "DPAPI");
+    checkToken(TextKey::SettingsDpapiSecurityNote, "config/settings.ini");
+    checkToken(TextKey::SettingsHintDeepL, ":fx");
+
     return ok;
 }
 

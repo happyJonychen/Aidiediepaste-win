@@ -1,7 +1,9 @@
 #include "core/annotation/AnnotationDocument.h"
 #include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
+#include "core/annotation/AnnotationWheelSizing.h"
 #include "core/annotation/CommandStack.h"
+#include "core/capture/CaptureHistory.h"
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
 
@@ -805,6 +807,362 @@ bool testTextFormatFontSizeAndResizableWidthEditing() {
     return ok;
 }
 
+bool testBrushAnnotationDecimationBoundsHitTestMoveAndUndoRedo() {
+    bool ok = true;
+
+    // 1. Validation: empty or zero-stroke invalid; 1-point dot is valid
+    ok &= expect(!isAnnotationValid(BrushAnnotation{.points = {}, .strokeWidthPx = 4}),
+                 "Empty BrushAnnotation must be invalid");
+    ok &= expect(!isAnnotationValid(BrushAnnotation{.points = {{10, 10}}, .strokeWidthPx = 0}),
+                 "Zero-width BrushAnnotation must be invalid");
+
+    BrushAnnotation dot{};
+    dot.color = {239, 68, 68, 255};
+    dot.strokeWidthPx = 6;
+    ok &= expect(appendBrushPointDecimated(dot, {100, 200}), "First brush point must append");
+    ok &= expect(isAnnotationValid(dot), "Single-point BrushAnnotation dot must be valid");
+    ok &= expect(dot.cachedPointBounds == PhysicalRect{100, 200, 1, 1},
+                 "Single-point cachedPointBounds must be {100, 200, 1, 1}");
+
+    const PhysicalRect dotBounds = annotationBounds(dot);
+    ok &= expect(dotBounds.left() <= 93 && dotBounds.right() >= 108 &&
+                     dotBounds.top() <= 193 && dotBounds.bottom() >= 208,
+                 "Single-point BrushAnnotation bounds must pad for stroke radius + AA");
+
+    // 2. Point decimation skips < 2 px jitter and keeps >= 2 px moves
+    BrushAnnotation uStroke{};
+    uStroke.color = {59, 130, 246, 255};
+    uStroke.strokeWidthPx = 4;
+    ok &= expect(appendBrushPointDecimated(uStroke, {100, 100}), "P0 appends");
+    ok &= expect(!appendBrushPointDecimated(uStroke, {101, 100}), "1px horizontal jitter skipped");
+    ok &= expect(!appendBrushPointDecimated(uStroke, {101, 101}), "sqrt(2)px diagonal jitter skipped");
+    ok &= expect(appendBrushPointDecimated(uStroke, {102, 100}), "2px move appends");
+    ok &= expect(appendBrushPointDecimated(uStroke, {100, 200}), "Vertical leg appends");
+    ok &= expect(appendBrushPointDecimated(uStroke, {200, 200}), "Bottom leg appends");
+    ok &= expect(appendBrushPointDecimated(uStroke, {200, 100}), "Right leg appends");
+    ok &= expect(uStroke.points.size() == 5U, "Decimated U-stroke must contain 5 points");
+    ok &= expect(uStroke.cachedPointBounds == PhysicalRect{100, 100, 101, 101},
+                 "U-stroke cachedPointBounds must cover [100..200] x [100..200]");
+
+    // Derived cachedPointBounds must not affect logical equality
+    BrushAnnotation uncachedCopy{
+        .points = uStroke.points,
+        .color = uStroke.color,
+        .strokeWidthPx = uStroke.strokeWidthPx,
+        .cachedPointBounds = {},
+    };
+    ok &= expect(uStroke == uncachedCopy,
+                 "BrushAnnotation operator== must ignore derived cachedPointBounds");
+
+    // 3. Polyline hit-testing (segment proximity + AABB reject + concave interior miss + Mosaic skip)
+    AnnotationDocument doc;
+    CommandStack stack;
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{dot}));      // index 0
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{uStroke}));  // index 1
+    stack.execute(std::make_unique<AddAnnotationCommand>(
+        doc,
+        AnnotationItem{MosaicAnnotation{
+            .shape = MosaicShape::Rect,
+            .points = {},
+            .rect = {80, 80, 160, 160},
+            .brushWidthPx = 28,
+            .blockSizePx = 12,
+        }})); // index 2 (topmost Mosaic must be skipped!)
+
+    ok &= expect(hitTestAnnotationHandles(AnnotationItem{uStroke}, {100, 100}, 8) ==
+                     AnnotationHandle::None,
+                 "BrushAnnotation must have no resize handles");
+    ok &= expect(hitTestDocument(doc, {150, 202}, std::nullopt, 8, 6).index == 1U &&
+                     hitTestDocument(doc, {150, 202}, std::nullopt, 8, 6).handle ==
+                         AnnotationHandle::Body,
+                 "Point near U-stroke bottom segment underneath Mosaic must hit Brush Body");
+    ok &= expect(!hitTestDocument(doc, {150, 140}, std::nullopt, 8, 6).hit(),
+                 "Point inside concave U-stroke interior must miss");
+    ok &= expect(!hitTestDocument(doc, {400, 400}, std::nullopt, 8, 6).hit(),
+                 "Point outside AABB must fast-reject cleanly");
+    ok &= expect(hitTestDocument(doc, {103, 201}, std::nullopt, 8, 5).hit(),
+                 "Point near single-point Brush dot must hit Body");
+
+    // 4. Shape-preserving clamped move on positive AND negative-X multi-monitor selections
+    const PhysicalRect clampPos{50, 50, 300, 300}; // [50..350] x [50..350]
+    const AnnotationItem movedPosItem = moveAnnotationClamped(uStroke, 250, -100, clampPos);
+    const auto* movedPos = std::get_if<BrushAnnotation>(&movedPosItem);
+    ok &= expect(movedPos != nullptr && movedPos->points.size() == uStroke.points.size(),
+                 "Moved Brush must retain all points");
+    if (movedPos != nullptr) {
+        // Original span is 100x100 (100..200); clamped right edge <= 350 -> minX=250 (dx=+150), minY=50 (dy=-50)
+        ok &= expect(movedPos->points.front() == PhysicalPoint{250, 50} &&
+                         movedPos->points.back() == PhysicalPoint{350, 50},
+                     "Clamped Brush move must preserve exact polyline geometry without squashing");
+        ok &= expect(movedPos->cachedPointBounds == PhysicalRect{250, 50, 101, 101},
+                     "Clamped Brush move must update cachedPointBounds accurately");
+    }
+
+    const BrushAnnotation negBrush{
+        .points = {{-600, 100}, {-520, 160}},
+        .color = {34, 197, 94, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {-600, 100, 81, 61},
+    };
+    const PhysicalRect negClamp{-800, 0, 500, 300}; // [-800..-300] x [0..300]
+    const AnnotationItem movedNegItem = moveAnnotationClamped(negBrush, -400, 300, negClamp);
+    const auto* movedNeg = std::get_if<BrushAnnotation>(&movedNegItem);
+    ok &= expect(movedNeg != nullptr &&
+                     movedNeg->points[0] == PhysicalPoint{-800, 240} &&
+                     movedNeg->points[1] == PhysicalPoint{-720, 300},
+                 "Negative-X monitor Brush clamped move must preserve exact relative delta");
+
+    // 5. Update, Delete, Undo/Redo, and CaptureHistoryStore round-trip
+    BrushAnnotation restyled = uStroke;
+    restyled.color = {234, 179, 8, 255};
+    restyled.strokeWidthPx = 14;
+    stack.execute(std::make_unique<UpdateAnnotationCommand>(
+        doc, 1, AnnotationItem{uStroke}, AnnotationItem{restyled}));
+    ok &= expect(*doc.at(1) == AnnotationItem{restyled}, "Brush style update applied");
+
+    stack.execute(std::make_unique<DeleteAnnotationCommand>(doc, 1, AnnotationItem{restyled}));
+    ok &= expect(doc.size() == 2U, "Brush deleted from document");
+    ok &= expect(stack.undo() && doc.size() == 3U && *doc.at(1) == AnnotationItem{restyled},
+                 "Undo delete restores Brush at exact original Z-order index 1");
+    ok &= expect(stack.undo() && *doc.at(1) == AnnotationItem{uStroke},
+                 "Undo restyle restores original Brush color and width");
+    ok &= expect(stack.redo() && *doc.at(1) == AnnotationItem{restyled},
+                 "Redo restyle re-applies updated Brush");
+
+    CaptureHistoryStore histStore;
+    const MonitorDescriptor mon{
+        .id = "mon0",
+        .physicalBounds = {0, 0, 1920, 1080},
+        .logicalBounds = {0, 0, 1920, 1080},
+        .devicePixelRatio = 1.0,
+        .isPrimary = true,
+    };
+    const auto added = histStore.addPendingEntry(
+        0, {mon}, {0, 0, 500, 500}, doc.items(), "entry_dir", {"mon_0.png"});
+    ok &= expect(histStore.markEntryReady(added.id), "History entry marked ready");
+    const CaptureHistoryEntry* restored = histStore.findById(added.id);
+    ok &= expect(restored != nullptr && restored->annotations.size() == 3U &&
+                     restored->annotations[1] == AnnotationItem{restyled},
+                 "CaptureHistoryStore must snapshot and restore BrushAnnotation intact");
+
+    return ok;
+}
+
+bool testWheelSizingSteppingAccumulatorGuardsAndCoalescing() {
+    bool ok = true;
+
+    // 1. Reversible stroke width stepping [1..24]: +1 in 1..10, +2 in 10..24
+    const std::vector<int> expectedStrokeSeq = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 22, 24};
+    int cur = 1;
+    for (std::size_t i = 1U; i < expectedStrokeSeq.size(); ++i) {
+        cur = stepAnnotationStrokeWidth(cur, +1);
+        ok &= expect(cur == expectedStrokeSeq[i], "Stroke width up-step must follow 1..10..24");
+    }
+    ok &= expect(stepAnnotationStrokeWidth(24, +3) == 24, "Stroke width clamps at max 24");
+    for (std::size_t i = expectedStrokeSeq.size() - 1U; i > 0U; --i) {
+        cur = stepAnnotationStrokeWidth(cur, -1);
+        ok &= expect(cur == expectedStrokeSeq[i - 1U],
+                     "Stroke width down-step must mirror up-step cleanly");
+    }
+    ok &= expect(stepAnnotationStrokeWidth(1, -3) == 1, "Stroke width clamps at min 1");
+    ok &= expect(stepAnnotationStrokeWidth(11, -1) == 10,
+                 "Odd stroke width 11 down-steps cleanly to 10");
+
+    // 2. Mosaic Brush Width [8..64] step 4 & Mosaic Block Size [4..36] step 2
+    ok &= expect(stepMosaicBrushWidth(16, +3) == 28, "Mosaic brush 16 + 3 notches == 28");
+    ok &= expect(stepMosaicBrushWidth(28, +4) == 44, "Mosaic brush 28 + 4 notches == 44");
+    ok &= expect(stepMosaicBrushWidth(60, +5) == 64, "Mosaic brush clamps at max 64");
+    ok &= expect(stepMosaicBrushWidth(12, -5) == 8, "Mosaic brush clamps at min 8");
+
+    ok &= expect(stepMosaicBlockSize(8, +2) == 12, "Mosaic block 8 + 2 notches == 12");
+    ok &= expect(stepMosaicBlockSize(12, +3) == 18, "Mosaic block 12 + 3 notches == 18");
+    ok &= expect(stepMosaicBlockSize(34, +5) == 36, "Mosaic block clamps at max 36");
+    ok &= expect(stepMosaicBlockSize(6, -5) == 4, "Mosaic block clamps at min 4");
+
+    // 3. Text Font Size [8..144]: +/-2 below 36, +/-4 above 36
+    ok &= expect(stepAnnotationFontSize(32, +1) == 34, "Font 32 -> 34");
+    ok &= expect(stepAnnotationFontSize(34, +1) == 36, "Font 34 -> 36");
+    ok &= expect(stepAnnotationFontSize(36, +1) == 40, "Font 36 -> 40");
+    ok &= expect(stepAnnotationFontSize(40, +1) == 44, "Font 40 -> 44");
+    ok &= expect(stepAnnotationFontSize(44, -1) == 40, "Font 44 -> 40");
+    ok &= expect(stepAnnotationFontSize(40, -1) == 36, "Font 40 -> 36");
+    ok &= expect(stepAnnotationFontSize(36, -1) == 34, "Font 36 -> 34");
+    ok &= expect(stepAnnotationFontSize(140, +5) == 144, "Font clamps at max 144");
+    ok &= expect(stepAnnotationFontSize(10, -5) == 8, "Font clamps at min 8");
+
+    // 4. Precision-touchpad WheelNotchAccumulator
+    WheelNotchAccumulator acc;
+    ok &= expect(acc.addDelta(30) == 0 && acc.remainder() == 30, "Sub-120 delta accumulates");
+    ok &= expect(acc.addDelta(30) == 0 && acc.remainder() == 60, "60/120 accumulated");
+    ok &= expect(acc.addDelta(30) == 0 && acc.remainder() == 90, "90/120 accumulated");
+    ok &= expect(acc.addDelta(30) == 1 && acc.remainder() == 0, "120/120 emits exactly +1 notch");
+    ok &= expect(acc.addDelta(90) == 0 && acc.remainder() == 90, "Residue stored");
+    ok &= expect(acc.addDelta(-60) == 0 && acc.remainder() == -60,
+                 "Direction reversal clears opposite-sign residue immediately");
+    ok &= expect(acc.addDelta(-60) == -1 && acc.remainder() == 0,
+                 "Reversed deltas emit -1 notch cleanly");
+    ok &= expect(acc.addDelta(360) == 3 && acc.remainder() == 0, "Multi-detent emits +3 notches");
+
+    // 5. Non-interference wheel guard matrix
+    const AnnotationWheelGuardInput validBase{
+        .isAdjustingWithSelection = true,
+        .isDraggingSelection = false,
+        .isDrawingAnnotation = false,
+        .isEditingAnnotation = false,
+        .hasActiveInlineText = false,
+        .hasOpenStyleBarPopup = false,
+        .hasOpenStyleBarNumericInput = false,
+        .cursorOverFloatingUi = false,
+        .effectiveTool = AnnotationTool::Brush,
+    };
+    ok &= expect(shouldHandleAnnotationWheel(validBase),
+                 "Eligible Adjusting + Brush canvas wheel must be handled");
+    {
+        auto g = validBase;
+        g.effectiveTool = AnnotationTool::None;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Tool::None with no selection must reject");
+    }
+    {
+        auto g = validBase;
+        g.hasActiveInlineText = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Active InlineTextEditor must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.hasOpenStyleBarPopup = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Open StyleBar popup must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.hasOpenStyleBarNumericInput = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Open numeric font input must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.cursorOverFloatingUi = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Cursor over OCR/toolbars must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.isDrawingAnnotation = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Active drawing stroke must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.isEditingAnnotation = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Active drag-edit must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.isDraggingSelection = true;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Active selection drag must block wheel");
+    }
+    {
+        auto g = validBase;
+        g.isAdjustingWithSelection = false;
+        ok &= expect(!shouldHandleAnnotationWheel(g), "Non-Adjusting state must block wheel");
+    }
+
+    // 6. CommandStack Undo/Redo coalescing for consecutive wheel-size ticks
+    AnnotationDocument doc;
+    CommandStack stack;
+    BoxAnnotation box0{.bounds = {10, 10, 80, 60}, .strokeWidthPx = 4};
+    BoxAnnotation box1{.bounds = {120, 10, 80, 60}, .strokeWidthPx = 4};
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{box0}));
+    stack.execute(std::make_unique<AddAnnotationCommand>(doc, AnnotationItem{box1}));
+
+    // 4 consecutive wheel ticks on box0 with coalesceKey=101 -> must merge into 1 Undo step!
+    BoxAnnotation prev = box0;
+    for (const int nextW : {5, 6, 7, 10}) {
+        BoxAnnotation next = prev;
+        next.strokeWidthPx = nextW;
+        stack.execute(std::make_unique<UpdateAnnotationCommand>(
+            doc, 0, AnnotationItem{prev}, AnnotationItem{next}, /*coalesceKey=*/101));
+        prev = next;
+    }
+    ok &= expect(stack.undoCount() == 3U,
+                 "4 coalesced wheel updates must occupy only 1 Undo entry (total 3 with 2 adds)");
+    ok &= expect(std::get<BoxAnnotation>(*doc.at(0)).strokeWidthPx == 10,
+                 "Coalesced updates leave latest strokeWidthPx == 10");
+
+    // Different coalesceKey=102 starts a distinct Undo step
+    BoxAnnotation afterKey2 = prev;
+    afterKey2.strokeWidthPx = 14;
+    stack.execute(std::make_unique<UpdateAnnotationCommand>(
+        doc, 0, AnnotationItem{prev}, AnnotationItem{afterKey2}, /*coalesceKey=*/102));
+    ok &= expect(stack.undoCount() == 4U, "Different coalesceKey must not merge");
+
+    // coalesceKey=0 never merges
+    BoxAnnotation afterZero = afterKey2;
+    afterZero.strokeWidthPx = 16;
+    stack.execute(std::make_unique<UpdateAnnotationCommand>(
+        doc, 0, AnnotationItem{afterKey2}, AnnotationItem{afterZero}, /*coalesceKey=*/0));
+    ok &= expect(stack.undoCount() == 5U, "coalesceKey=0 must never merge");
+
+    // Undo back: 16 -> 14 -> 10 -> 4 (single undo reverts entire 4->5->6->7->10 gesture!)
+    ok &= expect(stack.undo() && std::get<BoxAnnotation>(*doc.at(0)).strokeWidthPx == 14,
+                 "Undo 1 reverts non-coalesced 16 -> 14");
+    ok &= expect(stack.undo() && std::get<BoxAnnotation>(*doc.at(0)).strokeWidthPx == 10,
+                 "Undo 2 reverts key 102 (14 -> 10)");
+    ok &= expect(stack.undo() && std::get<BoxAnnotation>(*doc.at(0)).strokeWidthPx == 4,
+                 "Undo 3 reverts entire coalesced key 101 gesture (10 -> 4) in one step");
+    ok &= expect(stack.redo() && std::get<BoxAnnotation>(*doc.at(0)).strokeWidthPx == 10,
+                 "Redo restores coalesced key 101 gesture (4 -> 10) in one step");
+
+    return ok;
+}
+
+bool testWidenedAnnotationStyleSettingsPersistence() {
+    namespace fs = std::filesystem;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path tempRoot =
+        fs::temp_directory_path() / ("aidiediepaste_p2_wheel_cfg_" + std::to_string(stamp));
+    fs::create_directories(tempRoot / "app");
+    const auto loc = resolveConfigLocation(tempRoot / "app", tempRoot / "fallback");
+
+    bool ok = true;
+    {
+        AppSettings writer(loc);
+        writer.setAnnotationStrokeWidth(24);
+        writer.setAnnotationMosaicBrushWidth(64);
+        writer.setAnnotationMosaicBlockSize(36);
+    }
+    {
+        AppSettings reader(loc);
+        ok &= expect(reader.annotationStrokeWidth() == 24,
+                     "Widened max stroke width 24 must persist in settings.ini");
+        ok &= expect(reader.annotationMosaicBrushWidth() == 64,
+                     "Max mosaic brush width 64 must persist in settings.ini");
+        ok &= expect(reader.annotationMosaicBlockSize() == 36,
+                     "Max mosaic block size 36 must persist in settings.ini");
+
+        reader.setAnnotationStrokeWidth(99);
+        reader.setAnnotationMosaicBrushWidth(120);
+        reader.setAnnotationMosaicBlockSize(80);
+    }
+    {
+        AppSettings readerMax(loc);
+        ok &= expect(readerMax.annotationStrokeWidth() == 24, "Stroke > 24 clamps to 24");
+        ok &= expect(readerMax.annotationMosaicBrushWidth() == 64, "Mosaic brush > 64 clamps to 64");
+        ok &= expect(readerMax.annotationMosaicBlockSize() == 36, "Mosaic block > 36 clamps to 36");
+
+        readerMax.setAnnotationStrokeWidth(0);
+        readerMax.setAnnotationMosaicBrushWidth(2);
+        readerMax.setAnnotationMosaicBlockSize(1);
+    }
+    {
+        AppSettings readerMin(loc);
+        ok &= expect(readerMin.annotationStrokeWidth() == 1, "Stroke < 1 clamps to 1");
+        ok &= expect(readerMin.annotationMosaicBrushWidth() == 8, "Mosaic brush < 8 clamps to 8");
+        ok &= expect(readerMin.annotationMosaicBlockSize() == 4, "Mosaic block < 4 clamps to 4");
+    }
+
+    std::error_code ec;
+    fs::remove_all(tempRoot, ec);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -821,11 +1179,14 @@ int main(int argc, char* argv[]) {
     allPassed &= testUpdateAndDeleteCommandsPreserveZOrder();
     allPassed &= testArrowLinePresetsPlainLineHitTestAndUndoRedo();
     allPassed &= testTextFormatFontSizeAndResizableWidthEditing();
+    allPassed &= testBrushAnnotationDecimationBoundsHitTestMoveAndUndoRedo();
+    allPassed &= testWheelSizingSteppingAccumulatorGuardsAndCoalescing();
+    allPassed &= testWidenedAnnotationStyleSettingsPersistence();
 
     if (!allPassed) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All Milestone 3 annotation tests passed.\n";
+    std::cout << "All Milestone 3 + V0.8.0 P2 Brush & Wheel annotation tests passed.\n";
     return EXIT_SUCCESS;
 }

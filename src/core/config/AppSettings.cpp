@@ -40,6 +40,18 @@ constexpr auto kOcrLanguageKey = "Ocr/language";
 constexpr auto kUpdateAutoCheckKey = "Update/auto_check_on_startup";
 constexpr auto kUpdateSkippedVersionKey = "Update/skipped_version";
 
+constexpr auto kTranslationProviderKey = "Translation/provider";
+constexpr auto kTranslationTargetLanguageKey = "Translation/target_language";
+constexpr auto kTranslationOpenAiPresetKey = "Translation/openai_preset";
+constexpr auto kTranslationOpenAiBaseUrlKey = "Translation/openai_base_url";
+constexpr auto kTranslationOpenAiModelKey = "Translation/openai_model";
+constexpr auto kTranslationOpenAiApiKeyEncKey = "Translation/openai_api_key_enc";
+constexpr auto kTranslationYoudaoAppKeyKey = "Translation/youdao_app_key";
+constexpr auto kTranslationYoudaoAppSecretEncKey = "Translation/youdao_app_secret_enc";
+constexpr auto kTranslationBaiduAppIdKey = "Translation/baidu_app_id";
+constexpr auto kTranslationBaiduSecretKeyEncKey = "Translation/baidu_secret_key_enc";
+constexpr auto kTranslationDeepLAuthKeyEncKey = "Translation/deepl_auth_key_enc";
+
 // QSettings::IniFormat splits unquoted commas into QStringList; rejoin so both
 // Qt-quoted `history_prev=","` and hand-edited `history_prev=,` preserve `,`.
 QString readIniStringPreservingComma(const QSettings& settings, const QString& key) {
@@ -342,13 +354,15 @@ void AppSettings::setAnnotationColor(const QString& hexColor) {
 }
 
 int AppSettings::annotationStrokeWidth() const {
-    return std::clamp(
-        settings_.value(QString::fromLatin1(kAnnotationStrokeWidthKey), 4).toInt(), 1, 20);
+    return clampAnnotationStrokeWidth(
+        settings_.value(QString::fromLatin1(kAnnotationStrokeWidthKey),
+                        kDefaultAnnotationStrokeWidthPx)
+            .toInt());
 }
 
 void AppSettings::setAnnotationStrokeWidth(int widthLogicalPx) {
     settings_.setValue(QString::fromLatin1(kAnnotationStrokeWidthKey),
-                       std::clamp(widthLogicalPx, 1, 20));
+                       clampAnnotationStrokeWidth(widthLogicalPx));
     settings_.sync();
 }
 
@@ -365,24 +379,28 @@ void AppSettings::setAnnotationFontSize(int sizeLogicalPx) {
 }
 
 int AppSettings::annotationMosaicBlockSize() const {
-    return std::clamp(
-        settings_.value(QString::fromLatin1(kAnnotationMosaicBlockSizeKey), 12).toInt(), 4, 48);
+    return clampMosaicBlockSize(
+        settings_.value(QString::fromLatin1(kAnnotationMosaicBlockSizeKey),
+                        kDefaultMosaicBlockSizePx)
+            .toInt());
 }
 
 void AppSettings::setAnnotationMosaicBlockSize(int blockSizePx) {
     settings_.setValue(QString::fromLatin1(kAnnotationMosaicBlockSizeKey),
-                       std::clamp(blockSizePx, 4, 48));
+                       clampMosaicBlockSize(blockSizePx));
     settings_.sync();
 }
 
 int AppSettings::annotationMosaicBrushWidth() const {
-    return std::clamp(
-        settings_.value(QString::fromLatin1(kAnnotationMosaicBrushWidthKey), 28).toInt(), 8, 96);
+    return clampMosaicBrushWidth(
+        settings_.value(QString::fromLatin1(kAnnotationMosaicBrushWidthKey),
+                        kDefaultMosaicBrushWidthPx)
+            .toInt());
 }
 
 void AppSettings::setAnnotationMosaicBrushWidth(int brushWidthLogicalPx) {
     settings_.setValue(QString::fromLatin1(kAnnotationMosaicBrushWidthKey),
-                       std::clamp(brushWidthLogicalPx, 8, 96));
+                       clampMosaicBrushWidth(brushWidthLogicalPx));
     settings_.sync();
 }
 
@@ -490,6 +508,95 @@ void AppSettings::setSkippedUpdateVersion(const QString& version) {
     settings_.setValue(
         QString::fromLatin1(kUpdateSkippedVersionKey),
         QString::fromUtf8(normalized.data(), static_cast<qsizetype>(normalized.size())));
+    settings_.sync();
+}
+
+TranslationStoredSettings AppSettings::translationSettings() const {
+    TranslationStoredSettings cfg;
+
+    const QString providerKey = QString::fromLatin1(kTranslationProviderKey);
+    if (settings_.contains(providerKey)) {
+        cfg.provider = translationProviderFromKey(
+            settings_.value(providerKey).toString().trimmed().toStdString());
+    }
+
+    cfg.targetLanguage = translationTargetLanguage();
+
+    const QString presetKey = QString::fromLatin1(kTranslationOpenAiPresetKey);
+    if (settings_.contains(presetKey)) {
+        cfg.openAiPreset = openAiPresetFromKey(
+            settings_.value(presetKey).toString().trimmed().toStdString());
+    }
+
+    const OpenAiPresetInfo presetDefaults = openAiPresetInfo(cfg.openAiPreset);
+
+    const QString baseUrlKey = QString::fromLatin1(kTranslationOpenAiBaseUrlKey);
+    if (settings_.contains(baseUrlKey)) {
+        cfg.openAiBaseUrl = readIniStringPreservingComma(settings_, baseUrlKey).toStdString();
+    } else {
+        cfg.openAiBaseUrl = std::string(presetDefaults.defaultBaseUrl);
+    }
+
+    const QString modelKey = QString::fromLatin1(kTranslationOpenAiModelKey);
+    if (settings_.contains(modelKey)) {
+        cfg.openAiModel = readIniStringPreservingComma(settings_, modelKey).toStdString();
+    } else {
+        cfg.openAiModel = std::string(presetDefaults.defaultModel);
+    }
+
+    const auto readStringOrEmpty = [this](const char* key) -> std::string {
+        const QString qkey = QString::fromLatin1(key);
+        if (!settings_.contains(qkey)) {
+            return {};
+        }
+        return readIniStringPreservingComma(settings_, qkey).toStdString();
+    };
+
+    cfg.openAiApiKeyEnc = readStringOrEmpty(kTranslationOpenAiApiKeyEncKey);
+    cfg.youdaoAppKey = readStringOrEmpty(kTranslationYoudaoAppKeyKey);
+    cfg.youdaoAppSecretEnc = readStringOrEmpty(kTranslationYoudaoAppSecretEncKey);
+    cfg.baiduAppId = readStringOrEmpty(kTranslationBaiduAppIdKey);
+    cfg.baiduSecretKeyEnc = readStringOrEmpty(kTranslationBaiduSecretKeyEncKey);
+    cfg.deepLAuthKeyEnc = readStringOrEmpty(kTranslationDeepLAuthKeyEncKey);
+
+    return cfg;
+}
+
+void AppSettings::setTranslationSettings(const TranslationStoredSettings& cfg) {
+    const auto setKey = [this](const char* key, std::string_view val) {
+        settings_.setValue(
+            QString::fromLatin1(key),
+            QString::fromUtf8(val.data(), static_cast<qsizetype>(val.size())).trimmed());
+    };
+
+    setKey(kTranslationProviderKey, translationProviderToKey(cfg.provider));
+    setKey(kTranslationTargetLanguageKey, translationTargetLanguageToKey(cfg.targetLanguage));
+    setKey(kTranslationOpenAiPresetKey, openAiPresetToKey(cfg.openAiPreset));
+    setKey(kTranslationOpenAiBaseUrlKey, cfg.openAiBaseUrl);
+    setKey(kTranslationOpenAiModelKey, cfg.openAiModel);
+    setKey(kTranslationOpenAiApiKeyEncKey, cfg.openAiApiKeyEnc);
+    setKey(kTranslationYoudaoAppKeyKey, cfg.youdaoAppKey);
+    setKey(kTranslationYoudaoAppSecretEncKey, cfg.youdaoAppSecretEnc);
+    setKey(kTranslationBaiduAppIdKey, cfg.baiduAppId);
+    setKey(kTranslationBaiduSecretKeyEncKey, cfg.baiduSecretKeyEnc);
+    setKey(kTranslationDeepLAuthKeyEncKey, cfg.deepLAuthKeyEnc);
+    settings_.sync();
+}
+
+TranslationTargetLanguage AppSettings::translationTargetLanguage() const {
+    const QString key = QString::fromLatin1(kTranslationTargetLanguageKey);
+    if (!settings_.contains(key)) {
+        return TranslationTargetLanguage::AutoZhEn;
+    }
+    return translationTargetLanguageFromKey(
+        settings_.value(key).toString().trimmed().toStdString());
+}
+
+void AppSettings::setTranslationTargetLanguage(TranslationTargetLanguage language) {
+    const std::string_view keyVal = translationTargetLanguageToKey(language);
+    settings_.setValue(
+        QString::fromLatin1(kTranslationTargetLanguageKey),
+        QString::fromLatin1(keyVal.data(), static_cast<qsizetype>(keyVal.size())));
     settings_.sync();
 }
 

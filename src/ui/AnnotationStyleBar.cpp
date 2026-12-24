@@ -41,6 +41,7 @@ constexpr int kStyleSectionFontPx = 11;
 constexpr int kStyleOptionFontPx = 11;
 constexpr int kSwatchWidgetSize = 20;
 constexpr int kOptionHeight = 22;
+constexpr int kReadoutPillWidth = 42;
 constexpr int kPresetTriggerWidth = 46;
 constexpr int kPopupRowHeight = 28;
 constexpr int kFontPopupRowHeight = 24;
@@ -1396,6 +1397,58 @@ private:
     bool hovered_ = false;
 };
 
+// Compact fixed-width live "N px" readout pill beside preset buttons so wheel adjustments
+// show exact values in real time without jittering AnnotationStyleBar width.
+class StyleValueReadout final : public QWidget {
+public:
+    explicit StyleValueReadout(int initialValuePx, QWidget* parent = nullptr)
+        : QWidget(parent),
+          valuePx_(initialValuePx) {
+        setFocusPolicy(Qt::NoFocus);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kReadoutPillWidth, kOptionHeight);
+    }
+
+    void setValuePx(int valuePx, bool customNonPreset) {
+        if (valuePx_ != valuePx || customNonPreset_ != customNonPreset) {
+            valuePx_ = valuePx;
+            customNonPreset_ = customNonPreset;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kReadoutPillWidth, kOptionHeight};
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        const QColor bg = customNonPreset_ ? toolbar_theme::checkedBg() : toolbar_theme::subtleBg();
+        const QColor border = customNonPreset_ ? toolbar_theme::checkedBorderSoft()
+                                               : toolbar_theme::dividerColor();
+        const QColor fg = customNonPreset_ ? toolbar_theme::checkedFg() : toolbar_theme::textMuted();
+
+        const QRectF pillRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(pillRect, 6.0, 6.0);
+
+        painter.setFont(toolbar_theme::uiFont(
+            kStyleOptionFontPx, customNonPreset_ ? QFont::DemiBold : QFont::Medium));
+        painter.setPen(fg);
+        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("%1 px").arg(valuePx_));
+    }
+
+private:
+    int valuePx_ = 0;
+    bool customNonPreset_ = false;
+};
+
 QWidget* makeTransparentGroup(QWidget* parent) {
     auto* group = new QWidget(parent);
     group->setAutoFillBackground(false);
@@ -1479,7 +1532,7 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
     }
     root->addWidget(colorGroup_);
 
-    // 2. Stroke thickness presets (Box / Arrow)
+    // 2. Stroke thickness presets + live N px readout (Box / Arrow / Brush)
     strokeGroup_ = makeTransparentGroup(this);
     auto* strokeLayout = new QHBoxLayout(strokeGroup_);
     strokeLayout->setContentsMargins(0, 0, 0, 0);
@@ -1506,6 +1559,14 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         strokeLayout->addWidget(btn);
         strokeButtons_.push_back({px, btn});
     }
+    strokeValueReadout_ = new StyleValueReadout(selectedStrokeWidth_, strokeGroup_);
+    {
+        const QString readoutTip =
+            localization_.tr(core::TextKey::StyleStrokeWidthReadoutTooltip).arg(selectedStrokeWidth_);
+        strokeValueReadout_->setAccessibleName(readoutTip);
+        registerTooltipTarget(strokeValueReadout_, readoutTip);
+    }
+    strokeLayout->addWidget(strokeValueReadout_);
     root->addWidget(strokeGroup_);
 
     // 3. Text Format multi-toggle dropdown (Bold / Italic / Underline / Strikethrough)
@@ -1657,9 +1718,17 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         blockLayout->addWidget(btn);
         blockButtons_.push_back({b, btn});
     }
+    mosaicBlockValueReadout_ = new StyleValueReadout(selectedMosaicBlockSize_, mosaicBlockGroup_);
+    {
+        const QString readoutTip =
+            localization_.tr(core::TextKey::StyleBlockSizeReadoutTooltip).arg(selectedMosaicBlockSize_);
+        mosaicBlockValueReadout_->setAccessibleName(readoutTip);
+        registerTooltipTarget(mosaicBlockValueReadout_, readoutTip);
+    }
+    blockLayout->addWidget(mosaicBlockValueReadout_);
     root->addWidget(mosaicBlockGroup_);
 
-    // 6. Mosaic brush width presets (only in Brush mode)
+    // 6. Mosaic brush width presets + live N px readout (only in Brush mode)
     mosaicBrushGroup_ = makeTransparentGroup(this);
     auto* brushLayout = new QHBoxLayout(mosaicBrushGroup_);
     brushLayout->setContentsMargins(0, 0, 0, 0);
@@ -1686,6 +1755,14 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         brushLayout->addWidget(btn);
         brushButtons_.push_back({bw, btn});
     }
+    mosaicBrushValueReadout_ = new StyleValueReadout(selectedMosaicBrushWidth_, mosaicBrushGroup_);
+    {
+        const QString readoutTip =
+            localization_.tr(core::TextKey::StyleBrushWidthReadoutTooltip).arg(selectedMosaicBrushWidth_);
+        mosaicBrushValueReadout_->setAccessibleName(readoutTip);
+        registerTooltipTarget(mosaicBrushValueReadout_, readoutTip);
+    }
+    brushLayout->addWidget(mosaicBrushValueReadout_);
     root->addWidget(mosaicBrushGroup_);
 
     connect(&localization_,
@@ -1775,14 +1852,15 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
     activeTool_ = tool;
 
     const bool isArrow = (tool == core::AnnotationTool::Arrow);
-    const bool isBoxOrArrow =
-        (tool == core::AnnotationTool::Box || tool == core::AnnotationTool::Arrow);
+    const bool isStrokeTool = (tool == core::AnnotationTool::Box ||
+                               tool == core::AnnotationTool::Arrow ||
+                               tool == core::AnnotationTool::Brush);
     const bool isText = (tool == core::AnnotationTool::Text);
     const bool isMosaic = (tool == core::AnnotationTool::Mosaic);
 
     arrowPresetGroup_->setVisible(isArrow);
-    colorGroup_->setVisible(isBoxOrArrow || isText);
-    strokeGroup_->setVisible(isBoxOrArrow);
+    colorGroup_->setVisible(isStrokeTool || isText);
+    strokeGroup_->setVisible(isStrokeTool);
     textFormatGroup_->setVisible(isText);
     fontGroup_->setVisible(isText);
     mosaicShapeGroup_->setVisible(isMosaic);
@@ -2162,14 +2240,46 @@ void AnnotationStyleBar::updateOptionStates() {
         }
     };
 
+    bool strokeMatchesPreset = false;
     for (const auto& entry : strokeButtons_) {
-        setBtnActive(entry.button, entry.value == selectedStrokeWidth_);
+        const bool match = (entry.value == selectedStrokeWidth_);
+        setBtnActive(entry.button, match);
+        strokeMatchesPreset = strokeMatchesPreset || match;
     }
+    if (auto* readout = static_cast<StyleValueReadout*>(strokeValueReadout_)) {
+        readout->setValuePx(selectedStrokeWidth_, !strokeMatchesPreset);
+        const QString tip =
+            localization_.tr(core::TextKey::StyleStrokeWidthReadoutTooltip).arg(selectedStrokeWidth_);
+        readout->setAccessibleName(tip);
+        updateTooltipText(readout, tip);
+    }
+
+    bool blockMatchesPreset = false;
     for (const auto& entry : blockButtons_) {
-        setBtnActive(entry.button, entry.value == selectedMosaicBlockSize_);
+        const bool match = (entry.value == selectedMosaicBlockSize_);
+        setBtnActive(entry.button, match);
+        blockMatchesPreset = blockMatchesPreset || match;
     }
+    if (auto* readout = static_cast<StyleValueReadout*>(mosaicBlockValueReadout_)) {
+        readout->setValuePx(selectedMosaicBlockSize_, !blockMatchesPreset);
+        const QString tip =
+            localization_.tr(core::TextKey::StyleBlockSizeReadoutTooltip).arg(selectedMosaicBlockSize_);
+        readout->setAccessibleName(tip);
+        updateTooltipText(readout, tip);
+    }
+
+    bool brushMatchesPreset = false;
     for (const auto& entry : brushButtons_) {
-        setBtnActive(entry.button, entry.value == selectedMosaicBrushWidth_);
+        const bool match = (entry.value == selectedMosaicBrushWidth_);
+        setBtnActive(entry.button, match);
+        brushMatchesPreset = brushMatchesPreset || match;
+    }
+    if (auto* readout = static_cast<StyleValueReadout*>(mosaicBrushValueReadout_)) {
+        readout->setValuePx(selectedMosaicBrushWidth_, !brushMatchesPreset);
+        const QString tip =
+            localization_.tr(core::TextKey::StyleBrushWidthReadoutTooltip).arg(selectedMosaicBrushWidth_);
+        readout->setAccessibleName(tip);
+        updateTooltipText(readout, tip);
     }
     setBtnActive(brushModeBtn_, selectedMosaicShape_ == core::MosaicShape::Brush);
     setBtnActive(rectModeBtn_, selectedMosaicShape_ == core::MosaicShape::Rect);
