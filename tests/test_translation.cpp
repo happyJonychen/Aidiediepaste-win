@@ -1,14 +1,19 @@
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
+#include "core/translation/OverlayColorSampler.h"
 #include "core/translation/TranslationProtocol.h"
 #include "core/translation/TranslationTypes.h"
 #include "platform/windows/WinSecretProtector.h"
 #include "platform/windows/WinTranslationService.h"
+#include "ui/OverlayTranslationRenderer.h"
 
-#include <QCoreApplication>
+#include <QColor>
+#include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 
 #include <chrono>
 #include <cstdlib>
@@ -584,14 +589,400 @@ bool testTranslationServiceOfflineValidationAndLifecycle() {
                      "fetchOpenAiModelsAsync must reject remote HTTP offline");
     }
 
+    // 5. Offline translateBatchAsync validation (EmptyText, NotConfigured, InvalidEndpointUrl)
+    {
+        const std::uint64_t g5 = svc.nextRequestGeneration();
+        std::promise<BatchTranslationResult> prom;
+        auto fut = prom.get_future();
+        BatchTranslationRequest req;
+        req.requestGeneration = g5;
+        req.provider = TranslationProvider::OpenAiCompatible;
+        req.sourceBlocks = {};
+        svc.translateBatchAsync(std::move(req),
+                                [&](std::uint64_t gen, BatchTranslationResult res) {
+                                    if (gen == g5) {
+                                        prom.set_value(std::move(res));
+                                    }
+                                });
+        ok &= expect(fut.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                     "Batch EmptyText callback must arrive promptly");
+        const BatchTranslationResult res = fut.get();
+        ok &= expect(!res.ok && res.errorKind == TranslationErrorKind::EmptyText,
+                     "Empty sourceBlocks must return EmptyText offline");
+    }
+    {
+        const std::uint64_t g6 = svc.nextRequestGeneration();
+        std::promise<BatchTranslationResult> prom;
+        auto fut = prom.get_future();
+        BatchTranslationRequest req;
+        req.requestGeneration = g6;
+        req.provider = TranslationProvider::DeepL;
+        req.sourceBlocks = {"Hello", "World"};
+        req.deepLAuthKey = "";
+        svc.translateBatchAsync(std::move(req),
+                                [&](std::uint64_t gen, BatchTranslationResult res) {
+                                    if (gen == g6) {
+                                        prom.set_value(std::move(res));
+                                    }
+                                });
+        ok &= expect(fut.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                     "Batch NotConfigured callback must arrive promptly");
+        const BatchTranslationResult res = fut.get();
+        ok &= expect(!res.ok && res.errorKind == TranslationErrorKind::NotConfigured,
+                     "Missing DeepL key on batch request must return NotConfigured offline");
+    }
+    {
+        const std::uint64_t g7 = svc.nextRequestGeneration();
+        std::promise<BatchTranslationResult> prom;
+        auto fut = prom.get_future();
+        BatchTranslationRequest req;
+        req.requestGeneration = g7;
+        req.provider = TranslationProvider::OpenAiCompatible;
+        req.sourceBlocks = {"Hello"};
+        req.openAiBaseUrl = "http://remote.example.com/v1";
+        req.openAiModel = "gpt-4o-mini";
+        req.openAiApiKey = "sk-dummy";
+        svc.translateBatchAsync(std::move(req),
+                                [&](std::uint64_t gen, BatchTranslationResult res) {
+                                    if (gen == g7) {
+                                        prom.set_value(std::move(res));
+                                    }
+                                });
+        ok &= expect(fut.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                     "Batch InvalidEndpointUrl callback must arrive promptly");
+        const BatchTranslationResult res = fut.get();
+        ok &= expect(!res.ok && res.errorKind == TranslationErrorKind::InvalidEndpointUrl,
+                     "Batch remote plaintext HTTP must return InvalidEndpointUrl offline");
+    }
+
     svc.shutdown();
+    return ok;
+}
+
+bool testOverlayColorSampler() {
+    bool ok = true;
+
+    const auto makeView = [](const QImage& img) {
+        return OverlayPixelView{
+            img.constBits(),
+            img.width(),
+            img.height(),
+            static_cast<int>(img.bytesPerLine()),
+        };
+    };
+
+    // 1. White page -> white bg, dark fg (>= 4.5:1)
+    {
+        QImage img(120, 80, QImage::Format_ARGB32);
+        img.fill(QColor(0xFF, 0xFF, 0xFF));
+        const auto colors = sampleOverlayPatchColors(makeView(img), PhysicalRect{20, 20, 80, 30});
+        ok &= expect(colors.background.r == 255 && colors.background.g == 255 &&
+                         colors.background.b == 255,
+                     "White page perimeter must sample pure white background");
+        ok &= expect(wcagContrastRatio(colors.background, colors.foreground) >= 4.5,
+                     "White page sampled foreground must satisfy WCAG >= 4.5:1");
+    }
+
+    // 2. Dark-mode IDE (#1E1E1E) + stray perimeter noise immunity
+    {
+        QImage img(140, 90, QImage::Format_ARGB32);
+        img.fill(QColor(0x1E, 0x1E, 0x1E));
+        // Sprinkle ~12% bright yellow/red noise pixels along top/bottom ring
+        for (int x = 18; x < 102; x += 8) {
+            img.setPixelColor(x, 18, QColor(0xFF, 0x00, 0x00));
+            img.setPixelColor(x, 52, QColor(0xFF, 0xFF, 0x00));
+        }
+        const auto colors = sampleOverlayPatchColors(makeView(img), PhysicalRect{20, 20, 80, 30});
+        ok &= expect(colors.background.r == 0x1E && colors.background.g == 0x1E &&
+                         colors.background.b == 0x1E,
+                     "Border-median sampler must ignore stray noise and recover #1E1E1E");
+        ok &= expect(wcagContrastRatio(colors.background, colors.foreground) >= 4.5 &&
+                         relativeLuminance(colors.foreground) > 0.7,
+                     "Dark-mode IDE must choose crisp light high-contrast foreground");
+    }
+
+    // 3. Colored blue button (#2563EB)
+    {
+        QImage img(160, 80, QImage::Format_ARGB32);
+        img.fill(QColor(0xF8, 0xFA, 0xFC));
+        QPainter p(&img);
+        p.fillRect(QRect(20, 14, 120, 48), QColor(0x25, 0x63, 0xEB));
+        p.end();
+        const auto colors = sampleOverlayPatchColors(makeView(img), PhysicalRect{32, 24, 96, 26});
+        ok &= expect(colors.background.r == 0x25 && colors.background.g == 0x63 &&
+                         colors.background.b == 0xEB,
+                     "Colored blue button must sample exact #2563EB background");
+        ok &= expect(wcagContrastRatio(colors.background, colors.foreground) >= 4.5 &&
+                         relativeLuminance(colors.foreground) > 0.7,
+                     "Colored blue button must pick WCAG-compliant light text");
+    }
+
+    // 4. Full-image edge-clamped box touching all 4 borders (zero OOB reads)
+    {
+        QImage img(48, 24, QImage::Format_ARGB32);
+        img.fill(QColor(0x22, 0x33, 0x44));
+        const auto colors = sampleOverlayPatchColors(makeView(img), PhysicalRect{0, 0, 48, 24});
+        ok &= expect(colors.background.r == 0x22 && colors.background.g == 0x33 &&
+                         colors.background.b == 0x44,
+                     "Full-frame box must clamp safely to 1px outer border and sample #223344");
+        ok &= expect(wcagContrastRatio(colors.background, colors.foreground) >= 4.5,
+                     "Edge-clamped box must still guarantee WCAG >= 4.5:1 foreground");
+    }
+
+    return ok;
+}
+
+bool testBatchTranslationProtocols() {
+    bool ok = true;
+
+    // 1. Combined AutoZhEn detection across all blocks
+    {
+        const std::vector<std::string> zhDominant = {"设置", "保存更改", "OK"};
+        ok &= expect(resolveEffectiveBatchTargetLanguage(
+                         TranslationTargetLanguage::AutoZhEn, zhDominant) ==
+                         TranslationTargetLanguage::English,
+                     "Combined ZH-dominant blocks must auto-resolve once to English");
+
+        const std::vector<std::string> enDominant = {"File", "Edit Preferences", "View Options"};
+        ok &= expect(resolveEffectiveBatchTargetLanguage(
+                         TranslationTargetLanguage::AutoZhEn, enDominant) ==
+                         TranslationTargetLanguage::SimplifiedChinese,
+                     "Combined EN-dominant blocks must auto-resolve once to Simplified Chinese");
+    }
+
+    // 2. OpenAI batch request & 4-tier resilient response parsing
+    {
+        const std::vector<std::string> blocks = {"保存", "取消"};
+        const std::string reqJson = buildOpenAiBatchChatRequestJson(
+            "qwen2.5:7b", blocks, TranslationTargetLanguage::English);
+        const QJsonDocument reqDoc = QJsonDocument::fromJson(
+            QByteArray(reqJson.data(), static_cast<qsizetype>(reqJson.size())));
+        ok &= expect(reqDoc.isObject() && reqDoc.object().value("model").toString() == "qwen2.5:7b",
+                     "OpenAI batch request must be valid JSON with requested model");
+
+        // Tier A: Raw JSON inside choices[0].message.content
+        const std::string rawResp =
+            R"({"choices":[{"message":{"content":"{\"translations\":[\"Save\",\"Cancel\"]}"}}]})";
+        const auto rRaw = parseOpenAiBatchChatResponseJson(rawResp, 2);
+        ok &= expect(rRaw.ok && rRaw.translations.size() == 2U &&
+                         rRaw.translations[0] == "Save" && rRaw.translations[1] == "Cancel",
+                     "OpenAI batch parser must parse raw JSON object");
+
+        // Tier B: Markdown-fenced ```json block
+        const std::string fencedResp =
+            R"({"choices":[{"message":{"content":"```json\n{\"translations\":[\"Save\",\"Cancel\"]}\n```"}}]})";
+        const auto rFenced = parseOpenAiBatchChatResponseJson(fencedResp, 2);
+        ok &= expect(rFenced.ok && rFenced.translations.size() == 2U &&
+                         rFenced.translations[0] == "Save" &&
+                         rFenced.translations[1] == "Cancel",
+                     "OpenAI batch parser must parse markdown-fenced ```json response");
+
+        // Tier C: Embedded JSON after prose preamble
+        const std::string preambleResp =
+            R"({"choices":[{"message":{"content":"Here are the translations:\n{\"translations\":[\"Save File\",\"Cancel Action\"]}"}}]})";
+        const auto rPreamble = parseOpenAiBatchChatResponseJson(preambleResp, 2);
+        ok &= expect(rPreamble.ok && rPreamble.translations.size() == 2U &&
+                         rPreamble.translations[0] == "Save File" &&
+                         rPreamble.translations[1] == "Cancel Action",
+                     "OpenAI batch parser must extract embedded JSON object after prose");
+
+        // Tier D: Numbered-line [0] / [1] fallback for smaller local Ollama models
+        const std::string numberedResp =
+            R"({"choices":[{"message":{"content":"[0] Save\n[1] Cancel"}}]})";
+        const auto rNum = parseOpenAiBatchChatResponseJson(numberedResp, 2);
+        ok &= expect(rNum.ok && rNum.translations.size() == 2U &&
+                         rNum.translations[0] == "Save" && rNum.translations[1] == "Cancel",
+                     "OpenAI batch parser must support [0]/[1] numbered-line fallback");
+
+        // Count mismatch rejected cleanly
+        const std::string badCountResp =
+            R"({"choices":[{"message":{"content":"{\"translations\":[\"OnlyOne\"]}"}}]})";
+        const auto rBad = parseOpenAiBatchChatResponseJson(badCountResp, 2);
+        ok &= expect(!rBad.ok, "OpenAI batch parser must reject mismatched block count");
+    }
+
+    // 3. DeepL native array batch request & 1-to-1 parse
+    {
+        const std::vector<std::string> blocks = {"Hello", "Settings"};
+        const std::string body =
+            buildDeepLBatchRequestJson(blocks, TranslationTargetLanguage::SimplifiedChinese);
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(body.data(), static_cast<qsizetype>(body.size())));
+        ok &= expect(doc.isObject() && doc.object().value("text").toArray().size() == 2 &&
+                         doc.object().value("target_lang").toString() == "ZH-HANS",
+                     "DeepL batch request must serialize native 'text' array with ZH-HANS");
+
+        const std::string resp =
+            R"({"translations":[{"text":"你好"},{"text":"设置"}]})";
+        const auto parsed = parseDeepLBatchResponseJson(resp, 2);
+        ok &= expect(parsed.ok && parsed.translations.size() == 2U &&
+                         parsed.translations[0] == "你好" &&
+                         parsed.translations[1] == "设置",
+                     "DeepL batch parser must map translations[] 1-to-1");
+        ok &= expect(!parseDeepLBatchResponseJson(resp, 3).ok,
+                     "DeepL batch parser must reject count mismatch");
+    }
+
+    // 4. Baidu newline batching & 1-to-1 trans_result[] parse
+    {
+        const std::vector<std::string> rawBlocks = {"Line one\nline two", "Second block"};
+        const std::string payload = prepareMultilineBatchPayload(rawBlocks);
+        ok &= expect(payload == "Line one line two\nSecond block",
+                     "prepareMultilineBatchPayload must normalize internal newlines to spaces");
+
+        const std::string baiduResp =
+            R"({"from":"en","to":"zh","trans_result":[{"src":"Line one line two","dst":"第一行第二行"},{"src":"Second block","dst":"第二块"}]})";
+        const auto parsed = parseBaiduBatchResponseJson(baiduResp, 2);
+        ok &= expect(parsed.ok && parsed.translations.size() == 2U &&
+                         parsed.translations[0] == "第一行第二行" &&
+                         parsed.translations[1] == "第二块",
+                     "Baidu batch parser must map trans_result[] 1-to-1");
+        ok &= expect(!parseBaiduBatchResponseJson(baiduResp, 3).ok,
+                     "Baidu batch parser must reject mismatched trans_result count");
+    }
+
+    // 5. Youdao v3 newline batching, Unicode codepoint input truncation & mismatch rejection
+    {
+        const std::string longCjk =
+            "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅"; // 23 Unicode codepoints
+        const std::string youdaoInput = computeYoudaoInput(longCjk);
+        ok &= expect(youdaoInput.find("23") != std::string::npos,
+                     "computeYoudaoInput must count Unicode codepoints accurately for >20 CJK");
+
+        const std::string ydResp =
+            R"({"errorCode":"0","translation":["Save\nCancel"]})";
+        const auto parsed = parseYoudaoBatchResponseJson(ydResp, 2);
+        ok &= expect(parsed.ok && parsed.translations.size() == 2U &&
+                         parsed.translations[0] == "Save" &&
+                         parsed.translations[1] == "Cancel",
+                     "Youdao batch parser must split translation[0] lines 1-to-1");
+        ok &= expect(!parseYoudaoBatchResponseJson(ydResp, 3).ok,
+                     "Youdao batch parser must return error cleanly on line count mismatch");
+    }
+
+    return ok;
+}
+
+bool testOverlayTranslationRenderer() {
+    bool ok = true;
+    using namespace aidiediepaste::ui;
+
+    QImage base(320, 200, QImage::Format_ARGB32);
+    base.fill(QColor(0xFF, 0xFF, 0xFF));
+    {
+        QPainter p(&base);
+        // Dark-mode panel on bottom half
+        p.fillRect(QRect(10, 100, 300, 80), QColor(0x1E, 0x1E, 0x1E));
+        // Original bright green stripe inside top-left patch so we can prove patch erases it
+        p.fillRect(QRect(24, 24, 52, 20), QColor(0x00, 0xCC, 0x00));
+        // Sentinel red pixel strictly outside all patch rects
+        p.fillRect(QRect(300, 10, 8, 8), QColor(0xDC, 0x26, 0x26));
+    }
+
+    const std::vector<OverlayTranslatedPatch> patches = {
+        // Patch 0: Short Chinese button expanding into longer English label next to Patch 1
+        OverlayTranslatedPatch{
+            .bounds = PhysicalRect{20, 20, 60, 26},
+            .translatedText = "Preferences",
+            .averageLineHeightPx = 18,
+            .backgroundColor = RgbaColor{255, 255, 255, 255},
+            .foregroundColor = RgbaColor{24, 24, 27, 255},
+        },
+        // Patch 1: Adjacent sibling button on the same row (must NOT be collided into!)
+        OverlayTranslatedPatch{
+            .bounds = PhysicalRect{130, 20, 70, 26},
+            .translatedText = "Cancel",
+            .averageLineHeightPx = 18,
+            .backgroundColor = RgbaColor{255, 255, 255, 255},
+            .foregroundColor = RgbaColor{24, 24, 27, 255},
+        },
+        // Patch 2: Dark-mode paragraph patch
+        OverlayTranslatedPatch{
+            .bounds = PhysicalRect{24, 112, 260, 52},
+            .translatedText = "Dark mode overlay text rendered cleanly with high contrast.",
+            .averageLineHeightPx = 18,
+            .backgroundColor = RgbaColor{0x1E, 0x1E, 0x1E, 255},
+            .foregroundColor = RgbaColor{0xF8, 0xFA, 0xFC, 255},
+        },
+        // Patch 3: Tiny tight box with long unbreakable token (overflow safety)
+        OverlayTranslatedPatch{
+            .bounds = PhysicalRect{220, 20, 44, 18},
+            .translatedText = "SuperLongUnbreakableTokenXYZ123",
+            .averageLineHeightPx = 14,
+            .backgroundColor = RgbaColor{255, 255, 255, 255},
+            .foregroundColor = RgbaColor{24, 24, 27, 255},
+        },
+    };
+
+    const auto layouts =
+        OverlayTranslationRenderer::computeLayouts(patches, base.width(), base.height());
+    ok &= expect(layouts.size() == patches.size(),
+                 "computeLayouts must return one PatchLayout per patch");
+    if (layouts.size() == patches.size()) {
+        for (const auto& l : layouts) {
+            ok &= expect(l.drawRect.isValid() && l.drawRect.x() >= 0 && l.drawRect.y() >= 0 &&
+                             l.drawRect.x() + l.drawRect.width() <= base.width() &&
+                             l.drawRect.y() + l.drawRect.height() <= base.height(),
+                         "All computed overlay drawRects must clamp strictly inside image bounds");
+            ok &= expect(l.fontPixelSize >= 9 && l.fontPixelSize <= 48,
+                         "Computed overlay font sizes must remain inside [9, 48] px");
+        }
+        // Patch 0 may expand right, but MUST stop before Patch 1's left edge!
+        ok &= expect(layouts[0].drawRect.x() + layouts[0].drawRect.width() <= layouts[1].drawRect.x(),
+                     "Expanded left patch must never collide with adjacent sibling patch");
+    }
+
+    const QImage composed = OverlayTranslationRenderer::composeTranslatedImage(base, patches);
+    ok &= expect(!composed.isNull() && composed.size() == base.size(),
+                 "composeTranslatedImage must return valid same-size QImage");
+
+    // 1. Original green stripe inside Patch 0 must be completely erased/replaced
+    bool anyOriginalGreenLeft = false;
+    bool anyDarkInkDrawnInPatch0 = false;
+    for (int y = 24; y < 44; ++y) {
+        for (int x = 24; x < 76; ++x) {
+            const QColor c = composed.pixelColor(x, y);
+            if (c.green() > 180 && c.red() < 50 && c.blue() < 50) {
+                anyOriginalGreenLeft = true;
+            }
+            if (c.red() < 120 && c.green() < 120 && c.blue() < 120) {
+                anyDarkInkDrawnInPatch0 = true;
+            }
+        }
+    }
+    ok &= expect(!anyOriginalGreenLeft,
+                 "Overlay patch background must cleanly cover original source pixels inside rect");
+    ok &= expect(anyDarkInkDrawnInPatch0,
+                 "Overlay patch must render legible foreground text inside Patch 0");
+
+    // 2. Dark-mode patch must draw bright foreground pixels over #1E1E1E
+    bool anyBrightInkInDarkPatch = false;
+    for (int y = 112; y < 164; ++y) {
+        for (int x = 24; x < 284; ++x) {
+            const QColor c = composed.pixelColor(x, y);
+            if (c.red() > 180 && c.green() > 180 && c.blue() > 180) {
+                anyBrightInkInDarkPatch = true;
+                break;
+            }
+        }
+        if (anyBrightInkInDarkPatch) {
+            break;
+        }
+    }
+    ok &= expect(anyBrightInkInDarkPatch,
+                 "Dark-mode overlay patch must render crisp bright foreground ink");
+
+    // 3. Sentinel pixel strictly outside all patches must be 100% untouched
+    ok &= expect(composed.pixelColor(304, 14) == QColor(0xDC, 0x26, 0x26),
+                 "Pixels outside overlay patches must remain 100% untouched");
+
     return ok;
 }
 
 } // namespace
 
 int main(int argc, char* argv[]) {
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
 
     bool ok = true;
     ok &= testAutoTargetLanguageResolution();
@@ -603,6 +994,9 @@ int main(int argc, char* argv[]) {
     ok &= testWinSecretProtectorDpapiRoundTrip();
     ok &= testAppSettingsTranslationPersistenceAndIsolation();
     ok &= testTranslationServiceOfflineValidationAndLifecycle();
+    ok &= testOverlayColorSampler();
+    ok &= testBatchTranslationProtocols();
+    ok &= testOverlayTranslationRenderer();
 
     if (!ok) {
         return EXIT_FAILURE;

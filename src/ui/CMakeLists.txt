@@ -56,6 +56,8 @@ add_library(aidiediepaste_ui STATIC
     SettingsDialog.cpp
     TranslationUiHelper.h
     TranslationUiHelper.cpp
+    OverlayTranslationRenderer.h
+    OverlayTranslationRenderer.cpp
     OcrResultDialog.h
     OcrResultDialog.cpp
     ScrollCaptureHud.h

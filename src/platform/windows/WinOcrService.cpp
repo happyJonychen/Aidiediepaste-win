@@ -1,5 +1,6 @@
 #include "platform/windows/WinOcrService.h"
 
+#include "core/ocr/OcrOverlayLayout.h"
 #include "core/ocr/OcrTextPostProcessor.h"
 
 #include <QPainter>
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -421,11 +423,17 @@ struct AsyncWaitState {
         return result;
     }
 
+    const int origW = request.image.width();
+    const int origH = request.image.height();
     const QImage prepared = prepareOcrImage(request.image, maxDim);
     if (prepared.isNull()) {
         result.errorKind = OcrErrorKind::EmptyImage;
         return result;
     }
+    const double invScaleX =
+        static_cast<double>(origW) / static_cast<double>(std::max(1, prepared.width()));
+    const double invScaleY =
+        static_cast<double>(origH) / static_cast<double>(std::max(1, prepared.height()));
 
     ComPtr<ABI::Windows::Graphics::Imaging::ISoftwareBitmap> softwareBitmap;
     hr = createSoftwareBitmapFromImage(prepared, &softwareBitmap);
@@ -546,6 +554,8 @@ struct AsyncWaitState {
 
     std::vector<std::vector<std::string>> linesOfWords;
     linesOfWords.reserve(lineCount);
+    std::vector<core::OcrTextLineBox> allTextLines;
+    allTextLines.reserve(lineCount);
 
     for (UINT32 li = 0; li < lineCount; ++li) {
         if (isCancelled()) {
@@ -567,6 +577,9 @@ struct AsyncWaitState {
 
         std::vector<std::string> words;
         words.reserve(wordCount);
+        std::vector<core::OcrTextLineBox> rowWordBoxes;
+        rowWordBoxes.reserve(wordCount);
+
         for (UINT32 wi = 0; wi < wordCount; ++wi) {
             ComPtr<ABI::Windows::Media::Ocr::IOcrWord> word;
             if (FAILED(wordsView->GetAt(wi, &word)) || !word) {
@@ -576,8 +589,42 @@ struct AsyncWaitState {
             if (SUCCEEDED(word->get_Text(textHs.GetAddressOf()))) {
                 std::string utf8 = hstringToUtf8(textHs.Get());
                 if (!utf8.empty()) {
+                    ABI::Windows::Foundation::Rect wordRect{};
+                    if (SUCCEEDED(word->get_BoundingRect(&wordRect)) &&
+                        wordRect.Width > 0.0f && wordRect.Height > 0.0f) {
+                        const int ox1 = std::clamp(
+                            static_cast<int>(std::floor(static_cast<double>(wordRect.X) * invScaleX)),
+                            0,
+                            origW);
+                        const int oy1 = std::clamp(
+                            static_cast<int>(std::floor(static_cast<double>(wordRect.Y) * invScaleY)),
+                            0,
+                            origH);
+                        const int ox2 = std::clamp(
+                            static_cast<int>(
+                                std::ceil(static_cast<double>(wordRect.X + wordRect.Width) * invScaleX)),
+                            0,
+                            origW);
+                        const int oy2 = std::clamp(
+                            static_cast<int>(
+                                std::ceil(static_cast<double>(wordRect.Y + wordRect.Height) * invScaleY)),
+                            0,
+                            origH);
+                        if (ox2 > ox1 && oy2 > oy1) {
+                            rowWordBoxes.push_back(core::OcrTextLineBox{
+                                .bounds = {ox1, oy1, ox2 - ox1, oy2 - oy1},
+                                .text = utf8,
+                            });
+                        }
+                    }
                     words.push_back(std::move(utf8));
                 }
+            }
+        }
+        if (!rowWordBoxes.empty()) {
+            auto mergedRow = core::mergeAdjacentRowBoxes(rowWordBoxes);
+            for (auto& mergedBox : mergedRow) {
+                allTextLines.push_back(std::move(mergedBox));
             }
         }
         if (!words.empty()) {
@@ -586,6 +633,7 @@ struct AsyncWaitState {
     }
 
     result.recognizedText = core::joinOcrLines(linesOfWords);
+    result.textLines = std::move(allTextLines);
     result.ok = true;
     result.errorKind = OcrErrorKind::None;
     result.engineKind = OcrEngineKind::WindowsOcr;

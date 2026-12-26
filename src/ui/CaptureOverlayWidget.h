@@ -6,6 +6,7 @@
 #include "core/capture/CaptureSession.h"
 #include "core/capture/GeometryTypes.h"
 #include "ui/MosaicCache.h"
+#include "ui/OverlayTranslationRenderer.h"
 
 #include <QColor>
 #include <QImage>
@@ -20,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 class QScreen;
 class QShowEvent;
@@ -55,6 +57,8 @@ public:
     [[nodiscard]] int handleHitRadiusPhysical() const noexcept;
     [[nodiscard]] int physicalFontSizeToLogical(int physicalFontPx) const noexcept;
     [[nodiscard]] int physicalWidthToLogical(int physicalWidthPx) const noexcept;
+    [[nodiscard]] QPointF globalPhysicalToLocalLogicalPoint(
+        core::PhysicalPoint globalPhys) const noexcept;
 
     void setSelectionVisual(core::PhysicalRect globalSelection,
                             bool showHandles,
@@ -66,15 +70,32 @@ public:
     void setAnnotationEditCursor(core::AnnotationHandle handle);
     void setToolCursor(core::AnnotationTool tool, bool insideSelection);
 
-    // Non-destructive annotation rendering, hidden-index drag cache, & overlay-only selection chrome
-    void syncCommittedAnnotations(const core::AnnotationDocument& document,
-                                  std::optional<std::size_t> hiddenIndex = std::nullopt);
+    // Non-destructive annotation rendering, hidden-index drag cache, & overlay-only selection chrome.
+    // Optional dirtyGlobalPhys updates only the touched physical rectangle in-place on
+    // committedPixmap_ (+4 px AA padding) for 60-120+ FPS live eraser responsiveness on 4K displays.
+    void syncCommittedAnnotations(
+        const core::AnnotationDocument& document,
+        std::optional<std::size_t> hiddenIndex = std::nullopt,
+        std::optional<core::PhysicalRect> dirtyGlobalPhys = std::nullopt);
     void setPreviewAnnotation(std::optional<core::AnnotationItem> previewItem,
                               bool showSelectionChrome = false);
     // Incremental live freehand Brush append: updates preview in place and invalidates only
     // the 0-indexed [n-3, n-2, n-1] Bezier tail dirty rect for 120+ FPS 4K responsiveness.
     void appendPreviewBrushPoint(core::PhysicalPoint pt);
     void setSelectedAnnotationChrome(std::optional<core::AnnotationItem> selectedItem);
+
+    // Overlay-only live Eraser cursor ring & whole-object hover highlights (never exported).
+    void setEraserCursorVisual(bool visible, QPointF centerLocalLogical, qreal diameterLogical);
+    void clearEraserCursorVisual();
+    void setEraserHoverTargets(std::vector<core::AnnotationItem> targets);
+    void clearEraserHoverTargets();
+
+    // Non-destructive Form B in-image overlay translation patches rendered beneath annotations.
+    void setOverlayTranslationPatches(core::PhysicalRect selectionPhys,
+                                      std::vector<OverlayTranslatedPatch> patches,
+                                      bool enabled);
+    void setOverlayTranslationEnabled(bool enabled);
+    void clearOverlayTranslation();
 
     // Lightweight overlay-only transient cursor thickness indicator (auto-hides after ~700 ms).
     struct WheelThicknessIndicator {
@@ -83,6 +104,7 @@ public:
             StrokeRing,
             MosaicBlock,
             TextSize,
+            EraserSize,
         };
         Kind kind = Kind::None;
         QPointF anchorLocalLogical;
@@ -120,6 +142,7 @@ signals:
     void pointerMoved(core::PhysicalPoint fallbackPhysicalPos);
     void pointerReleased(core::PhysicalPoint fallbackPhysicalPos, Qt::MouseButton button);
     void pointerDoubleClicked(core::PhysicalPoint fallbackPhysicalPos, Qt::MouseButton button);
+    void pointerLeft(CaptureOverlayWidget* sourceOverlay);
     void wheelScrolled(CaptureOverlayWidget* sourceOverlay,
                        core::PhysicalPoint fallbackPhysicalPos,
                        QPointF localLogicalPos,
@@ -137,15 +160,25 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
 private:
+    struct EraserCursorVisual {
+        bool visible = false;
+        QPointF centerLocalLogical;
+        qreal diameterLogical = static_cast<qreal>(core::kDefaultEraserDiameterPx);
+    };
+
     [[nodiscard]] double globalPhysicalToWidgetLogicalX(int globalPhysicalX) const noexcept;
     [[nodiscard]] double globalPhysicalToWidgetLogicalY(int globalPhysicalY) const noexcept;
+    [[nodiscard]] QRect physicalRectToWidgetLogicalDirty(core::PhysicalRect globalPhys,
+                                                         int logicalPad = 4) const;
     [[nodiscard]] QRect computeSelectionDirtyRect(core::PhysicalRect globalSelection,
                                                   bool includeBadge) const;
     [[nodiscard]] QRect computeAnnotationDirtyRect(
         const std::optional<core::AnnotationItem>& item) const;
+    [[nodiscard]] QRect computeEraserCursorDirtyRect(const EraserCursorVisual& visual) const;
     [[nodiscard]] QRect computeSizeBadgeRect(const QRectF& localLogicalSel,
                                              const QString& labelText) const;
     [[nodiscard]] QRect computeHistoryBadgeRect(const QString& text) const;
@@ -158,6 +191,8 @@ private:
                             const QPixmap& source,
                             const QRect& dirtyLogical) const;
     void drawAnnotationSelectionChrome(QPainter& painter, const core::AnnotationItem& item) const;
+    void drawEraserHoverHighlight(QPainter& painter, const core::AnnotationItem& item) const;
+    void drawEraserCursor(QPainter& painter) const;
     void drawWheelThicknessIndicator(QPainter& painter) const;
 
     core::MonitorDescriptor monitor_;
@@ -175,6 +210,13 @@ private:
     std::optional<core::AnnotationItem> previewItem_;
     bool previewShowsChrome_ = false;
     std::optional<core::AnnotationItem> selectedChromeItem_;
+    EraserCursorVisual eraserCursor_;
+    std::vector<core::AnnotationItem> eraserHoverTargets_;
+
+    core::PhysicalRect overlaySelectionPhys_;
+    std::vector<OverlayTranslatedPatch> overlayTranslationPatches_;
+    std::vector<OverlayTranslationRenderer::PatchLayout> overlayPatchLayouts_;
+    bool overlayTranslationEnabled_ = false;
 
     QPointer<InlineTextEditor> inlineTextEditor_;
 

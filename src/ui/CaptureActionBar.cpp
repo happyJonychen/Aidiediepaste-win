@@ -107,6 +107,10 @@ CaptureActionBar::CaptureActionBar(LocalizationManager& localization,
                                   core::TextKey::ToolMosaic,
                                   core::TextKey::ToolMosaic,
                                   core::AnnotationTool::Mosaic);
+    eraserButton_ = addToolButton(ToolbarIconKind::Eraser,
+                                  core::TextKey::ToolEraserName,
+                                  core::TextKey::ToolEraserTooltip,
+                                  core::AnnotationTool::Eraser);
 
     undoButton_ = registerButton(
         new ToolbarIconButton(ToolbarIconKind::Undo,
@@ -281,6 +285,9 @@ void CaptureActionBar::syncToolButtonStates() {
     }
     if (mosaicButton_ != nullptr) {
         mosaicButton_->setChecked(activeTool_ == core::AnnotationTool::Mosaic);
+    }
+    if (eraserButton_ != nullptr) {
+        eraserButton_->setChecked(activeTool_ == core::AnnotationTool::Eraser);
     }
 }
 

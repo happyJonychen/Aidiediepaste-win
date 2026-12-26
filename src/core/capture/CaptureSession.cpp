@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
+#include <utility>
 
 namespace aidiediepaste::core {
 namespace {
@@ -254,6 +256,7 @@ void sortAndDeduplicateRectsByArea(std::vector<PhysicalRect>& rects) {
 } // namespace
 
 void CaptureSession::clearHoverState() noexcept {
+    retryHover_.reset();
     hoveredWindowRect_.reset();
     hoveredTopLevelWindow_.reset();
     hoverHierarchyStack_.clear();
@@ -267,8 +270,6 @@ bool CaptureSession::beginCapture() noexcept {
     monitors_.clear();
     windowCandidates_.clear();
     subElementsByWindow_.clear();
-    resolvedSubElementsByWindow_.clear();
-    subElementProbeCountsByWindow_.clear();
     virtualBounds_ = {};
     selection_ = {};
     clearHoverState();
@@ -315,8 +316,6 @@ void CaptureSession::setWindowCandidates(std::vector<WindowCandidate> candidates
         }
     }
     subElementsByWindow_.clear();
-    resolvedSubElementsByWindow_.clear();
-    subElementProbeCountsByWindow_.clear();
     clearHoverState();
     pendingClickWindow_.reset();
 }
@@ -335,9 +334,13 @@ void CaptureSession::setSubElementsForWindow(std::uintptr_t nativeHandle,
         }
     }
     sortAndDeduplicateRectsByArea(cleaned);
-    subElementsByWindow_[nativeHandle] = std::move(cleaned);
-    resolvedSubElementsByWindow_.erase(nativeHandle);
-    subElementProbeCountsByWindow_[nativeHandle] = 1;
+    auto& cache = subElementsByWindow_[nativeHandle];
+    cache = {};
+    cache.retained = std::move(cleaned);
+    cache.probes = 1;
+    if (retryHover_ && retryHover_->nativeHandle == nativeHandle) {
+        retryHover_.reset();
+    }
 
     // If fresh async sub-elements just arrived for the currently hovered window, reset the
     // cached hierarchy stack so the next updateHoverWindow() cleanly picks index 0.
@@ -350,38 +353,80 @@ void CaptureSession::setSubElementsForWindow(std::uintptr_t nativeHandle,
 void CaptureSession::mergeSubElementsForWindow(std::uintptr_t nativeHandle,
                                                std::vector<PhysicalRect> rects,
                                                std::vector<PhysicalRect> resolvedRects) {
+    mergeSubElementScan(nativeHandle, {}, {.subRects = std::move(rects),
+                                           .resolvedRects = std::move(resolvedRects)});
+}
+
+bool CaptureSession::sameRetryHover(std::uintptr_t nativeHandle, PhysicalPoint pt) const noexcept {
+    if (!retryHover_ || retryHover_->nativeHandle != nativeHandle) {
+        return false;
+    }
+    const auto anchor = retryHover_->anchor;
+    if (anchor == pt) {
+        return true;
+    }
+    constexpr int kRearmDistancePx = 8;
+    const auto dx = static_cast<long long>(pt.x) - anchor.x;
+    const auto dy = static_cast<long long>(pt.y) - anchor.y;
+    // Compare both points against the same geometry. A newly discovered
+    // descendant at a stationary pointer must never restart the retry budget.
+    return std::abs(dx) < kRearmDistancePx && std::abs(dy) < kRearmDistancePx &&
+           dx * dx + dy * dy < kRearmDistancePx * kRearmDistancePx &&
+           subElementProbeTargetRect(nativeHandle, anchor) == subElementProbeTargetRect(nativeHandle, pt);
+}
+
+void CaptureSession::mergeSubElementScan(std::uintptr_t nativeHandle,
+                                         PhysicalPoint probePoint,
+                                         SubElementScanResult result) {
     if (nativeHandle == 0) {
         return;
     }
 
-    ++subElementProbeCountsByWindow_[nativeHandle];
-
-    auto& existing = subElementsByWindow_[nativeHandle];
-    const std::size_t previousSize = existing.size();
-    existing.reserve(existing.size() + rects.size());
-    for (const PhysicalRect& rect : rects) {
-        if (!rect.isEmpty()) {
-            existing.push_back(rect);
+    auto& cache = subElementsByWindow_[nativeHandle];
+    if (cache.unavailable || cache.probes >= kMaxSubElementProbesPerWindow) {
+        return;
+    }
+    ++cache.probes;
+    const auto mergeRects = [](std::vector<PhysicalRect>& into,
+                               const std::vector<PhysicalRect>& incoming) {
+        if (incoming.empty()) {
+            return;
         }
-    }
-    sortAndDeduplicateRectsByArea(existing);
-    const bool addedNewRects = (existing.size() != previousSize);
+        std::copy_if(incoming.begin(), incoming.end(), std::back_inserter(into),
+                     [](const PhysicalRect& rect) { return !rect.isEmpty(); });
+        sortAndDeduplicateRectsByArea(into);
+    };
 
-    auto& resolved = resolvedSubElementsByWindow_[nativeHandle];
-    resolved.reserve(resolved.size() + resolvedRects.size());
-    for (const PhysicalRect& rect : resolvedRects) {
-        if (!rect.isEmpty()) {
-            resolved.push_back(rect);
+    if (result.status == SubElementScanStatus::Incomplete) {
+        if (sameRetryHover(nativeHandle, probePoint)) {
+            retryHover_->paused = true;
+        } else {
+            retryHover_ = RetryHover{nativeHandle, probePoint, false};
         }
+        // Never subtract partial rectangles from the retained set. Equal bounds
+        // can describe a prior complete hit, a wrapper and a pending descendant.
+        mergeRects(cache.retained, result.observedLeaves);
+        cache.preview.clear();
+        if (!retryHover_->paused && cache.probes < kMaxSubElementProbesPerWindow) {
+            cache.preview = cache.retained;
+            mergeRects(cache.preview, result.subRects);
+        }
+        return;
     }
-    sortAndDeduplicateRectsByArea(resolved);
 
-    // Only reset Tab hierarchy cycling when the merge actually discovered new sub-elements.
-    if (addedNewRects && hoveredTopLevelWindow_.has_value() &&
-        hoveredTopLevelWindow_->nativeHandle == nativeHandle) {
-        hoverHierarchyStack_.clear();
-        hoverHierarchyIndex_ = 0;
+    if (retryHover_ && retryHover_->nativeHandle == nativeHandle) {
+        retryHover_.reset();
     }
+    cache.preview.clear();
+    if (result.status == SubElementScanStatus::Unavailable) {
+        cache.unavailable = true;
+        cache.retained.clear();
+        cache.resolved.clear();
+        return;
+    }
+    mergeRects(cache.retained, result.subRects);
+    mergeRects(cache.resolved, result.resolvedRects);
+    // updateHoverWindow compares the actual hit stack, preserving Tab on no-op merges.
 }
 
 bool CaptureSession::hasSubElementsForWindow(std::uintptr_t nativeHandle) const noexcept {
@@ -407,7 +452,7 @@ PhysicalRect CaptureSession::subElementProbeTargetRect(std::uintptr_t nativeHand
 
     if (const auto it = subElementsByWindow_.find(nativeHandle); it != subElementsByWindow_.end()) {
         // subElementsByWindow_ is sorted ascending by area; first match is the smallest container.
-        for (const PhysicalRect& sub : it->second) {
+        for (const PhysicalRect& sub : it->second.visible()) {
             if (sub != topBounds && sub.contains(pt)) {
                 return sub;
             }
@@ -427,24 +472,17 @@ bool CaptureSession::needsSubElementProbe(std::uintptr_t nativeHandle,
         return false;
     }
 
-    if (subElementsByWindow_.find(nativeHandle) == subElementsByWindow_.end()) {
+    const auto it = subElementsByWindow_.find(nativeHandle);
+    if (it == subElementsByWindow_.end()) {
         return true;
     }
 
-    if (const auto countIt = subElementProbeCountsByWindow_.find(nativeHandle);
-        countIt != subElementProbeCountsByWindow_.end() &&
-        countIt->second >= kMaxSubElementProbesPerWindow) {
+    const auto& cache = it->second;
+    if (cache.unavailable || cache.probes >= kMaxSubElementProbesPerWindow ||
+        (retryHover_ && retryHover_->paused && sameRetryHover(nativeHandle, pt))) {
         return false;
     }
-
-    if (const auto resIt = resolvedSubElementsByWindow_.find(nativeHandle);
-        resIt != resolvedSubElementsByWindow_.end()) {
-        const auto& resolved = resIt->second;
-        if (std::find(resolved.begin(), resolved.end(), target) != resolved.end()) {
-            return false;
-        }
-    }
-    return true;
+    return std::find(cache.resolved.begin(), cache.resolved.end(), target) == cache.resolved.end();
 }
 
 void CaptureSession::setWindowHoverEnabled(bool enabled) noexcept {
@@ -494,12 +532,15 @@ bool CaptureSession::updateHoverWindow(PhysicalPoint pt) {
         return hadHover;
     }
 
+    if (retryHover_ && !sameRetryHover(topWindow->nativeHandle, pt)) {
+        retryHover_.reset();
+    }
     std::vector<PhysicalRect> nextStack;
     const std::vector<PhysicalRect>* windowSubs = nullptr;
     if (topWindow->nativeHandle != 0) {
         if (const auto it = subElementsByWindow_.find(topWindow->nativeHandle);
             it != subElementsByWindow_.end()) {
-            windowSubs = &it->second;
+            windowSubs = &it->second.visible();
             // Strict Z-order isolation: inspect ONLY sub-elements belonging to topWindow.
             for (const PhysicalRect& sub : *windowSubs) {
                 if (sub != topWindow->bounds && sub.contains(pt)) {
@@ -627,10 +668,7 @@ void CaptureSession::finishSession() noexcept {
     monitors_.shrink_to_fit();
     windowCandidates_.clear();
     windowCandidates_.shrink_to_fit();
-    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>>{}.swap(subElementsByWindow_);
-    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>>{}.swap(
-        resolvedSubElementsByWindow_);
-    std::unordered_map<std::uintptr_t, int>{}.swap(subElementProbeCountsByWindow_);
+    decltype(subElementsByWindow_){}.swap(subElementsByWindow_);
     virtualBounds_ = {};
     selection_ = {};
     clearHoverState();

@@ -1,6 +1,6 @@
 # Qt 6.12.1 & Runtime Licensing Audit (V1 Complete — Windows x64)
 
-- **Audit Date**: 2026-12-24 (V0.8.0 Release)
+- **Audit Date**: 2026-12-26 (V0.9.0 Release)
 - **Pinned Qt Kit**: Qt 6.12.1 (`msvc2022_64`, shared libraries `BUILD_SHARED_LIBS=yes`)
 - **Primary SBOM Source**: `qtbase-6.12.1.cdx.json` (CycloneDX 1.6, `qtbase@5af1a37e31a869cd6eb8a73d82e2c71a450e6634`) & `config_qtbase.summary`
 - **Distribution Channel**: Portable Windows x64 ZIP (GitHub Releases / direct download)
@@ -88,7 +88,7 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 
 - **PE Import Closure (`dumpbin /dependents onnxruntime.dll`)**: Imports strictly `KERNEL32.dll`, `ADVAPI32.dll`, already-bundled MSVC CRT DLLs (`MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`), and Windows 10/11 OS API Sets (`api-ms-win-crt-*.dll`, `api-ms-win-core-path-l1-1-0.dll`). Zero OpenCV DLLs, zero `onnxruntime_providers_shared.dll`, and zero unaudited dependencies. Total audited portable binaries: **13**.
 
-## 5. Portable Self-Updater & Sidebar Translation Dependencies (V0.6.0-P4 & V0.8.0-P3)
+## 5. Portable Self-Updater & Translation Dependencies (V0.6.0-P4, V0.8.0-P3 & V0.9.0)
 
 | Component | Version / Source | Concluded License | Shipped Binaries Added | Compliance Mechanism |
 | :--- | :--- | :--- | :--- | :--- |
@@ -97,7 +97,7 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 | Windows CNG `BCrypt` (`bcrypt.lib`) | Windows OS System32 (`bcrypt.dll`) | Windows OS System Component | **0** | Built-in OS SHA-256 (`SHA256SUMS.txt` & Youdao `v3` signing), MD5 (Baidu Translate signing), and `BCryptGenRandom` salts |
 | Windows DPAPI (`crypt32.lib`) | Windows OS System32 (`CRYPT32.dll`) | Windows OS System Component | **0** | Built-in OS current-user `CryptProtectData` / `CryptUnprotectData` secret encryption for portable `config/settings.ini` (`dpapi:v1:<base64>`) |
 
-> **Zero New Bundled DLLs in V0.8.0**: Adding Form A Sidebar Translation and Windows DPAPI secret storage links strictly against OS-provided System32 DLLs (`CRYPT32.dll`, `WINHTTP.dll`, `bcrypt.dll`). Shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models.
+> **Zero New Bundled DLLs in V0.8.0 & V0.9.0**: Adding Form A Sidebar Translation, Form B In-Image Overlay Translation, Smart Hybrid Vector Eraser, and Windows DPAPI secret storage links strictly against OS-provided System32 DLLs (`CRYPT32.dll`, `WINHTTP.dll`, `bcrypt.dll`) and pure C++20 / `QPainter` code. Shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models.
 
 ## 6. Compliance Verification Checklist
 - [x] CMake enforces `TYPE == SHARED_LIBRARY` on `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`.

@@ -280,6 +280,171 @@ std::string trimOuterWhitespaceUtf8(std::string_view text) {
     return std::string(trimmed.constData(), static_cast<std::size_t>(trimmed.size()));
 }
 
+std::string_view stripOptionalMarkdownCodeFence(std::string_view text) noexcept {
+    std::string_view sv = trimAscii(text);
+    if (sv.size() < 6 || sv.substr(0, 3) != "```") {
+        return sv;
+    }
+    const std::size_t firstNewline = sv.find('\n');
+    if (firstNewline == std::string_view::npos) {
+        return sv;
+    }
+    const std::size_t closingFence = sv.rfind("```");
+    if (closingFence == std::string_view::npos || closingFence <= firstNewline) {
+        return sv;
+    }
+    return trimAscii(sv.substr(firstNewline + 1, closingFence - (firstNewline + 1)));
+}
+
+bool tryExtractStringArrayFromJson(std::string_view jsonText,
+                                   std::size_t expectedCount,
+                                   std::vector<std::string>& outItems) {
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        QByteArray(jsonText.data(), static_cast<qsizetype>(jsonText.size())), &err);
+    if (err.error != QJsonParseError::NoError) {
+        return false;
+    }
+
+    QJsonArray arr;
+    if (doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("translations")).isArray()) {
+            arr = obj.value(QStringLiteral("translations")).toArray();
+        } else if (obj.value(QStringLiteral("results")).isArray()) {
+            arr = obj.value(QStringLiteral("results")).toArray();
+        } else if (obj.value(QStringLiteral("items")).isArray()) {
+            arr = obj.value(QStringLiteral("items")).toArray();
+        } else {
+            return false;
+        }
+    } else if (doc.isArray()) {
+        arr = doc.array();
+    } else {
+        return false;
+    }
+
+    if (static_cast<std::size_t>(arr.size()) != expectedCount) {
+        return false;
+    }
+
+    std::vector<std::string> items;
+    items.reserve(expectedCount);
+    for (const QJsonValue& v : arr) {
+        if (v.isString()) {
+            items.push_back(trimOuterWhitespaceUtf8(v.toString().toStdString()));
+        } else if (v.isObject()) {
+            const QJsonObject itemObj = v.toObject();
+            if (itemObj.value(QStringLiteral("text")).isString()) {
+                items.push_back(
+                    trimOuterWhitespaceUtf8(itemObj.value(QStringLiteral("text")).toString().toStdString()));
+            } else if (itemObj.value(QStringLiteral("translation")).isString()) {
+                items.push_back(trimOuterWhitespaceUtf8(
+                    itemObj.value(QStringLiteral("translation")).toString().toStdString()));
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    outItems = std::move(items);
+    return true;
+}
+
+bool tryParseNumberedLinesFallback(std::string_view content,
+                                   std::size_t expectedCount,
+                                   std::vector<std::string>& outItems) {
+    if (expectedCount == 0) {
+        return false;
+    }
+
+    struct IndexedEntry {
+        std::size_t index = 0;
+        std::string text;
+    };
+    std::vector<IndexedEntry> parsed;
+    parsed.reserve(expectedCount);
+
+    std::size_t pos = 0;
+    while (pos < content.size()) {
+        std::size_t nl = content.find('\n', pos);
+        if (nl == std::string_view::npos) {
+            nl = content.size();
+        }
+        std::string_view line = trimAscii(content.substr(pos, nl - pos));
+        pos = (nl < content.size()) ? (nl + 1) : content.size();
+        if (line.empty()) {
+            continue;
+        }
+
+        // Match "[0] text", "[1] text", "0. text", "1. text", "1) text", or "0: text".
+        std::size_t cursor = 0;
+        bool bracketed = false;
+        if (line[cursor] == '[') {
+            bracketed = true;
+            ++cursor;
+        }
+        const std::size_t numStart = cursor;
+        while (cursor < line.size() && line[cursor] >= '0' && line[cursor] <= '9') {
+            ++cursor;
+        }
+        if (cursor == numStart || cursor - numStart > 4U || cursor >= line.size()) {
+            return false;
+        }
+
+        std::size_t numVal = 0;
+        for (std::size_t k = numStart; k < cursor; ++k) {
+            numVal = numVal * 10U + static_cast<std::size_t>(line[k] - '0');
+        }
+
+        if (bracketed) {
+            if (line[cursor] != ']') {
+                return false;
+            }
+            ++cursor;
+            if (cursor < line.size() && (line[cursor] == ':' || line[cursor] == '.' || line[cursor] == '-')) {
+                ++cursor;
+            }
+        } else {
+            if (line[cursor] != '.' && line[cursor] != ')' && line[cursor] != ':') {
+                return false;
+            }
+            ++cursor;
+        }
+
+        const std::string_view body = trimAscii(line.substr(cursor));
+        parsed.push_back(IndexedEntry{numVal, trimOuterWhitespaceUtf8(body)});
+    }
+
+    if (parsed.size() != expectedCount) {
+        return false;
+    }
+
+    // Accept contiguous 0-based [0..N-1] or 1-based [1..N].
+    bool zeroBased = true;
+    bool oneBased = true;
+    for (std::size_t i = 0; i < expectedCount; ++i) {
+        if (parsed[i].index != i) {
+            zeroBased = false;
+        }
+        if (parsed[i].index != i + 1U) {
+            oneBased = false;
+        }
+    }
+    if (!zeroBased && !oneBased) {
+        return false;
+    }
+
+    outItems.clear();
+    outItems.reserve(expectedCount);
+    for (auto& entry : parsed) {
+        outItems.push_back(std::move(entry.text));
+    }
+    return true;
+}
+
 } // namespace
 
 TranslationTargetLanguage resolveAutoTargetLanguage(std::string_view sourceText) {
@@ -322,6 +487,53 @@ TranslationTargetLanguage resolveEffectiveTargetLanguage(TranslationTargetLangua
         return resolveAutoTargetLanguage(sourceText);
     }
     return requested;
+}
+
+TranslationTargetLanguage resolveEffectiveBatchTargetLanguage(
+    TranslationTargetLanguage requested,
+    std::span<const std::string> sourceBlocks) {
+    if (requested != TranslationTargetLanguage::AutoZhEn) {
+        return requested;
+    }
+    std::string combined;
+    std::size_t totalBytes = 0;
+    for (const auto& block : sourceBlocks) {
+        totalBytes += block.size() + 1U;
+    }
+    combined.reserve(totalBytes);
+    for (const auto& block : sourceBlocks) {
+        if (!combined.empty()) {
+            combined.push_back('\n');
+        }
+        combined.append(block);
+    }
+    return resolveAutoTargetLanguage(combined);
+}
+
+std::string prepareMultilineBatchPayload(std::span<const std::string> sourceBlocks) {
+    std::string payload;
+    for (std::size_t i = 0; i < sourceBlocks.size(); ++i) {
+        if (i > 0U) {
+            payload.push_back('\n');
+        }
+        std::string singleLine;
+        singleLine.reserve(sourceBlocks[i].size());
+        bool prevSpace = false;
+        for (const char ch : sourceBlocks[i]) {
+            if (ch == '\r' || ch == '\n') {
+                if (!singleLine.empty() && !prevSpace) {
+                    singleLine.push_back(' ');
+                    prevSpace = true;
+                }
+            } else {
+                singleLine.push_back(ch);
+                prevSpace = (ch == ' ');
+            }
+        }
+        const std::string trimmed = trimOuterWhitespaceUtf8(singleLine);
+        payload.append(trimmed.empty() ? std::string(" ") : trimmed);
+    }
+    return payload;
 }
 
 bool isLoopbackTranslationHost(std::string_view host) {
@@ -499,6 +711,114 @@ TranslationProtocolParseResult parseOpenAiChatResponseJson(std::string_view body
     }
 
     out.ok = true;
+    return out;
+}
+
+std::string buildOpenAiBatchChatRequestJson(std::string_view model,
+                                            std::span<const std::string> sourceBlocks,
+                                            TranslationTargetLanguage effectiveTarget) {
+    const std::string_view langName = openAiTargetLanguagePromptName(effectiveTarget);
+    const std::string systemPrompt =
+        std::string("You are a precise UI and document translator. Translate every string in the "
+                    "input JSON \"texts\" array into ") +
+        std::string(langName) +
+        ". Preserve exact array length (" + std::to_string(sourceBlocks.size()) +
+        ") and order, keep code identifiers and numbers accurate, and return ONLY a valid JSON "
+        "object of the exact form {\"translations\":[...]} with no markdown fences or extra text.";
+
+    QJsonArray textsArr;
+    for (const auto& block : sourceBlocks) {
+        textsArr.append(QString::fromUtf8(block.data(), static_cast<qsizetype>(block.size())));
+    }
+    QJsonObject userPayload;
+    userPayload.insert(QStringLiteral("texts"), textsArr);
+    const QByteArray userBytes = QJsonDocument(userPayload).toJson(QJsonDocument::Compact);
+
+    QJsonObject sysMsg;
+    sysMsg.insert(QStringLiteral("role"), QStringLiteral("system"));
+    sysMsg.insert(QStringLiteral("content"),
+                  QString::fromUtf8(systemPrompt.data(),
+                                    static_cast<qsizetype>(systemPrompt.size())));
+
+    QJsonObject userMsg;
+    userMsg.insert(QStringLiteral("role"), QStringLiteral("user"));
+    userMsg.insert(QStringLiteral("content"), QString::fromUtf8(userBytes));
+
+    QJsonArray messages;
+    messages.append(sysMsg);
+    messages.append(userMsg);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("model"),
+                QString::fromUtf8(model.data(), static_cast<qsizetype>(model.size())).trimmed());
+    root.insert(QStringLiteral("messages"), messages);
+    root.insert(QStringLiteral("temperature"), 0.1);
+    root.insert(QStringLiteral("stream"), false);
+
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return std::string(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+}
+
+BatchTranslationProtocolParseResult parseOpenAiBatchChatResponseJson(std::string_view bodyUtf8,
+                                                                     std::size_t expectedCount) {
+    BatchTranslationProtocolParseResult out;
+    if (expectedCount == 0) {
+        out.errorDetail = "Expected count must be positive";
+        return out;
+    }
+
+    const TranslationProtocolParseResult chatRes = parseOpenAiChatResponseJson(bodyUtf8);
+    if (!chatRes.ok) {
+        out.providerErrorCode = chatRes.providerErrorCode;
+        out.errorDetail = chatRes.errorDetail;
+        out.isAuthError = chatRes.isAuthError;
+        out.isRateLimitError = chatRes.isRateLimitError;
+        return out;
+    }
+
+    const std::string_view stripped = stripOptionalMarkdownCodeFence(chatRes.translatedText);
+
+    // Tier 1: Direct JSON object {"translations":[...]} or bare JSON array [...]
+    if (tryExtractStringArrayFromJson(stripped, expectedCount, out.translations)) {
+        out.ok = true;
+        return out;
+    }
+
+    // Tier 2: Embedded JSON object/array inside conversational wrapper text
+    const std::size_t objStart = stripped.find('{');
+    const std::size_t objEnd = stripped.rfind('}');
+    if (objStart != std::string_view::npos && objEnd != std::string_view::npos && objEnd > objStart) {
+        if (tryExtractStringArrayFromJson(
+                stripped.substr(objStart, objEnd - objStart + 1U), expectedCount, out.translations)) {
+            out.ok = true;
+            return out;
+        }
+    }
+    const std::size_t arrStart = stripped.find('[');
+    const std::size_t arrEnd = stripped.rfind(']');
+    if (arrStart != std::string_view::npos && arrEnd != std::string_view::npos && arrEnd > arrStart) {
+        if (tryExtractStringArrayFromJson(
+                stripped.substr(arrStart, arrEnd - arrStart + 1U), expectedCount, out.translations)) {
+            out.ok = true;
+            return out;
+        }
+    }
+
+    // Tier 3: Numbered-line fallback ("[0] ...", "1. ...", "1) ...") for small local Ollama models
+    if (tryParseNumberedLinesFallback(stripped, expectedCount, out.translations)) {
+        out.ok = true;
+        return out;
+    }
+
+    // Single-block graceful fallback: if a small local model output plain text without JSON wrapper
+    if (expectedCount == 1U && !stripped.empty() && stripped.front() != '{' && stripped.front() != '[') {
+        out.translations.push_back(trimOuterWhitespaceUtf8(stripped));
+        out.ok = true;
+        return out;
+    }
+
+    out.errorDetail = "Could not parse expected " + std::to_string(expectedCount) +
+                      " batch translations from OpenAI response";
     return out;
 }
 
@@ -701,6 +1021,93 @@ TranslationProtocolParseResult parseYoudaoResponseJson(std::string_view bodyUtf8
     return out;
 }
 
+BatchTranslationProtocolParseResult parseYoudaoBatchResponseJson(std::string_view bodyUtf8,
+                                                                 std::size_t expectedCount) {
+    BatchTranslationProtocolParseResult out;
+    if (expectedCount == 0) {
+        out.errorDetail = "Expected count must be positive";
+        return out;
+    }
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        QByteArray(bodyUtf8.data(), static_cast<qsizetype>(bodyUtf8.size())), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        out.errorDetail = sanitizeProtocolErrorSnippet(bodyUtf8);
+        return out;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonValue codeVal = root.value(QStringLiteral("errorCode"));
+    const QString errorCode = codeVal.isString()
+                                  ? codeVal.toString().trimmed()
+                                  : (codeVal.isDouble() ? QString::number(codeVal.toInt())
+                                                        : QString());
+    if (errorCode != QStringLiteral("0")) {
+        out.providerErrorCode = errorCode.toStdString();
+        out.isAuthError = (errorCode == QStringLiteral("108") ||
+                           errorCode == QStringLiteral("110") ||
+                           errorCode == QStringLiteral("111") ||
+                           errorCode == QStringLiteral("202"));
+        out.isRateLimitError = (errorCode == QStringLiteral("411") ||
+                                errorCode == QStringLiteral("412"));
+        out.errorDetail = out.providerErrorCode.empty()
+                              ? std::string("Invalid Youdao response")
+                              : ("Youdao errorCode " + out.providerErrorCode);
+        return out;
+    }
+
+    const QJsonArray translations = root.value(QStringLiteral("translation")).toArray();
+    if (static_cast<std::size_t>(translations.size()) == expectedCount) {
+        out.translations.reserve(expectedCount);
+        for (qsizetype i = 0; i < translations.size(); ++i) {
+            if (!translations.at(i).isString()) {
+                out.translations.clear();
+                out.errorDetail = "Non-string Youdao batch entry";
+                return out;
+            }
+            out.translations.push_back(
+                trimOuterWhitespaceUtf8(translations.at(i).toString().toStdString()));
+        }
+        out.ok = true;
+        return out;
+    }
+
+    if (translations.size() == 1 && translations.first().isString()) {
+        const std::string raw = translations.first().toString().toStdString();
+        std::vector<std::string> lines;
+        std::size_t start = 0;
+        while (start <= raw.size()) {
+            std::size_t nl = raw.find('\n', start);
+            if (nl == std::string::npos) {
+                nl = raw.size();
+            }
+            std::string_view piece(raw.data() + start, nl - start);
+            if (!piece.empty() && piece.back() == '\r') {
+                piece.remove_suffix(1);
+            }
+            lines.push_back(trimOuterWhitespaceUtf8(piece));
+            if (nl == raw.size()) {
+                break;
+            }
+            start = nl + 1U;
+        }
+        // Trim a single trailing empty line if provider appended a final newline.
+        if (lines.size() == expectedCount + 1U && lines.back().empty()) {
+            lines.pop_back();
+        }
+        if (lines.size() == expectedCount) {
+            out.translations = std::move(lines);
+            out.ok = true;
+            return out;
+        }
+    }
+
+    out.errorDetail = "Youdao batch line count mismatch (expected " +
+                      std::to_string(expectedCount) + ")";
+    return out;
+}
+
 std::string buildBaiduSignPlaintext(std::string_view appId,
                                     std::string_view rawSourceTextUtf8,
                                     std::string_view salt,
@@ -815,6 +1222,72 @@ TranslationProtocolParseResult parseBaiduResponseJson(std::string_view bodyUtf8)
     return out;
 }
 
+BatchTranslationProtocolParseResult parseBaiduBatchResponseJson(std::string_view bodyUtf8,
+                                                                std::size_t expectedCount) {
+    BatchTranslationProtocolParseResult out;
+    if (expectedCount == 0) {
+        out.errorDetail = "Expected count must be positive";
+        return out;
+    }
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        QByteArray(bodyUtf8.data(), static_cast<qsizetype>(bodyUtf8.size())), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        out.errorDetail = sanitizeProtocolErrorSnippet(bodyUtf8);
+        return out;
+    }
+
+    const QJsonObject root = doc.object();
+    if (root.contains(QStringLiteral("error_code"))) {
+        const QJsonValue codeVal = root.value(QStringLiteral("error_code"));
+        const QString code = codeVal.isString()
+                                 ? codeVal.toString().trimmed()
+                                 : (codeVal.isDouble() ? QString::number(codeVal.toInt())
+                                                       : QString());
+        if (!code.isEmpty() && code != QStringLiteral("52000")) {
+            out.providerErrorCode = code.toStdString();
+            out.isAuthError = (code == QStringLiteral("52003") ||
+                               code == QStringLiteral("54001"));
+            out.isRateLimitError = (code == QStringLiteral("54003") ||
+                                    code == QStringLiteral("54005"));
+            const QString msg = root.value(QStringLiteral("error_msg")).toString().trimmed();
+            out.errorDetail = !msg.isEmpty()
+                                  ? sanitizeProtocolErrorSnippet(
+                                        code.toStdString() + ": " + msg.toStdString())
+                                  : ("Baidu error_code " + out.providerErrorCode);
+            return out;
+        }
+    }
+
+    const QJsonArray results = root.value(QStringLiteral("trans_result")).toArray();
+    if (static_cast<std::size_t>(results.size()) != expectedCount) {
+        out.errorDetail = "Baidu batch trans_result count mismatch (expected " +
+                          std::to_string(expectedCount) + ", got " +
+                          std::to_string(results.size()) + ")";
+        return out;
+    }
+
+    out.translations.reserve(expectedCount);
+    for (qsizetype i = 0; i < results.size(); ++i) {
+        if (!results.at(i).isObject()) {
+            out.translations.clear();
+            out.errorDetail = "Malformed Baidu trans_result item";
+            return out;
+        }
+        const QJsonValue dstVal = results.at(i).toObject().value(QStringLiteral("dst"));
+        if (!dstVal.isString()) {
+            out.translations.clear();
+            out.errorDetail = "Missing dst in Baidu trans_result";
+            return out;
+        }
+        out.translations.push_back(trimOuterWhitespaceUtf8(dstVal.toString().toStdString()));
+    }
+
+    out.ok = true;
+    return out;
+}
+
 std::string resolveDeepLEndpointUrl(std::string_view authKey) {
     const std::string_view trimmed = trimAscii(authKey);
     if (endsWithIgnoreCase(trimmed, ":fx")) {
@@ -895,6 +1368,71 @@ TranslationProtocolParseResult parseDeepLResponseJson(std::string_view bodyUtf8)
     if (out.translatedText.empty()) {
         out.errorDetail = "Empty DeepL translation";
         return out;
+    }
+
+    out.ok = true;
+    return out;
+}
+
+std::string buildDeepLBatchRequestJson(std::span<const std::string> sourceBlocks,
+                                       TranslationTargetLanguage effectiveTarget) {
+    QJsonArray texts;
+    for (const auto& block : sourceBlocks) {
+        texts.append(QString::fromUtf8(block.data(), static_cast<qsizetype>(block.size())));
+    }
+
+    const std::string_view langCode = deepLTargetLanguageCode(effectiveTarget);
+    QJsonObject root;
+    root.insert(QStringLiteral("text"), texts);
+    root.insert(QStringLiteral("target_lang"),
+                QString::fromLatin1(langCode.data(), static_cast<qsizetype>(langCode.size())));
+
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return std::string(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+}
+
+BatchTranslationProtocolParseResult parseDeepLBatchResponseJson(std::string_view bodyUtf8,
+                                                                std::size_t expectedCount) {
+    BatchTranslationProtocolParseResult out;
+    if (expectedCount == 0) {
+        out.errorDetail = "Expected count must be positive";
+        return out;
+    }
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        QByteArray(bodyUtf8.data(), static_cast<qsizetype>(bodyUtf8.size())), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        out.errorDetail = sanitizeProtocolErrorSnippet(bodyUtf8);
+        return out;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonArray translations = root.value(QStringLiteral("translations")).toArray();
+    if (static_cast<std::size_t>(translations.size()) != expectedCount) {
+        const QString msg = root.value(QStringLiteral("message")).toString().trimmed();
+        out.errorDetail = !msg.isEmpty()
+                              ? sanitizeProtocolErrorSnippet(msg.toStdString())
+                              : ("DeepL batch count mismatch (expected " +
+                                 std::to_string(expectedCount) + ", got " +
+                                 std::to_string(translations.size()) + ")");
+        return out;
+    }
+
+    out.translations.reserve(expectedCount);
+    for (qsizetype i = 0; i < translations.size(); ++i) {
+        if (!translations.at(i).isObject()) {
+            out.translations.clear();
+            out.errorDetail = "Malformed DeepL translation item";
+            return out;
+        }
+        const QJsonValue textVal = translations.at(i).toObject().value(QStringLiteral("text"));
+        if (!textVal.isString()) {
+            out.translations.clear();
+            out.errorDetail = "Missing text in DeepL batch item";
+            return out;
+        }
+        out.translations.push_back(trimOuterWhitespaceUtf8(textVal.toString().toStdString()));
     }
 
     out.ok = true;

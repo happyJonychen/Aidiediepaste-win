@@ -1765,6 +1765,43 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
     brushLayout->addWidget(mosaicBrushValueReadout_);
     root->addWidget(mosaicBrushGroup_);
 
+    // 7. Eraser diameter presets (S / M / L = 12 / 20 / 36 logical px) + live N px readout
+    eraserSizeGroup_ = makeTransparentGroup(this);
+    auto* eraserLayout = new QHBoxLayout(eraserSizeGroup_);
+    eraserLayout->setContentsMargins(0, 0, 0, 0);
+    eraserLayout->setSpacing(4);
+    eraserSizeSectionLabel_ = new StyleSectionLabel(
+        localization_.tr(core::TextKey::StyleSectionEraserSize), eraserSizeGroup_);
+    eraserLayout->addWidget(eraserSizeSectionLabel_);
+
+    const std::array<std::pair<int, const char*>, 3> kEraserSizes = {
+        std::pair{12, "S"},
+        std::pair{20, "M"},
+        std::pair{36, "L"},
+    };
+    for (const auto& [ew, label] : kEraserSizes) {
+        auto* btn = new StyleOptionButton(QString::fromLatin1(label), eraserSizeGroup_);
+        connect(btn, &QAbstractButton::clicked, this, [this, ew]() {
+            selectedEraserWidth_ = ew;
+            updateOptionStates();
+            emit eraserWidthSelected(ew);
+        });
+        const QString tip = localization_.tr(core::TextKey::StyleEraserSizeTooltip).arg(ew);
+        btn->setAccessibleName(tip);
+        registerTooltipTarget(btn, tip);
+        eraserLayout->addWidget(btn);
+        eraserSizeButtons_.push_back({ew, btn});
+    }
+    eraserSizeValueReadout_ = new StyleValueReadout(selectedEraserWidth_, eraserSizeGroup_);
+    {
+        const QString readoutTip =
+            localization_.tr(core::TextKey::StyleEraserSizeReadoutTooltip).arg(selectedEraserWidth_);
+        eraserSizeValueReadout_->setAccessibleName(readoutTip);
+        registerTooltipTarget(eraserSizeValueReadout_, readoutTip);
+    }
+    eraserLayout->addWidget(eraserSizeValueReadout_);
+    root->addWidget(eraserSizeGroup_);
+
     connect(&localization_,
             &LocalizationManager::languageChanged,
             this,
@@ -1857,6 +1894,7 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
                                tool == core::AnnotationTool::Brush);
     const bool isText = (tool == core::AnnotationTool::Text);
     const bool isMosaic = (tool == core::AnnotationTool::Mosaic);
+    const bool isEraser = (tool == core::AnnotationTool::Eraser);
 
     arrowPresetGroup_->setVisible(isArrow);
     colorGroup_->setVisible(isStrokeTool || isText);
@@ -1866,6 +1904,7 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
     mosaicShapeGroup_->setVisible(isMosaic);
     mosaicBlockGroup_->setVisible(isMosaic);
     mosaicBrushGroup_->setVisible(isMosaic && selectedMosaicShape_ == core::MosaicShape::Brush);
+    eraserSizeGroup_->setVisible(isEraser);
 
     updateSwatchStates();
     updateOptionStates();
@@ -2225,6 +2264,11 @@ void AnnotationStyleBar::setSelectedMosaicBrushWidth(int brushWidthLogicalPx) {
     updateOptionStates();
 }
 
+void AnnotationStyleBar::setSelectedEraserWidth(int widthLogicalPx) {
+    selectedEraserWidth_ = core::clampEraserDiameter(widthLogicalPx);
+    updateOptionStates();
+}
+
 void AnnotationStyleBar::updateSwatchStates() {
     for (const auto& entry : colorSwatches_) {
         if (auto* btn = static_cast<StyleSwatchButton*>(entry.button)) {
@@ -2284,6 +2328,20 @@ void AnnotationStyleBar::updateOptionStates() {
     setBtnActive(brushModeBtn_, selectedMosaicShape_ == core::MosaicShape::Brush);
     setBtnActive(rectModeBtn_, selectedMosaicShape_ == core::MosaicShape::Rect);
 
+    bool eraserMatchesPreset = false;
+    for (const auto& entry : eraserSizeButtons_) {
+        const bool match = (entry.value == selectedEraserWidth_);
+        setBtnActive(entry.button, match);
+        eraserMatchesPreset = eraserMatchesPreset || match;
+    }
+    if (auto* readout = static_cast<StyleValueReadout*>(eraserSizeValueReadout_)) {
+        readout->setValuePx(selectedEraserWidth_, !eraserMatchesPreset);
+        const QString tip =
+            localization_.tr(core::TextKey::StyleEraserSizeReadoutTooltip).arg(selectedEraserWidth_);
+        readout->setAccessibleName(tip);
+        updateTooltipText(readout, tip);
+    }
+
     if (auto* trigger = static_cast<ArrowPresetTriggerButton*>(arrowPresetTrigger_)) {
         trigger->setPreset(selectedArrowLinePreset_);
         trigger->refreshAccessibleName();
@@ -2327,6 +2385,9 @@ void AnnotationStyleBar::retranslateUi() {
     }
     if (auto* lbl = static_cast<StyleSectionLabel*>(brushWidthSectionLabel_)) {
         lbl->setText(localization_.tr(core::TextKey::StyleSectionWidth));
+    }
+    if (auto* lbl = static_cast<StyleSectionLabel*>(eraserSizeSectionLabel_)) {
+        lbl->setText(localization_.tr(core::TextKey::StyleSectionEraserSize));
     }
 
     for (const auto& entry : colorSwatches_) {
@@ -2381,6 +2442,14 @@ void AnnotationStyleBar::retranslateUi() {
         if (entry.button != nullptr) {
             const QString tip =
                 localization_.tr(core::TextKey::StyleBrushWidthTooltip).arg(entry.value);
+            entry.button->setAccessibleName(tip);
+            updateTooltipText(entry.button, tip);
+        }
+    }
+    for (const auto& entry : eraserSizeButtons_) {
+        if (entry.button != nullptr) {
+            const QString tip =
+                localization_.tr(core::TextKey::StyleEraserSizeTooltip).arg(entry.value);
             entry.button->setAccessibleName(tip);
             updateTooltipText(entry.button, tip);
         }

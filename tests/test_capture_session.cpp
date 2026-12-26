@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -789,6 +790,170 @@ bool testThreeMonitorMixedDpiMatchingAndCaptureSession() {
     return ok;
 }
 
+bool testSubElementRetryAndFallback() {
+    constexpr std::uintptr_t hwnd = 1;
+    constexpr std::uintptr_t other = 2;
+    constexpr PhysicalRect bounds{0, 0, 1000, 800};
+    constexpr PhysicalRect list{100, 100, 800, 600};
+    constexpr PhysicalRect group{100, 100, 800, 300};
+    constexpr PhysicalRect row{100, 118, 800, 32};
+    constexpr PhysicalPoint pt{250, 135};
+    const std::vector<WindowCandidate> candidates{
+        {hwnd, bounds}, {other, {-1000, 0, 900, 800}},
+    };
+    CaptureSession session;
+    bool ok = expect(session.beginCapture() && session.onMonitorsCaptured(makeMixedDpiMonitors()),
+                     "Retry fixture must enter Selecting");
+    session.setWindowCandidates(candidates);
+
+    // A cold root timeout can have neither Win32 nor UIA hits.
+    SubElementScan empty(bounds, pt);
+    empty.markIncomplete();
+    session.mergeSubElementScan(hwnd, pt, std::move(empty).finish(bounds));
+    ok &= expect(session.hasSubElementsForWindow(hwnd) && session.needsSubElementProbe(hwnd, pt),
+                 "An empty timeout spends the initial attempt but allows a warm retry");
+    session.mergeSubElementScan(hwnd, pt, {.subRects = {list},
+                                            .resolvedRects = {list, bounds},
+                                            .status = SubElementScanStatus::Incomplete});
+    session.updateHoverWindow(pt);
+    ok &= expect(session.hoveredWindowRect() == bounds && !session.needsSubElementProbe(hwnd, pt),
+                 "Second timeout must stop chaining and restore the DWM hit");
+    ok &= expect(!session.needsSubElementProbe(hwnd, {257, 135}) &&
+                     session.needsSubElementProbe(hwnd, {258, 135}),
+                 "Jitter must not restart retries, but eight physical pixels must");
+    ok &= expect(session.needsSubElementProbe(other, {-500, 100}),
+                 "A paused hover must never block a different HWND");
+    session.updateHoverWindow({-500, 100});
+    session.updateHoverWindow(pt);
+    ok &= expect(session.needsSubElementProbe(hwnd, pt),
+                 "Returning from another window must re-arm the original point");
+
+    session.mergeSubElementsForWindow(hwnd, {list, group, row}, {row});
+    const PhysicalPoint whitespace{250, 325};
+    const PhysicalRect tentative{120, 300, 550, 70};
+    const auto partial = [&]() {
+        return SubElementScanResult{.subRects = {list, group, row, tentative},
+                                    .resolvedRects = {group, tentative},
+                                    .status = SubElementScanStatus::Incomplete};
+    };
+    session.mergeSubElementScan(hwnd, whitespace, partial());
+    session.updateHoverWindow(whitespace);
+    ok &= expect(session.hoveredWindowRect() == tentative &&
+                     session.needsSubElementProbe(hwnd, whitespace),
+                 "Partial descendants can preview without suppressing the retry");
+    session.mergeSubElementScan(hwnd, whitespace, partial());
+    session.updateHoverWindow(whitespace);
+    ok &= expect(session.hoveredWindowRect() == group &&
+                     !session.needsSubElementProbe(hwnd, whitespace),
+                 "Dropping tentative geometry must preserve a previously complete group");
+    ok &= expect(session.needsSubElementProbe(hwnd, {250, 350}),
+                 "A retry pause must not resolve the entire group");
+    session.updateHoverWindow(pt);
+    ok &= expect(session.hoveredWindowRect() == row && !session.needsSubElementProbe(hwnd, pt),
+                 "Overlapping partial hits must not remove a confirmed row or its resolution");
+
+    session.mergeSubElementScan(hwnd, whitespace, {.subRects = {tentative},
+                                                    .status = SubElementScanStatus::Unavailable});
+    session.updateHoverWindow(pt);
+    ok &= expect(session.hoveredWindowRect() == bounds && !session.needsSubElementProbe(hwnd, pt) &&
+                     !session.needsSubElementProbe(hwnd, whitespace),
+                 "Denial must suppress both cached and newly enumerated child HWNDs");
+    session.setSubElementsForWindow(hwnd, {list});
+    ok &= expect(session.needsSubElementProbe(hwnd, pt), "Replacement clears terminal state");
+
+    session.setWindowCandidates(candidates);
+    for (int i = 0; i < kMaxSubElementProbesPerWindow; ++i) {
+        const PhysicalPoint moved{200 + i * 10, 135};
+        ok &= expect(session.needsSubElementProbe(hwnd, moved), "Expected remaining probe budget");
+        session.mergeSubElementScan(hwnd, moved, {.status = SubElementScanStatus::Incomplete});
+    }
+    ok &= expect(!session.needsSubElementProbe(hwnd, {600, 135}),
+                 "Repeated movement must not bypass the per-window limit");
+    session.cancel();
+    ok &= expect(session.beginCapture() && session.onMonitorsCaptured(makeMixedDpiMonitors()),
+                 "A new F1 must start a fresh session");
+    session.setWindowCandidates(candidates);
+    ok &= expect(!session.hasSubElementsForWindow(hwnd) && session.needsSubElementProbe(hwnd, pt),
+                 "A new capture must start with the full initial budget");
+    return ok;
+}
+
+bool testSubElementCoverageLimits() {
+    constexpr PhysicalRect bounds{0, 0, 1000, 6000};
+    constexpr PhysicalRect border{1, 1, 998, 5998};
+    constexpr PhysicalPoint pt{250, 5135};
+    bool ok = true;
+    for (const bool pending : {false, true}) {
+        SubElementScan scan(bounds, pt);
+        for (int i = 0; i < kMaxSubElementExpandedNodes; ++i) {
+            ok &= expect(scan.beginExpansion(), "All 64 expansions are usable");
+            scan.finishExpansion(bounds);
+        }
+        if (pending) {
+            ok &= expect(!scan.beginExpansion(), "A waiting 65th node must truncate the scan");
+        }
+        const auto result = std::move(scan).finish(border);
+        const bool settled = std::find(result.resolvedRects.begin(), result.resolvedRects.end(),
+                                       border) != result.resolvedRects.end();
+        ok &= expect(pending ? result.status == SubElementScanStatus::Incomplete &&
+                                   result.resolvedRects.empty()
+                             : result.status == SubElementScanStatus::Complete && settled,
+                     "Only a drained traversal may settle the one-pixel border");
+    }
+
+    SubElementScan late(bounds, pt);
+    ok &= expect(late.beginExpansion(), "Late root read");
+    late.finishExpansion(bounds);
+    late.markIncomplete();
+    ok &= expect(std::move(late).finish(border).resolvedRects.empty(),
+                 "A late last provider call must invalidate earlier resolutions");
+
+    SubElementScan deep(bounds, pt);
+    ok &= expect(deep.beginExpansion(), "Depth limit fixture");
+    const SubElementNodeInput pane{.rawBounds = {1, 1, 999, 5999}, .hasValidBounds = true};
+    ok &= expect(!deep.inspectChild(pane, kMaxSubElementDepth).descendChildren &&
+                     std::move(deep).finish(border).status == SubElementScanStatus::Incomplete,
+                 "A depth-limited visible container is not a confirmed leaf");
+
+    SubElementScan wrappers(bounds, pt);
+    ok &= expect(wrappers.beginExpansion(), "Wrapper limit fixture");
+    for (int i = 0; i < kMaxEmptyWrapperDescentsPerNode; ++i) {
+        ok &= expect(wrappers.inspectChild({}, 1).descendChildren, "Allowed empty wrapper");
+    }
+    ok &= expect(!wrappers.inspectChild({}, 1).descendChildren &&
+                     std::move(wrappers).finish(bounds).status == SubElementScanStatus::Incomplete,
+                 "A dropped ninth wrapper must prevent blanket resolution");
+
+    // The 513th row is omitted. The 514th is under the cursor and must survive
+    // both the recording cap and cleanup after a subsequent empty timeout.
+    SubElementScan large(bounds, pt);
+    ok &= expect(large.beginExpansion(), "Large folder fixture");
+    for (int i = 0; i < kMaxSubElementRecordedRects + 2; ++i) {
+        const double y = i * 10.0;
+        (void)large.inspectChild({.rawBounds = {100, y, 900, y + 10.0},
+                                  .hasValidBounds = true,
+                                  .uiaControlTypeId = 50007, .frameworkId = "DirectUI"}, 1);
+    }
+    large.finishExpansion(bounds);
+    auto result = std::move(large).finish(bounds);
+    ok &= expect(result.status == SubElementScanStatus::Incomplete && result.resolvedRects.empty() &&
+                     result.subRects.size() == 513U,
+                 "A dropped sibling must prevent resolving the list and preserve the cursor hit");
+    CaptureSession session;
+    ok &= expect(session.beginCapture() && session.onMonitorsCaptured({
+                     MonitorDescriptor{.physicalBounds = bounds, .devicePixelRatio = 1.0}}),
+                 "Large folder session");
+    session.setWindowCandidates({{1, bounds}});
+    session.mergeSubElementScan(1, pt, std::move(result));
+    session.mergeSubElementScan(1, pt, {.status = SubElementScanStatus::Incomplete});
+    session.updateHoverWindow(pt);
+    ok &= expect(session.hoveredWindowRect() == PhysicalRect{100, 5130, 800, 10} &&
+                     !session.needsSubElementProbe(1, pt) &&
+                     session.needsSubElementProbe(1, {250, 5125}),
+                 "Keep the overflow row visible, pause this point and allow the omitted sibling");
+    return ok;
+}
+
 bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
     bool ok = true;
 
@@ -913,10 +1078,12 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
 
     root.children.push_back(std::move(shellTab));
 
-    // Helper simulating WinSubElementDetector's exact point-pruned traversal using evaluateSubElementNode.
+    // Only the tree and interruption point are simulated. Coverage decisions
+    // and resolution use the production accumulator.
     const auto runSimulatedProbe = [&](PhysicalPoint cursorPt,
                                        PhysicalRect probeTargetRect,
-                                       int& outExpandedNodes) {
+                                       int& outExpandedNodes,
+                                       int stopAfter = kMaxSubElementExpandedNodes) {
         struct QItem {
             const FakeUiaNode* node = nullptr;
             int depth = 0;
@@ -926,13 +1093,16 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
         std::deque<QItem> emptyQ;
         primaryQ.push_back({&root, 0, winBounds});
 
-        std::vector<RawSubElementRect> rawRects;
-        std::vector<PhysicalRect> resolvedRects;
+        SubElementScan scan(winBounds, cursorPt);
         outExpandedNodes = 0;
-        int recorded = 0;
-
-        while ((!primaryQ.empty() || !emptyQ.empty()) &&
-               outExpandedNodes < kMaxSubElementExpandedNodes) {
+        while (!primaryQ.empty() || !emptyQ.empty()) {
+            if (outExpandedNodes == stopAfter) {
+                scan.markIncomplete();
+                break;
+            }
+            if (!scan.beginExpansion()) {
+                break;
+            }
             QItem cur;
             if (!primaryQ.empty()) {
                 cur = primaryQ.front();
@@ -943,7 +1113,6 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
             }
             ++outExpandedNodes;
 
-            int emptyEnqueued = 0;
             for (const FakeUiaNode& child : cur.node->children) {
                 const SubElementNodeInput in{
                     .rawBounds = child.bounds,
@@ -952,53 +1121,15 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
                     .uiaControlTypeId = child.controlType,
                     .frameworkId = child.framework,
                 };
-                const SubElementNodeDecision d =
-                    evaluateSubElementNode(in, winBounds, cursorPt);
-                if (d.recordRect && (recorded < kMaxSubElementRecordedRects || d.containsCursor)) {
-                    rawRects.push_back(child.bounds);
-                    ++recorded;
-                    if (d.markResolved) {
-                        resolvedRects.push_back(d.clippedRect);
-                    }
-                }
-                if (d.descendChildren) {
-                    if (cur.depth + 1 < kMaxSubElementDepth) {
-                        if (d.isEmptyWrapper) {
-                            if (emptyEnqueued < kMaxEmptyWrapperDescentsPerNode) {
-                                emptyQ.push_back({&child, cur.depth + 1, {}});
-                                ++emptyEnqueued;
-                            }
-                        } else {
-                            primaryQ.push_back({&child, cur.depth + 1, d.clippedRect});
-                        }
-                    } else if (d.recordRect) {
-                        resolvedRects.push_back(d.clippedRect);
-                    }
+                const auto decision = scan.inspectChild(in, cur.depth + 1);
+                if (decision.descendChildren) {
+                    auto& queue = decision.isEmptyWrapper ? emptyQ : primaryQ;
+                    queue.push_back({&child, cur.depth + 1, decision.clippedRect});
                 }
             }
-            if (!cur.clippedRect.isEmpty()) {
-                resolvedRects.push_back(cur.clippedRect);
-            }
+            scan.finishExpansion(cur.clippedRect);
         }
-
-        auto subRects = sanitizeSubElementRects(rawRects, winBounds);
-
-        // Safeguard 2: mark probeTargetRect resolved if completed normally without smaller unresolved rect.
-        if (outExpandedNodes < kMaxSubElementExpandedNodes && !probeTargetRect.isEmpty()) {
-            bool hasSmallerUnresolved = false;
-            for (const auto& c : subRects) {
-                if (c.area() < probeTargetRect.area() && c.contains(cursorPt) &&
-                    std::find(resolvedRects.begin(), resolvedRects.end(), c) == resolvedRects.end()) {
-                    hasSmallerUnresolved = true;
-                    break;
-                }
-            }
-            if (!hasSmallerUnresolved) {
-                resolvedRects.push_back(probeTargetRect);
-            }
-        }
-
-        return std::pair{std::move(subRects), std::move(resolvedRects)};
+        return std::move(scan).finish(probeTargetRect);
     };
 
     // Setup CaptureSession on negative-X monitor with Explorer window + elevated UIPI window.
@@ -1033,13 +1164,26 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
     const PhysicalPoint ptFile1C{-3200, 275};
     ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptFile1C),
                  "Unprobed Explorer window must request initial probe");
+    // Depth 5 has just queued depth 6. Both wrappers and UIItemsView share fileListRect.
+    int coldExpanded = 0;
+    auto cold = runSimulatedProbe(ptFile1C, winBounds, coldExpanded, 6);
+    ok &= expect(cold.status == SubElementScanStatus::Incomplete && cold.resolvedRects.empty(),
+                 "No parent resolutions may escape a truncated scan");
+    // Even stale resolutions from a provider must be ignored on incomplete results.
+    cold.resolvedRects = {winBounds, fileListRect};
+    session.mergeSubElementScan(kExplorerHwnd, ptFile1C, std::move(cold));
+    ok &= expect(coldExpanded == 6 && session.updateHoverWindow(ptFile1C) &&
+                     session.hoveredWindowRect() == fileListRect,
+                 "Cold probe must stop on the list before reaching any row");
+    ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptFile1C),
+                 "Partial traversal of equal-sized Explorer wrappers must allow a stationary retry");
     int expanded1 = 0;
-    auto [subs1, res1] = runSimulatedProbe(
+    auto first = runSimulatedProbe(
         ptFile1C, session.subElementProbeTargetRect(kExplorerHwnd, ptFile1C), expanded1);
     ok &= expect(expanded1 < 25,
                  "Point-pruned probe must visit < 25 nodes despite 350 NavPane + 60 toolbar siblings");
 
-    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subs1), std::move(res1));
+    session.mergeSubElementScan(kExplorerHwnd, ptFile1C, std::move(first));
     ok &= expect(session.updateHoverWindow(ptFile1C), "Hover must update after merge");
     ok &= expect(session.hoveredWindowRect() == file1C,
                  "Depth-9 File Explorer UIItem file1C (past empty offscreen wrapper) must be highlighted, not whole file list");
@@ -1065,8 +1209,8 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
     ok &= expect(session.subElementProbeTargetRect(kExplorerHwnd, ptFile2A) == group2Rect,
                  "Incremental probe target for Group 2 must be group2Rect");
     int expanded2 = 0;
-    auto [subs2, res2] = runSimulatedProbe(ptFile2A, group2Rect, expanded2);
-    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subs2), std::move(res2));
+    session.mergeSubElementScan(kExplorerHwnd, ptFile2A,
+                                runSimulatedProbe(ptFile2A, group2Rect, expanded2));
     ok &= expect(session.updateHoverWindow(ptFile2A) && session.hoveredWindowRect() == file2A,
                  "Incremental probe 2 must highlight individual file2A inside Group 2");
     ok &= expect(!session.needsSubElementProbe(kExplorerHwnd, ptFile2A),
@@ -1082,9 +1226,8 @@ bool testPointPrunedDeepExplorerSubElementsAndIncrementalProbing() {
     ok &= expect(session.needsSubElementProbe(kExplorerHwnd, ptEmptySpace),
                  "Unresolved 1-px smaller border rect probes once");
     int expandedEmpty = 0;
-    auto [subsEmpty, resEmpty] =
-        runSimulatedProbe(ptEmptySpace, shellDefView1PxSmaller, expandedEmpty);
-    session.mergeSubElementsForWindow(kExplorerHwnd, std::move(subsEmpty), std::move(resEmpty));
+    session.mergeSubElementScan(kExplorerHwnd, ptEmptySpace,
+                                runSimulatedProbe(ptEmptySpace, shellDefView1PxSmaller, expandedEmpty));
     ok &= expect(!session.needsSubElementProbe(kExplorerHwnd, ptEmptySpace),
                  "Safeguard 2: normal probe finding no smaller unresolved rect must mark 1-px border rect resolved (0 redundant re-probes)");
 
@@ -1116,6 +1259,8 @@ int main(int argc, char* argv[]) {
     allPassed &= testHoverHierarchyTabCyclingAndReset();
     allPassed &= testInterItemSeamBridgingPreventsExplorerListFlicker();
     allPassed &= testThreeMonitorMixedDpiMatchingAndCaptureSession();
+    allPassed &= testSubElementRetryAndFallback();
+    allPassed &= testSubElementCoverageLimits();
     allPassed &= testPointPrunedDeepExplorerSubElementsAndIncrementalProbing();
 
     if (!allPassed) {

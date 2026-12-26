@@ -2,6 +2,7 @@
 
 #include "core/ocr/CtcDecoder.h"
 #include "core/ocr/DbNetPostProcessor.h"
+#include "core/ocr/OcrOverlayLayout.h"
 #include "core/ocr/OcrTextPostProcessor.h"
 
 #include <windows.h>
@@ -1052,6 +1053,7 @@ void RapidOcrService::workerLoop() {
 
         const auto lines = core::groupAndSortTextBoxes(std::move(boxes));
         std::string fullText;
+        std::vector<core::OcrTextLineBox> allTextLines;
         bool recFailed = false;
 
         for (const auto& lineBoxes : lines) {
@@ -1061,7 +1063,9 @@ void RapidOcrService::workerLoop() {
 
             std::vector<std::string> segments;
             std::vector<int> gaps;
+            std::vector<core::OcrTextLineBox> rowBoxes;
             segments.reserve(lineBoxes.size());
+            rowBoxes.reserve(lineBoxes.size());
             if (lineBoxes.size() > 1U) {
                 gaps.reserve(lineBoxes.size() - 1U);
             }
@@ -1080,6 +1084,19 @@ void RapidOcrService::workerLoop() {
                     break;
                 }
                 if (!decoded.text.empty()) {
+                    // Map padded coordinates (including tiny-crop fallback) strictly back to
+                    // original unscaled input QImage bounds [0..origW) x [0..origH).
+                    const int ox1 = std::clamp(box.left() - kQuietBorderPx, 0, origW);
+                    const int oy1 = std::clamp(box.top() - kQuietBorderPx, 0, origH);
+                    const int ox2 = std::clamp(box.right() - kQuietBorderPx, 0, origW);
+                    const int oy2 = std::clamp(box.bottom() - kQuietBorderPx, 0, origH);
+                    if (ox2 > ox1 && oy2 > oy1) {
+                        rowBoxes.push_back(core::OcrTextLineBox{
+                            .bounds = {ox1, oy1, ox2 - ox1, oy2 - oy1},
+                            .text = decoded.text,
+                        });
+                    }
+
                     if (prevKeptBox != nullptr) {
                         gaps.push_back(std::max(0, box.left() - prevKeptBox->right()));
                     }
@@ -1091,6 +1108,13 @@ void RapidOcrService::workerLoop() {
 
             if (recFailed || isCancelled()) {
                 break;
+            }
+
+            if (!rowBoxes.empty()) {
+                auto mergedRow = core::mergeAdjacentRowBoxes(rowBoxes);
+                for (auto& mergedBox : mergedRow) {
+                    allTextLines.push_back(std::move(mergedBox));
+                }
             }
 
             if (!segments.empty()) {
@@ -1120,6 +1144,7 @@ void RapidOcrService::workerLoop() {
             result.errorKind = OcrErrorKind::None;
             result.usedLanguageTag = "auto";
             result.recognizedText = std::move(fullText);
+            result.textLines = std::move(allTextLines);
         }
 
         deliverOutcome(std::move(result));

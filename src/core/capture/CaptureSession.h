@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/capture/GeometryTypes.h"
+#include "core/capture/SubElementFilter.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -68,6 +69,9 @@ public:
     void mergeSubElementsForWindow(std::uintptr_t nativeHandle,
                                    std::vector<PhysicalRect> rects,
                                    std::vector<PhysicalRect> resolvedRects = {});
+    void mergeSubElementScan(std::uintptr_t nativeHandle,
+                             PhysicalPoint probePoint,
+                             SubElementScanResult result);
     [[nodiscard]] bool hasSubElementsForWindow(std::uintptr_t nativeHandle) const noexcept;
     [[nodiscard]] bool needsSubElementProbe(std::uintptr_t nativeHandle,
                                             PhysicalPoint pt) const noexcept;
@@ -108,13 +112,33 @@ private:
     [[nodiscard]] PhysicalPoint clampPoint(PhysicalPoint pt) const noexcept;
     [[nodiscard]] PhysicalPoint handleCenter(ResizeHandle handle) const noexcept;
     void clearHoverState() noexcept;
+    [[nodiscard]] bool sameRetryHover(std::uintptr_t nativeHandle, PhysicalPoint pt) const noexcept;
+
+    struct WindowSubElements {
+        // Retain complete discoveries and positive leaf hits independently of
+        // the short-lived preview used while retrying an interrupted traversal.
+        std::vector<PhysicalRect> retained;
+        std::vector<PhysicalRect> preview;
+        std::vector<PhysicalRect> resolved;
+        int probes = 0;
+        bool unavailable = false;
+
+        [[nodiscard]] const std::vector<PhysicalRect>& visible() const noexcept {
+            return preview.empty() ? retained : preview;
+        }
+    };
+
+    struct RetryHover {
+        std::uintptr_t nativeHandle;
+        PhysicalPoint anchor;
+        bool paused;
+    };
 
     CaptureState state_ = CaptureState::Idle;
     std::vector<MonitorDescriptor> monitors_;
     std::vector<WindowCandidate> windowCandidates_;
-    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>> subElementsByWindow_;
-    std::unordered_map<std::uintptr_t, std::vector<PhysicalRect>> resolvedSubElementsByWindow_;
-    std::unordered_map<std::uintptr_t, int> subElementProbeCountsByWindow_;
+    std::unordered_map<std::uintptr_t, WindowSubElements> subElementsByWindow_;
+    std::optional<RetryHover> retryHover_;
     PhysicalRect virtualBounds_;
     PhysicalRect selection_;
     std::optional<PhysicalRect> hoveredWindowRect_;

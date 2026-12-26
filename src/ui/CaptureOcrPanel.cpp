@@ -28,6 +28,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -37,9 +38,9 @@
 namespace aidiediepaste::ui {
 namespace {
 
-constexpr int kCompactPanelWidthPx = 324;
+constexpr int kCompactPanelWidthPx = 368;
 constexpr int kCompactPanelHeightPx = 312;
-constexpr int kExpandedPanelWidthPx = 356;
+constexpr int kExpandedPanelWidthPx = 384;
 constexpr int kExpandedPanelHeightPx = 472;
 constexpr int kHeaderIconButtonSize = 26;
 constexpr int kCopiedFeedbackDurationMs = 2200;
@@ -375,6 +376,46 @@ CaptureOcrPanel::CaptureOcrPanel(LocalizationManager& localization,
             &CaptureOcrPanel::onTranslateButtonClicked);
     translateBar->addWidget(translateButton_, 0, Qt::AlignRight);
 
+    overlayButton_ = new QPushButton(this);
+    overlayButton_->setCheckable(true);
+    overlayButton_->setCursor(Qt::PointingHandCursor);
+    overlayButton_->setFocusPolicy(Qt::NoFocus);
+    overlayButton_->setFont(toolbar_theme::uiFont(12, QFont::DemiBold));
+    overlayButton_->setFixedHeight(26);
+    overlayButton_->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  background-color: #ECEEFE;"
+        "  color: #312B8A;"
+        "  border: 1px solid #CFD3F8;"
+        "  border-radius: 7px;"
+        "  padding: 0px 10px;"
+        "}"
+        "QPushButton:hover {"
+        "  background-color: #E0E3FD;"
+        "}"
+        "QPushButton:pressed {"
+        "  background-color: #D2D6FA;"
+        "}"
+        "QPushButton:checked {"
+        "  background-color: #2563EB;"
+        "  color: #FFFFFF;"
+        "  border-color: #1D4ED8;"
+        "}"
+        "QPushButton:checked:hover {"
+        "  background-color: #1D4ED8;"
+        "}"
+        "QPushButton:disabled {"
+        "  background-color: #F1F2F8;"
+        "  color: #A0A4BC;"
+        "  border-color: #E5E7F0;"
+        "}"));
+    overlayButton_->installEventFilter(this);
+    connect(overlayButton_,
+            &QPushButton::clicked,
+            this,
+            &CaptureOcrPanel::onOverlayButtonClicked);
+    translateBar->addWidget(overlayButton_, 0, Qt::AlignRight);
+
     root->addLayout(translateBar);
 
     // Expandable Form A Translation Section (hidden until Translate is triggered)
@@ -558,6 +599,7 @@ void CaptureOcrPanel::setRecognizing(bool rapidAvailableHint) {
     activeEngine_ = rapidAvailableHint ? platform::OcrEngineKind::RapidOcr
                                        : platform::OcrEngineKind::WindowsOcr;
     textEdit_->clear();
+    hasOverlayBoxes_ = false;
     clearTranslation(true);
     updateEngineTag();
     updateStatusLabel();
@@ -567,6 +609,7 @@ void CaptureOcrPanel::setRecognizing(bool rapidAvailableHint) {
 void CaptureOcrPanel::setRecognitionResult(const platform::OcrResultData& result) {
     copiedFeedbackTimer_.stop();
     isRecognizing_ = false;
+    hasOverlayBoxes_ = result.ok && !result.textLines.empty();
     if (result.engineKind != platform::OcrEngineKind::None) {
         activeEngine_ = result.engineKind;
     }
@@ -614,6 +657,7 @@ void CaptureOcrPanel::setTargetLanguage(core::TranslationTargetLanguage language
 void CaptureOcrPanel::setTranslating() {
     translationCopiedTimer_.stop();
     isTranslating_ = true;
+    isOverlayTranslating_ = false;
     hasResolvedTarget_ = false;
     lastTranslationError_ = {};
     translationStatusKind_ = TranslationStatusKind::Translating;
@@ -656,6 +700,13 @@ void CaptureOcrPanel::setTranslationResult(const platform::TranslationResult& re
 void CaptureOcrPanel::clearTranslation(bool collapseSection) {
     translationCopiedTimer_.stop();
     isTranslating_ = false;
+    isOverlayTranslating_ = false;
+    overlayActive_ = false;
+    overlayBlockCount_ = 0;
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(false);
+    }
     hasResolvedTarget_ = false;
     translationStatusKind_ = TranslationStatusKind::Idle;
     translationStatusBeforeCopied_ = TranslationStatusKind::Idle;
@@ -666,6 +717,116 @@ void CaptureOcrPanel::clearTranslation(bool collapseSection) {
     if (collapseSection) {
         setTranslationExpanded(false);
     }
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayAvailable(bool available) {
+    hasOverlayBoxes_ = available;
+    if (!available) {
+        overlayActive_ = false;
+        isOverlayTranslating_ = false;
+        if (overlayButton_ != nullptr) {
+            const QSignalBlocker blocker(overlayButton_);
+            overlayButton_->setChecked(false);
+        }
+    }
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayActive(bool active) {
+    overlayActive_ = active;
+    if (!active) {
+        isOverlayTranslating_ = false;
+        if (translationStatusKind_ == TranslationStatusKind::OverlayReady ||
+            translationStatusKind_ == TranslationStatusKind::Translating) {
+            translationStatusKind_ =
+                hasResolvedTarget_ ? TranslationStatusKind::Done : TranslationStatusKind::Idle;
+            translationStatusBeforeCopied_ = translationStatusKind_;
+        }
+    }
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(active);
+    }
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayTranslating() {
+    translationCopiedTimer_.stop();
+    isTranslating_ = false;
+    isOverlayTranslating_ = true;
+    overlayActive_ = true;
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(true);
+    }
+    lastTranslationError_ = {};
+    translationStatusKind_ = TranslationStatusKind::Translating;
+    translationStatusBeforeCopied_ = TranslationStatusKind::Translating;
+    setTranslationExpanded(true);
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayResult(const QString& combinedText,
+                                       core::TranslationTargetLanguage resolvedTarget,
+                                       std::size_t patchCount) {
+    translationCopiedTimer_.stop();
+    isTranslating_ = false;
+    isOverlayTranslating_ = false;
+    overlayActive_ = true;
+    overlayBlockCount_ = patchCount;
+    hasResolvedTarget_ = true;
+    resolvedTargetLanguage_ = resolvedTarget;
+    lastTranslationError_ = {};
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(true);
+    }
+    if (translationEdit_ != nullptr) {
+        translationEdit_->setPlainText(combinedText);
+    }
+    setTranslationExpanded(true);
+    translationStatusKind_ = TranslationStatusKind::OverlayReady;
+    translationStatusBeforeCopied_ = TranslationStatusKind::OverlayReady;
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayError(const platform::TranslationResult& error) {
+    translationCopiedTimer_.stop();
+    isTranslating_ = false;
+    isOverlayTranslating_ = false;
+    overlayActive_ = false;
+    overlayBlockCount_ = 0;
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(false);
+    }
+    setTranslationExpanded(true);
+    lastTranslationError_ = error;
+    translationStatusKind_ = TranslationStatusKind::Error;
+    translationStatusBeforeCopied_ = TranslationStatusKind::Error;
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void CaptureOcrPanel::setOverlayNoRegions() {
+    translationCopiedTimer_.stop();
+    isTranslating_ = false;
+    isOverlayTranslating_ = false;
+    overlayActive_ = false;
+    overlayBlockCount_ = 0;
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(false);
+    }
+    setTranslationExpanded(true);
+    lastTranslationError_ = {};
+    translationStatusKind_ = TranslationStatusKind::NoOverlayRegions;
+    translationStatusBeforeCopied_ = TranslationStatusKind::NoOverlayRegions;
     updateTranslationLabels();
     updateActionButtons();
 }
@@ -737,6 +898,18 @@ bool CaptureOcrPanel::eventFilter(QObject* watched, QEvent* event) {
             } else if (event->type() == QEvent::MouseButtonPress) {
                 tooltip_->dismissImmediately();
             }
+        } else if (watched == overlayButton_ && overlayButton_ != nullptr) {
+            if (event->type() == QEvent::Enter) {
+                if (overlayButton_->isEnabled()) {
+                    tooltip_->requestForWidget(
+                        overlayButton_,
+                        localization_.tr(core::TextKey::TranslationButtonOverlayTooltip));
+                }
+            } else if (event->type() == QEvent::Leave) {
+                tooltip_->leaveHostBar();
+            } else if (event->type() == QEvent::MouseButtonPress) {
+                tooltip_->dismissImmediately();
+            }
         }
     }
     return QWidget::eventFilter(watched, event);
@@ -801,6 +974,14 @@ void CaptureOcrPanel::onTranslateButtonClicked() {
     emit translateRequested(source, targetLanguage_);
 }
 
+void CaptureOcrPanel::onOverlayButtonClicked(bool checked) {
+    if (!hasOverlayBoxes_) {
+        setOverlayActive(false);
+        return;
+    }
+    emit overlayToggled(checked, targetLanguage_);
+}
+
 void CaptureOcrPanel::setTranslationExpanded(bool expanded) {
     if (translationExpanded_ == expanded) {
         return;
@@ -822,14 +1003,21 @@ void CaptureOcrPanel::updateActionButtons() {
         rerecognizeButton_->setEnabled(!isRecognizing_);
     }
     if (translateButton_ != nullptr) {
-        translateButton_->setEnabled(!isRecognizing_ && !isTranslating_ && hasSource);
+        translateButton_->setEnabled(
+            !isRecognizing_ && !isTranslating_ && !isOverlayTranslating_ && hasSource);
         translateButton_->setText(localization_.tr(
             isTranslating_ ? core::TextKey::TranslationButtonTranslating
                            : core::TextKey::TranslationButtonTranslate));
     }
+    if (overlayButton_ != nullptr) {
+        overlayButton_->setEnabled(!isRecognizing_ && !isTranslating_ && hasOverlayBoxes_);
+        overlayButton_->setText(localization_.tr(
+            isOverlayTranslating_ ? core::TextKey::TranslationButtonTranslating
+                                  : core::TextKey::TranslationButtonOverlay));
+    }
     if (copyTranslationButton_ != nullptr) {
         const bool hasTranslated =
-            !isTranslating_ && translationEdit_ != nullptr &&
+            !isTranslating_ && !isOverlayTranslating_ && translationEdit_ != nullptr &&
             !translationEdit_->toPlainText().trimmed().isEmpty();
         copyTranslationButton_->setEnabled(hasTranslated);
     }
@@ -966,11 +1154,26 @@ void CaptureOcrPanel::updateTranslationLabels() {
             QStringLiteral("QLabel { color: #6D708C; background: transparent; }"));
         translationStatusLabel_->setVisible(true);
         return;
+    case TranslationStatusKind::OverlayReady:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusOverlayReady)
+                .arg(static_cast<qulonglong>(overlayBlockCount_)));
+        translationStatusLabel_->setStyleSheet(
+            QStringLiteral("QLabel { color: #16A34A; font-weight: 500; background: transparent; }"));
+        translationStatusLabel_->setVisible(true);
+        return;
     case TranslationStatusKind::Copied:
         translationStatusLabel_->setText(
             localization_.tr(core::TextKey::TranslationStatusCopiedShort));
         translationStatusLabel_->setStyleSheet(
             QStringLiteral("QLabel { color: #16A34A; font-weight: 600; background: transparent; }"));
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::NoOverlayRegions:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationErrNoOverlayRegions));
+        translationStatusLabel_->setStyleSheet(
+            QStringLiteral("QLabel { color: #DC2626; font-weight: 500; background: transparent; }"));
         translationStatusLabel_->setVisible(true);
         return;
     case TranslationStatusKind::Error:
@@ -1000,6 +1203,10 @@ void CaptureOcrPanel::retranslateUi() {
         copyAllButton_->setText(localization_.tr(core::TextKey::OcrButtonCopyAll));
     }
     populateTargetLanguageCombo(targetLangCombo_, localization_, targetLanguage_);
+    if (overlayButton_ != nullptr) {
+        overlayButton_->setAccessibleName(
+            localization_.tr(core::TextKey::TranslationButtonOverlayTooltip));
+    }
     if (copyTranslationButton_ != nullptr) {
         copyTranslationButton_->setText(localization_.tr(core::TextKey::TranslationButtonCopy));
     }

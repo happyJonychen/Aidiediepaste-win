@@ -11,6 +11,7 @@ enum class ToolbarIconKind {
     Brush,
     Text,
     Mosaic,
+    Eraser,
     Undo,
     Redo,
     Pin,

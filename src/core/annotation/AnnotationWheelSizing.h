@@ -48,6 +48,16 @@ namespace aidiediepaste::core {
     return clampMosaicBrushWidth(base + notches * kStepPx);
 }
 
+// Uniform +/-4 px stepping for Eraser diameter in [8, 64] logical px (hits 12/20/36 presets).
+[[nodiscard]] constexpr int stepEraserDiameter(int currentPx, int notches) noexcept {
+    constexpr int kStepPx = 4;
+    const int base = clampEraserDiameter(currentPx);
+    if (notches == 0) {
+        return base;
+    }
+    return clampEraserDiameter(base + notches * kStepPx);
+}
+
 // Uniform +/-2 px stepping for Mosaic Block Size in [4, 36] px (hits 8/12/18/24 presets).
 [[nodiscard]] constexpr int stepMosaicBlockSize(int currentPx, int notches) noexcept {
     constexpr int kStepPx = 2;
@@ -121,6 +131,7 @@ struct AnnotationWheelGuardInput {
     bool isDraggingSelection = false;
     bool isDrawingAnnotation = false;
     bool isEditingAnnotation = false;
+    bool isErasing = false;
     bool hasActiveInlineText = false;
     bool hasOpenStyleBarPopup = false;
     bool hasOpenStyleBarNumericInput = false;
@@ -132,7 +143,7 @@ struct AnnotationWheelGuardInput {
 [[nodiscard]] constexpr bool shouldHandleAnnotationWheel(
     const AnnotationWheelGuardInput& in) noexcept {
     if (!in.isAdjustingWithSelection || in.isDraggingSelection || in.isDrawingAnnotation ||
-        in.isEditingAnnotation) {
+        in.isEditingAnnotation || in.isErasing) {
         return false;
     }
     if (in.hasActiveInlineText || in.hasOpenStyleBarPopup || in.hasOpenStyleBarNumericInput ||

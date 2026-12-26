@@ -1,12 +1,16 @@
 #pragma once
 
+#include "core/ocr/OcrOverlayLayout.h"
 #include "core/translation/TranslationTypes.h"
 #include "platform/IOcrService.h"
 #include "platform/ITranslationService.h"
+#include "ui/OverlayTranslationRenderer.h"
 
 #include <QDialog>
 #include <QImage>
+#include <QRect>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,6 +28,7 @@ class AppSettings;
 }
 
 namespace aidiediepaste::platform {
+class IClipboardService;
 class ISecretProtector;
 }
 
@@ -44,6 +49,7 @@ public:
                     platform::IOcrService& ocrService,
                     platform::ISecretProtector& secretProtector,
                     platform::ITranslationService& translationService,
+                    platform::IClipboardService& clipboard,
                     QWidget* parent = nullptr);
     ~OcrResultDialog() override;
 
@@ -55,6 +61,10 @@ public:
 
 signals:
     void openTranslationSettingsRequested();
+    void pinImageReady(const QImage& image,
+                       const QRect& selectionLogicalDesktop,
+                       QScreen* targetScreen);
+    void statusNotification(const QString& title, const QString& message, bool isError);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -74,7 +84,10 @@ private:
         Idle,
         Translating,
         Done,
+        OverlayReady,
         Copied,
+        ImageCopied,
+        NoOverlayRegions,
         Error,
     };
 
@@ -88,10 +101,17 @@ private:
     void onTargetLanguageActivated(int index);
     void startTranslation();
     void handleTranslationFinished(std::uint64_t generation, platform::TranslationResult result);
+    void onOverlayButtonClicked(bool checked);
+    void handleBatchTranslationFinished(std::uint64_t generation,
+                                        platform::BatchTranslationResult result);
+    void copyOverlayImage();
+    void saveOverlayImage();
+    void pinOverlayImage();
     void cancelTranslation();
     void clearTranslation(bool collapseSection);
+    void clearOverlayState(bool clearCache);
     void copyTranslatedText();
-    void ensureExpandedHeight();
+    void ensureExpandedHeight(int minExpandedHeight = 560);
 
     void updateActionButtons();
     void updateEngineTag();
@@ -106,6 +126,7 @@ private:
     platform::IOcrService& ocrService_;
     platform::ISecretProtector& secretProtector_;
     platform::ITranslationService& translationService_;
+    platform::IClipboardService& clipboard_;
 
     QLabel* languageLabel_ = nullptr;
     QComboBox* languageCombo_ = nullptr;
@@ -115,7 +136,14 @@ private:
     QLabel* targetLangLabel_ = nullptr;
     QComboBox* targetLangCombo_ = nullptr;
     QPushButton* translateButton_ = nullptr;
+    QPushButton* overlayButton_ = nullptr;
     QPushButton* translationSettingsButton_ = nullptr;
+    QWidget* overlayPreviewSection_ = nullptr;
+    QLabel* overlayTitleLabel_ = nullptr;
+    QPushButton* copyOverlayImageButton_ = nullptr;
+    QPushButton* saveOverlayImageButton_ = nullptr;
+    QPushButton* pinOverlayImageButton_ = nullptr;
+    QWidget* overlayPreviewWidget_ = nullptr;
     QWidget* translationSection_ = nullptr;
     QLabel* translationTitleLabel_ = nullptr;
     QPushButton* copyTranslationButton_ = nullptr;
@@ -144,11 +172,26 @@ private:
 
     core::TranslationTargetLanguage targetLanguage_ = core::TranslationTargetLanguage::AutoZhEn;
     bool isTranslating_ = false;
+    bool isOverlayTranslating_ = false;
+    bool overlayActive_ = false;
     bool translationInFlight_ = false;
     bool hasResolvedTarget_ = false;
     core::TranslationTargetLanguage resolvedTargetLanguage_ =
         core::TranslationTargetLanguage::SimplifiedChinese;
     std::uint64_t translationRequestGeneration_ = 0;
+    std::uint64_t lastCompletedOcrGen_ = 0;
+    std::vector<core::OcrTextLineBox> lastTextLines_;
+    std::vector<core::OverlayParagraphBlock> overlayPendingBlocks_;
+    core::TranslationTargetLanguage overlayPendingTargetLang_ =
+        core::TranslationTargetLanguage::AutoZhEn;
+    std::vector<OverlayTranslatedPatch> overlayPatches_;
+    QImage translatedPreviewImage_;
+    std::uint64_t overlayCacheOcrGen_ = 0;
+    core::TranslationTargetLanguage overlayCacheTargetLang_ =
+        core::TranslationTargetLanguage::AutoZhEn;
+    core::TranslationTargetLanguage overlayCacheResolvedTarget_ =
+        core::TranslationTargetLanguage::SimplifiedChinese;
+    QString overlayCacheCombinedText_;
     TranslationStatusKind translationStatusKind_ = TranslationStatusKind::Idle;
     platform::TranslationResult lastTranslationError_;
 };

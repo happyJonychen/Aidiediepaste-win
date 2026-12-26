@@ -61,6 +61,21 @@ void DeleteAnnotationCommand::undo() {
     (void)document_.insertAt(index_, removedItem_);
 }
 
+ReplaceAnnotationsCommand::ReplaceAnnotationsCommand(AnnotationDocument& document,
+                                                     std::vector<AnnotationItem> beforeItems,
+                                                     std::vector<AnnotationItem> afterItems)
+    : document_(document),
+      beforeItems_(std::move(beforeItems)),
+      afterItems_(std::move(afterItems)) {}
+
+void ReplaceAnnotationsCommand::execute() {
+    document_.replaceAll(afterItems_);
+}
+
+void ReplaceAnnotationsCommand::undo() {
+    document_.replaceAll(beforeItems_);
+}
+
 void CommandStack::execute(std::unique_ptr<IAnnotationCommand> command) {
     if (!command) {
         return;

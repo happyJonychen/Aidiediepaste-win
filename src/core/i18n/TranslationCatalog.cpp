@@ -359,6 +359,24 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "Translation request failed.",
      "翻译请求失败。"},
 
+    // Form B In-Image Overlay Translation UI
+    {TextKey::TranslationButtonOverlay, "Overlay", "覆盖原图"},
+    {TextKey::TranslationButtonOverlayTooltip,
+     "Translate and overlay directly onto the image",
+     "直接将译文覆盖绘制到原图对应位置"},
+    {TextKey::TranslationOverlayPaneTitle, "Translated Image (%1)", "译图预览（%1）"},
+    {TextKey::TranslationOverlayPaneTitlePlain, "Translated Image", "译图预览"},
+    {TextKey::TranslationButtonCopyImage, "Copy Image", "复制译图"},
+    {TextKey::TranslationButtonSaveImage, "Save Image...", "保存译图..."},
+    {TextKey::TranslationButtonPinImage, "Pin Image", "贴出译图"},
+    {TextKey::TranslationStatusOverlayReady, "Overlay applied (%1)", "已覆盖原图（%1）"},
+    {TextKey::TranslationStatusImageCopied,
+     "Copied translated image to clipboard.",
+     "已复制译图到剪贴板。"},
+    {TextKey::TranslationErrNoOverlayRegions,
+     "No positioned text regions found for image overlay.",
+     "未检测到可覆盖翻译的文字区域。"},
+
     // AboutDialog
     {TextKey::AboutWindowTitle, "About Aidiediepaste", "关于 Aidiediepaste"},
     {TextKey::AboutSummary,
@@ -404,6 +422,8 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::ToolBrushTooltip, "Brush (Wheel to adjust size)", "画笔（滚轮调节粗细）"},
     {TextKey::ToolText, "Text", "文字"},
     {TextKey::ToolMosaic, "Mosaic", "马赛克"},
+    {TextKey::ToolEraserName, "Eraser", "橡皮擦"},
+    {TextKey::ToolEraserTooltip, "Eraser (Wheel to adjust size)", "橡皮擦（滚轮调节大小）"},
     {TextKey::ToolUndoName, "Undo", "撤销"},
     {TextKey::ToolUndoTooltip, "Undo (Ctrl+Z)", "撤销 (Ctrl+Z)"},
     {TextKey::ToolRedoName, "Redo", "重做"},
@@ -430,6 +450,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::StyleSectionFont, "Font", "字号"},
     {TextKey::StyleSectionBlock, "Block", "块大小"},
     {TextKey::StyleSectionWidth, "Width", "画笔"},
+    {TextKey::StyleSectionEraserSize, "Size", "大小"},
     {TextKey::StyleMosaicBrush, "Brush", "涂抹"},
     {TextKey::StyleMosaicRect, "Rect", "矩形"},
     {TextKey::StyleMosaicBrushTooltip, "Mosaic Brush", "马赛克画笔"},
@@ -463,6 +484,10 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::StyleBrushWidthReadoutTooltip,
      "Current Brush Width: %1 px (Scroll mouse wheel to adjust)",
      "当前画笔宽度：%1 px（滚动鼠标滚轮可调节）"},
+    {TextKey::StyleEraserSizeTooltip, "Eraser Size: %1 px", "橡皮擦大小：%1 px"},
+    {TextKey::StyleEraserSizeReadoutTooltip,
+     "Current Eraser Size: %1 px (Scroll mouse wheel to adjust)",
+     "当前橡皮擦大小：%1 px（滚动鼠标滚轮可调节）"},
     {TextKey::ColorRed, "Red", "红色"},
     {TextKey::ColorOrange, "Orange", "橙色"},
     {TextKey::ColorYellow, "Yellow", "黄色"},
@@ -681,16 +706,16 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::GuidePage2Title, "Annotate & Edit Anytime", "标注与随时编辑"},
     {TextKey::GuidePage2BodyHtml,
      "<ul>"
-     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, smooth freehand Brush strokes, resizable formatted Text, and brush or rectangle Mosaic — scroll the mouse wheel to adjust thickness or size live.</li>"
+     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, smooth freehand Brush strokes, resizable formatted Text, brush or rectangle Mosaic, and the smart vector Eraser — scroll the mouse wheel to adjust size live.</li>"
+     "<li><b>Smart Eraser:</b> Partially split Brush and Mosaic Brush strokes along your drag path, or click/swipe Box borders, Arrows, Text, and Mosaic Rectangles to remove them cleanly in one undoable gesture.</li>"
      "<li><b>Multi-Line Text:</b> Inside a text box, press <code>Enter</code> for a newline, <code>Ctrl+Enter</code> to commit, and double-click later to re-edit.</li>"
-     "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, Brush, or Text to move, resize, restyle, or press <code>Delete</code> to remove.</li>"
-     "<li><b>Undo / Redo:</b> Press <code>Ctrl+Z</code> and <code>Ctrl+Y</code> anytime before copying, saving, or pinning.</li>"
+     "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, Brush, or Text to move, resize, restyle, or press <code>Delete</code> to remove; press <code>Ctrl+Z</code> / <code>Ctrl+Y</code> to Undo or Redo anytime.</li>"
      "</ul>",
      "<ul>"
-     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、顺滑自由画笔、可调宽度与格式的文字框，以及涂抹/矩形马赛克；滚动鼠标滚轮可实时调节粗细或字号。</li>"
+     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、顺滑自由画笔、可调宽度与格式的文字框、涂抹/矩形马赛克及智能矢量橡皮擦；滚动鼠标滚轮可实时调节粗细或大小。</li>"
+     "<li><b>智能橡皮擦：</b>可沿涂抹路径局部截断画笔与涂抹马赛克，也可直接擦除矩形框边框、箭头、文字与矩形马赛克，单次拖拽一键撤销。</li>"
      "<li><b>多行文字：</b>在文字框内按 <code>Enter</code> 换行，按 <code>Ctrl+Enter</code> 确认提交，双击已提交文字可再次编辑。</li>"
-     "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线、画笔或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除。</li>"
-     "<li><b>撤销 / 重做：</b>随时按 <code>Ctrl+Z</code> 撤销、<code>Ctrl+Y</code> 重做，原始底图始终无损。</li>"
+     "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线、画笔或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除；随时按 <code>Ctrl+Z</code> / <code>Ctrl+Y</code> 撤销或重做。</li>"
      "</ul>"},
     {TextKey::GuidePage3Title, "Pin to Screen", "贴图到屏幕"},
     {TextKey::GuidePage3BodyHtml,
@@ -712,14 +737,14 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::GuidePage4BodyHtml,
      "<ul>"
      "<li><b>100% Offline OCR:</b> Press <code>Ctrl+O</code> in capture or on any pin to extract Chinese &amp; English text locally with zero network access.</li>"
-     "<li><b>Sidebar Translation:</b> Click <b>Translate</b> inside the OCR panel or result dialog to compare original and translated text side-by-side (configure your own API key or local Ollama/LM Studio in <b>Settings → Translation</b>).</li>"
-     "<li><b>Non-Intrusive Side Panel:</b> During capture, the OCR panel opens outside your selection so you can copy text or translations without losing your screenshot — press <code>Esc</code> to close only the OCR panel.</li>"
+     "<li><b>Sidebar &amp; Overlay Translation:</b> Click <b>Translate</b> to compare text side-by-side, or toggle <b>Overlay</b> to render translations directly onto the image (auto-baked into Copy, Save, and Pin; configure your own API key or local Ollama/LM Studio in <b>Settings → Translation</b>).</li>"
+     "<li><b>Non-Intrusive Side Panel:</b> During capture, the OCR panel opens outside your selection so you can copy text or toggle Overlay without losing your screenshot — press <code>Esc</code> to close only the OCR panel.</li>"
      "<li><b>Scrolling Capture (Beta):</b> Press <code>Ctrl+L</code> after selecting a scrollable region to stitch long webpages, documents, or chats into one image.</li>"
      "</ul>",
      "<ul>"
      "<li><b>完全离线文字识别：</b>在截图或贴图上按 <code>Ctrl+O</code> 即可本地离线识别中英文文字，全程无需联网。</li>"
-     "<li><b>侧边栏即时翻译：</b>在识别面板或结果窗口点击<b>翻译</b>，即可对照查看原文与译文（可在<b>设置 → 翻译</b>中配置自有 API 密钥或本地 Ollama / LM Studio）。</li>"
-     "<li><b>不打断截图流程：</b>识别结果面板显示在选区外侧，可自由选取或一键复制原文与译文而不关闭当前截图；按 <code>Esc</code> 仅关闭识别面板。</li>"
+     "<li><b>侧边栏与覆盖原图翻译：</b>点击<b>翻译</b>对照查看原文与译文，或开启<b>覆盖原图</b>将译文直接覆盖渲染到原图位置（复制、保存、贴图自动生效；可在<b>设置 → 翻译</b>中配置自有 API 密钥或本地 Ollama / LM Studio）。</li>"
+     "<li><b>不打断截图流程：</b>识别结果面板显示在选区外侧，可自由选取文本或随时切换覆盖原图而不关闭截图；按 <code>Esc</code> 仅关闭识别面板。</li>"
      "<li><b>滚动截屏 (Beta)：</b>框选可滚动区域后按 <code>Ctrl+L</code>，即可自动或手动滚动拼接长网页、文档与聊天记录。</li>"
      "</ul>"},
     {TextKey::GuidePage5Title, "System Tray & Portable Settings", "系统托盘与便携设置"},

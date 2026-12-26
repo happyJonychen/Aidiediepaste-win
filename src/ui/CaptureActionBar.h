@@ -79,6 +79,7 @@ private:
     ToolbarIconButton* brushButton_ = nullptr;
     ToolbarIconButton* textButton_ = nullptr;
     ToolbarIconButton* mosaicButton_ = nullptr;
+    ToolbarIconButton* eraserButton_ = nullptr;
     ToolbarIconButton* undoButton_ = nullptr;
     ToolbarIconButton* redoButton_ = nullptr;
     std::vector<ToolbarIconButton*> trackedButtons_;

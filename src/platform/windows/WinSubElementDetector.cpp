@@ -2,9 +2,9 @@
 
 #include "core/capture/SubElementFilter.h"
 
-#include <algorithm>
 #include <chrono>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -21,7 +21,8 @@
 namespace aidiediepaste::platform {
 namespace {
 
-constexpr int kMaxScanTimeMs = 100;
+constexpr auto kInitialScanTime = std::chrono::milliseconds{300};
+constexpr auto kFollowUpScanTime = std::chrono::milliseconds{100};
 constexpr int kMaxChildHwnds = 256;
 
 template <typename T>
@@ -108,65 +109,79 @@ struct TraversalNode {
     core::PhysicalRect clippedRect;
 };
 
-std::string readCachedFrameworkAscii(IUIAutomationElement* elem) {
-    std::string out;
-    if (elem == nullptr) {
-        return out;
-    }
-    BSTR rawFramework = nullptr;
-    if (SUCCEEDED(elem->get_CachedFrameworkId(&rawFramework)) && rawFramework != nullptr) {
-        const UINT len = ::SysStringLen(rawFramework);
+HRESULT readCachedFrameworkAscii(IUIAutomationElement* element, std::string& out) {
+    BSTR raw = nullptr;
+    const HRESULT hr = element->get_CachedFrameworkId(&raw);
+    const std::unique_ptr<OLECHAR, decltype(&::SysFreeString)> framework(raw, &::SysFreeString);
+    if (SUCCEEDED(hr) && framework) {
+        const UINT len = ::SysStringLen(framework.get());
         out.reserve(len);
         for (UINT idx = 0; idx < len; ++idx) {
-            const wchar_t ch = rawFramework[idx];
+            const wchar_t ch = framework.get()[idx];
             out.push_back((ch < 128U) ? static_cast<char>(ch) : '?');
         }
-        ::SysFreeString(rawFramework);
     }
-    return out;
+    return hr;
 }
 
-// Returns true when UIA traversal completed normally (not cancelled, timed out, or
-// expansion-budget capped), false if truncated early.
-bool collectPointPrunedUiaSubElements(IUIAutomation* automation,
-                                      IUIAutomationCacheRequest* cacheRequest,
-                                      HWND hwnd,
-                                      core::PhysicalRect windowBounds,
-                                      std::optional<core::PhysicalPoint> cursorPoint,
-                                      std::uint64_t sessionGeneration,
-                                      const std::atomic<std::uint64_t>& activeGeneration,
-                                      const std::atomic<bool>& shuttingDown,
-                                      std::vector<core::RawSubElementRect>& rawRects,
-                                      std::vector<core::PhysicalRect>& resolvedRects) {
-    if (automation == nullptr || cacheRequest == nullptr) {
-        return false;
-    }
+bool createAutomationCache(ComPtr<IUIAutomation>& automation,
+                           ComPtr<IUIAutomationCacheRequest>& cache) {
+    ComPtr<IUIAutomationCondition> controlView;
+    return SUCCEEDED(::CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(automation.put()))) &&
+           automation &&
+           SUCCEEDED(automation->get_ControlViewCondition(controlView.put())) && controlView &&
+           SUCCEEDED(automation->CreateCacheRequest(cache.put())) && cache &&
+           SUCCEEDED(cache->put_TreeFilter(controlView.get())) &&
+           SUCCEEDED(cache->put_TreeScope(
+               static_cast<TreeScope>(TreeScope_Element | TreeScope_Children))) &&
+           SUCCEEDED(cache->put_AutomationElementMode(AutomationElementMode_Full)) &&
+           SUCCEEDED(cache->AddProperty(UIA_BoundingRectanglePropertyId)) &&
+           SUCCEEDED(cache->AddProperty(UIA_IsOffscreenPropertyId)) &&
+           SUCCEEDED(cache->AddProperty(UIA_ControlTypePropertyId)) &&
+           SUCCEEDED(cache->AddProperty(UIA_FrameworkIdPropertyId));
+}
 
-    const auto isCancelled = [&]() noexcept {
+SubElementScanResult unavailableResult() {
+    return {.status = core::SubElementScanStatus::Unavailable};
+}
+
+SubElementScanResult collectPointPrunedUiaSubElements(
+    IUIAutomation& automation,
+    IUIAutomationCacheRequest* cacheRequest,
+    HWND hwnd,
+    const SubElementRequest& request,
+    const std::atomic<std::uint64_t>& activeGeneration,
+    const std::atomic<bool>& shuttingDown,
+    std::vector<core::RawSubElementRect> childWindows) {
+    const auto cursor = request.hasCursorPoint ? std::optional{request.cursorPoint} : std::nullopt;
+    core::SubElementScan scan(request.windowBounds, cursor, std::move(childWindows));
+
+    // Client setup and the initial child-HWND snapshot are outside this deadline.
+    // Provider calls are synchronous on this worker. Check again when they return.
+    const auto deadline = std::chrono::steady_clock::now() +
+                          (request.initialProbe ? kInitialScanTime : kFollowUpScanTime);
+    const auto stopped = [&]() noexcept {
         return shuttingDown.load(std::memory_order_acquire) ||
-               activeGeneration.load(std::memory_order_acquire) != sessionGeneration;
+               activeGeneration.load(std::memory_order_acquire) != request.sessionGeneration ||
+               std::chrono::steady_clock::now() >= deadline;
+    };
+    const auto finish = [&]() {
+        if (stopped()) {
+            scan.markIncomplete();
+        }
+        return std::move(scan).finish(request.probeTargetRect);
     };
 
-    if (isCancelled()) {
-        return false;
-    }
-
-    const auto scanStart = std::chrono::steady_clock::now();
-    const auto isTimedOut = [&]() noexcept {
-        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - scanStart)
-                                   .count();
-        return elapsedMs >= kMaxScanTimeMs;
-    };
-
-    // ElementFromHandleBuildCache targets the pre-snapped HWND directly (zero overlay occlusion)
-    // and fails gracefully with E_ACCESSDENIED on UIPI-protected elevated windows.
+    // Always target the pre-snapped HWND, even when overlays occlude it.
     ComPtr<IUIAutomationElement> root;
-    if (FAILED(automation->ElementFromHandleBuildCache(hwnd, cacheRequest, root.put())) || !root) {
-        // Mark windowBounds resolved so elevated / UIPI windows fall back cleanly to Tier 1
-        // without re-probing on subsequent hover moves.
-        resolvedRects.push_back(windowBounds);
-        return false;
+    const HRESULT rootHr = automation.ElementFromHandleBuildCache(hwnd, cacheRequest, root.put());
+    if (rootHr == E_ACCESSDENIED) {
+        return unavailableResult();
+    }
+    if (FAILED(rootHr) || !root) {
+        scan.markIncomplete();
+        return finish();
     }
 
     std::deque<TraversalNode> primaryQueue;
@@ -175,146 +190,119 @@ bool collectPointPrunedUiaSubElements(IUIAutomation* automation,
         .element = std::move(root),
         .depth = 0,
         .childrenCached = true,
-        .clippedRect = windowBounds,
+        .clippedRect = request.windowBounds,
     });
 
-    int expandedNodes = 0;
-    int recordedRects = 0;
-    bool completedNormally = true;
-
     while (!primaryQueue.empty() || !emptyWrapperQueue.empty()) {
-        if (isCancelled() || isTimedOut()) {
-            completedNormally = false;
+        if (stopped() || !scan.beginExpansion()) {
             break;
         }
-        if (expandedNodes >= core::kMaxSubElementExpandedNodes) {
-            completedNormally = false;
-            break;
-        }
-
-        TraversalNode node;
-        if (!primaryQueue.empty()) {
-            node = std::move(primaryQueue.front());
-            primaryQueue.pop_front();
-        } else {
-            node = std::move(emptyWrapperQueue.front());
-            emptyWrapperQueue.pop_front();
-        }
-
-        ++expandedNodes;
+        auto& queue = primaryQueue.empty() ? emptyWrapperQueue : primaryQueue;
+        TraversalNode node = std::move(queue.front());
+        queue.pop_front();
 
         ComPtr<IUIAutomationElement> updatedNode;
-        IUIAutomationElement* sourceElem = node.element.get();
+        IUIAutomationElement* source = node.element.get();
         if (!node.childrenCached) {
-            if (FAILED(node.element->BuildUpdatedCache(cacheRequest, updatedNode.put())) ||
-                !updatedNode) {
+            const HRESULT hr = source->BuildUpdatedCache(cacheRequest, updatedNode.put());
+            if (hr == E_ACCESSDENIED) {
+                return unavailableResult();
+            }
+            if (stopped()) {
+                break;
+            }
+            if (FAILED(hr) || !updatedNode) {
+                scan.markIncomplete();
                 continue;
             }
-            sourceElem = updatedNode.get();
+            source = updatedNode.get();
         }
 
         ComPtr<IUIAutomationElementArray> children;
-        if (FAILED(sourceElem->GetCachedChildren(children.put())) || !children) {
-            if (!node.clippedRect.isEmpty()) {
-                resolvedRects.push_back(node.clippedRect);
-            }
+        const HRESULT childrenHr = source->GetCachedChildren(children.put());
+        if (childrenHr == E_ACCESSDENIED) {
+            return unavailableResult();
+        }
+        if (stopped()) {
+            break;
+        }
+        if (FAILED(childrenHr)) {
+            scan.markIncomplete();
             continue;
         }
 
+        // A successful null collection means the cached node has no children.
         int childCount = 0;
-        if (FAILED(children->get_Length(&childCount)) || childCount <= 0) {
-            if (!node.clippedRect.isEmpty()) {
-                resolvedRects.push_back(node.clippedRect);
+        if (children) {
+            const HRESULT hr = children->get_Length(&childCount);
+            if (hr == E_ACCESSDENIED) {
+                return unavailableResult();
             }
-            continue;
+            if (FAILED(hr) || childCount < 0) {
+                scan.markIncomplete();
+                continue;
+            }
         }
 
-        int emptyWrappersEnqueued = 0;
-        bool abortedChildren = false;
         for (int i = 0; i < childCount; ++i) {
-            if (isCancelled() || isTimedOut()) {
-                completedNormally = false;
-                abortedChildren = true;
-                break;
+            if (stopped()) {
+                return finish();
             }
-
             ComPtr<IUIAutomationElement> child;
-            if (FAILED(children->GetElement(i, child.put())) || !child) {
+            const HRESULT hr = children->GetElement(i, child.put());
+            if (hr == E_ACCESSDENIED) {
+                return unavailableResult();
+            }
+            if (FAILED(hr) || !child) {
+                scan.markIncomplete();
                 continue;
             }
 
-            // Strictly read cached properties only (never get_Current*).
+            // Cached properties only. A failed framework read must not turn a
+            // rich ListItem into an atomic empty-framework Explorer row.
             BOOL isOffscreen = FALSE;
-            (void)child->get_CachedIsOffscreen(&isOffscreen);
-
             RECT br{};
-            const bool hasRect = SUCCEEDED(child->get_CachedBoundingRectangle(&br));
-
             CONTROLTYPEID controlTypeId = 0;
-            (void)child->get_CachedControlType(&controlTypeId);
-
-            const std::string frameworkId = readCachedFrameworkAscii(child.get());
-
-            const core::SubElementNodeInput nodeInput{
-                .rawBounds =
-                    core::RawSubElementRect{
-                        .left = static_cast<double>(br.left),
-                        .top = static_cast<double>(br.top),
-                        .right = static_cast<double>(br.right),
-                        .bottom = static_cast<double>(br.bottom),
-                    },
-                .hasValidBounds = hasRect,
+            const HRESULT offscreenHr = child->get_CachedIsOffscreen(&isOffscreen);
+            const HRESULT boundsHr = child->get_CachedBoundingRectangle(&br);
+            const HRESULT typeHr = child->get_CachedControlType(&controlTypeId);
+            std::string frameworkId;
+            const HRESULT frameworkHr = controlTypeId == UIA_ListItemControlTypeId
+                ? readCachedFrameworkAscii(child.get(), frameworkId)
+                : S_OK;
+            if (offscreenHr == E_ACCESSDENIED || boundsHr == E_ACCESSDENIED ||
+                typeHr == E_ACCESSDENIED || frameworkHr == E_ACCESSDENIED) {
+                return unavailableResult();
+            }
+            if (FAILED(offscreenHr) || FAILED(boundsHr) || FAILED(typeHr) || FAILED(frameworkHr)) {
+                scan.markIncomplete();
+            }
+            if (FAILED(offscreenHr)) {
+                continue;
+            }
+            const core::SubElementNodeInput input{
+                .rawBounds = {static_cast<double>(br.left), static_cast<double>(br.top),
+                              static_cast<double>(br.right), static_cast<double>(br.bottom)},
+                .hasValidBounds = SUCCEEDED(boundsHr),
                 .isOffscreen = (isOffscreen != FALSE),
-                .uiaControlTypeId = static_cast<int>(controlTypeId),
+                .uiaControlTypeId = SUCCEEDED(typeHr) && SUCCEEDED(frameworkHr)
+                    ? static_cast<int>(controlTypeId) : 0,
                 .frameworkId = frameworkId,
             };
-
-            const core::SubElementNodeDecision decision =
-                core::evaluateSubElementNode(nodeInput, windowBounds, cursorPoint);
-
-            if (decision.recordRect) {
-                // Always record cursor-containing children even if a huge folder exceeds cap.
-                if (recordedRects < core::kMaxSubElementRecordedRects || decision.containsCursor) {
-                    rawRects.push_back(nodeInput.rawBounds);
-                    ++recordedRects;
-                    if (decision.markResolved) {
-                        resolvedRects.push_back(decision.clippedRect);
-                    }
-                }
-            }
-
+            const auto decision = scan.inspectChild(input, node.depth + 1);
             if (decision.descendChildren) {
-                if (node.depth + 1 < core::kMaxSubElementDepth) {
-                    if (decision.isEmptyWrapper) {
-                        if (emptyWrappersEnqueued < core::kMaxEmptyWrapperDescentsPerNode) {
-                            emptyWrapperQueue.push_back(TraversalNode{
-                                .element = std::move(child),
-                                .depth = node.depth + 1,
-                                .childrenCached = false,
-                                .clippedRect = {},
-                            });
-                            ++emptyWrappersEnqueued;
-                        }
-                    } else {
-                        primaryQueue.push_back(TraversalNode{
-                            .element = std::move(child),
-                            .depth = node.depth + 1,
-                            .childrenCached = false,
-                            .clippedRect = decision.clippedRect,
-                        });
-                    }
-                } else if (decision.recordRect) {
-                    resolvedRects.push_back(decision.clippedRect);
-                }
+                auto& next = decision.isEmptyWrapper ? emptyWrapperQueue : primaryQueue;
+                next.push_back(TraversalNode{
+                    .element = std::move(child),
+                    .depth = node.depth + 1,
+                    .childrenCached = false,
+                    .clippedRect = decision.clippedRect,
+                });
             }
         }
-
-        if (!abortedChildren && !node.clippedRect.isEmpty()) {
-            resolvedRects.push_back(node.clippedRect);
-        }
+        scan.finishExpansion(node.clippedRect);
     }
-
-    return completedNormally;
+    return finish();
 }
 
 } // namespace
@@ -391,52 +379,13 @@ void WinSubElementDetector::workerLoop() {
     // dedicated MTA worker thread across mixed-DPI multi-monitor setups.
     ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    const HRESULT coHr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool comInitialized = SUCCEEDED(coHr);
+    bool comInitialized = false;
 
     // Inner scope guarantees every COM interface is released strictly BEFORE ::CoUninitialize().
     {
         ComPtr<IUIAutomation> automation;
-        ComPtr<IUIAutomationCondition> controlViewCondition;
         ComPtr<IUIAutomationCacheRequest> cacheRequest;
-
-        if (comInitialized || coHr == RPC_E_CHANGED_MODE) {
-            if (SUCCEEDED(::CoCreateInstance(CLSID_CUIAutomation,
-                                             nullptr,
-                                             CLSCTX_INPROC_SERVER,
-                                             IID_PPV_ARGS(automation.put()))) &&
-                automation) {
-                if (SUCCEEDED(automation->get_ControlViewCondition(controlViewCondition.put())) &&
-                    controlViewCondition &&
-                    SUCCEEDED(automation->CreateCacheRequest(cacheRequest.put())) &&
-                    cacheRequest) {
-                    // Explicit ControlView filter + batched Element|Children caching.
-                    const HRESULT hrFilter =
-                        cacheRequest->put_TreeFilter(controlViewCondition.get());
-                    const HRESULT hrScope = cacheRequest->put_TreeScope(
-                        static_cast<TreeScope>(TreeScope_Element | TreeScope_Children));
-                    const HRESULT hrMode =
-                        cacheRequest->put_AutomationElementMode(AutomationElementMode_Full);
-                    const HRESULT hrRect =
-                        cacheRequest->AddProperty(UIA_BoundingRectanglePropertyId);
-                    const HRESULT hrOffscreen =
-                        cacheRequest->AddProperty(UIA_IsOffscreenPropertyId);
-                    const HRESULT hrControlType =
-                        cacheRequest->AddProperty(UIA_ControlTypePropertyId);
-                    const HRESULT hrFrameworkId =
-                        cacheRequest->AddProperty(UIA_FrameworkIdPropertyId);
-
-                    if (FAILED(hrFilter) || FAILED(hrScope) || FAILED(hrMode) ||
-                        FAILED(hrRect) || FAILED(hrOffscreen) || FAILED(hrControlType) ||
-                        FAILED(hrFrameworkId)) {
-                        cacheRequest.reset();
-                    }
-                } else {
-                    cacheRequest.reset();
-                }
-            }
-        }
-
+        std::optional<std::uint64_t> failedSetupGeneration;
         const DWORD ownPid = ::GetCurrentProcessId();
 
         for (;;) {
@@ -457,88 +406,45 @@ void WinSubElementDetector::workerLoop() {
                 continue;
             }
 
-            SubElementScanResult scanResult;
+            SubElementScanResult scanResult = unavailableResult();
             const HWND hwnd = reinterpret_cast<HWND>(work.request.windowHandle);
-            if (hwnd != nullptr && ::IsWindow(hwnd) != FALSE) {
-                DWORD targetPid = 0;
-                ::GetWindowThreadProcessId(hwnd, &targetPid);
-                if (targetPid != 0 && targetPid != ownPid) {
+            DWORD targetPid = 0;
+            if (::IsWindow(hwnd) && ::GetWindowThreadProcessId(hwnd, &targetPid) != 0 &&
+                targetPid != 0 && targetPid != ownPid && failedSetupGeneration != gen) {
+                // A failed client setup cannot recover by repeatedly walking a null cache.
+                // Try again only when a later generation requests a real window.
+                if (!cacheRequest) {
+                    if (!comInitialized) {
+                        comInitialized = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+                    }
+                    if (!comInitialized || !createAutomationCache(automation, cacheRequest)) {
+                        cacheRequest.reset();
+                        automation.reset();
+                        failedSetupGeneration = gen;
+                    }
+                }
+
+                if (cacheRequest && activeGeneration_.load(std::memory_order_acquire) == gen) {
                     std::vector<core::RawSubElementRect> rawRects;
                     rawRects.reserve(128);
-                    std::vector<core::PhysicalRect> resolvedRects;
-                    resolvedRects.reserve(64);
-
-                    // 1. Fast bounded Win32 EnumChildWindows pass (only on initial window probe).
                     if (work.request.includeChildHwnds) {
                         ChildHwndEnumContext childCtx{
                             .rawRects = &rawRects,
                             .activeGeneration = &activeGeneration_,
                             .shuttingDown = &shuttingDownFlag_,
                             .sessionGeneration = gen,
-                            .collectedCount = 0,
                         };
                         ::EnumChildWindows(
                             hwnd, enumChildHwndProc, reinterpret_cast<LPARAM>(&childCtx));
                     }
 
-                    // 2. Point-pruned deep UIA traversal (ControlView, depth<=16, expand<=64, <=100ms).
-                    bool uiaCompletedNormally = false;
                     if (!shuttingDownFlag_.load(std::memory_order_acquire) &&
                         activeGeneration_.load(std::memory_order_acquire) == gen) {
-                        const std::optional<core::PhysicalPoint> cursorOpt =
-                            work.request.hasCursorPoint
-                                ? std::optional<core::PhysicalPoint>{work.request.cursorPoint}
-                                : std::nullopt;
-                        uiaCompletedNormally = collectPointPrunedUiaSubElements(
-                            automation.get(),
-                            cacheRequest.get(),
-                            hwnd,
-                            work.request.windowBounds,
-                            cursorOpt,
-                            gen,
-                            activeGeneration_,
-                            shuttingDownFlag_,
-                            rawRects,
-                            resolvedRects);
+                        scanResult = collectPointPrunedUiaSubElements(
+                            *automation.get(), cacheRequest.get(), hwnd, work.request,
+                            activeGeneration_, shuttingDownFlag_, std::move(rawRects));
                     }
-
-                    if (!shuttingDownFlag_.load(std::memory_order_acquire) &&
-                        activeGeneration_.load(std::memory_order_acquire) == gen) {
-                        scanResult.subRects =
-                            core::sanitizeSubElementRects(rawRects, work.request.windowBounds);
-
-                        // Safeguard 2: if point-pruned UIA completed normally without discovering
-                        // any smaller unresolved rect containing cursorPoint, mark probeTargetRect
-                        // resolved so 1-2 px Win32-vs-UIA border discrepancies never re-probe.
-                        if (uiaCompletedNormally && work.request.hasCursorPoint &&
-                            !work.request.probeTargetRect.isEmpty()) {
-                            bool hasSmallerUnresolvedAtCursor = false;
-                            const long long targetArea = work.request.probeTargetRect.area();
-                            for (const auto& candidate : scanResult.subRects) {
-                                if (candidate.area() < targetArea &&
-                                    candidate.contains(work.request.cursorPoint)) {
-                                    const bool alreadyResolved =
-                                        std::find(resolvedRects.begin(),
-                                                  resolvedRects.end(),
-                                                  candidate) != resolvedRects.end();
-                                    if (!alreadyResolved) {
-                                        hasSmallerUnresolvedAtCursor = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (!hasSmallerUnresolvedAtCursor) {
-                                resolvedRects.push_back(work.request.probeTargetRect);
-                            }
-                        }
-
-                        scanResult.resolvedRects = std::move(resolvedRects);
-                    }
-                } else if (!work.request.windowBounds.isEmpty()) {
-                    scanResult.resolvedRects.push_back(work.request.windowBounds);
                 }
-            } else if (!work.request.windowBounds.isEmpty()) {
-                scanResult.resolvedRects.push_back(work.request.windowBounds);
             }
 
             if (!shuttingDownFlag_.load(std::memory_order_acquire) &&

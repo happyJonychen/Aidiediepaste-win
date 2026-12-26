@@ -209,6 +209,12 @@ add_test(NAME user_guide_tests COMMAND test_user_guide)
 
 add_executable(test_translation
     test_translation.cpp
+    "${CMAKE_SOURCE_DIR}/src/ui/OverlayTranslationRenderer.cpp"
+)
+
+target_include_directories(test_translation
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
 )
 
 target_link_libraries(test_translation
@@ -216,6 +222,7 @@ target_link_libraries(test_translation
         aidiediepaste_platform
         aidiediepaste_core
         Qt6::Core
+        Qt6::Gui
         aidiediepaste_compiler_options
 )
 
@@ -235,7 +242,6 @@ set_tests_properties(
     i18n_tests
     ocr_tests
     app_icon_tests
-    translation_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
 )
@@ -250,6 +256,7 @@ set_tests_properties(
 set_tests_properties(
     update_tests
     user_guide_tests
+    translation_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_QPA_PLATFORM=set:offscreen"

@@ -54,6 +54,15 @@ public:
     void setTranslationResult(const platform::TranslationResult& result);
     void clearTranslation(bool collapseSection);
 
+    void setOverlayAvailable(bool available);
+    void setOverlayActive(bool active);
+    void setOverlayTranslating();
+    void setOverlayResult(const QString& combinedText,
+                          core::TranslationTargetLanguage resolvedTarget,
+                          std::size_t patchCount);
+    void setOverlayError(const platform::TranslationResult& error);
+    void setOverlayNoRegions();
+
     // Matches Pass-1 QWidgetWindow*, Pass-2 QWidget*/descendants, and Target Language combo popup.
     [[nodiscard]] bool isPanelObject(const QObject* watched) const noexcept;
     [[nodiscard]] bool hasOpenComboPopup() const noexcept;
@@ -63,6 +72,7 @@ signals:
     void closeRequested();
     void targetLanguageChanged(core::TranslationTargetLanguage language);
     void translateRequested(const QString& sourceText, core::TranslationTargetLanguage targetLang);
+    void overlayToggled(bool enabled, core::TranslationTargetLanguage targetLang);
     void panelSizeChanged();
 
 protected:
@@ -84,7 +94,9 @@ private:
         Idle,
         Translating,
         Done,
+        OverlayReady,
         Copied,
+        NoOverlayRegions,
         Error,
     };
 
@@ -92,6 +104,7 @@ private:
     void copyTranslatedText();
     void onTargetLanguageActivated(int index);
     void onTranslateButtonClicked();
+    void onOverlayButtonClicked(bool checked);
     void setTranslationExpanded(bool expanded);
     void updateActionButtons();
     void updateEngineTag();
@@ -113,6 +126,7 @@ private:
     QFrame* translationDivider_ = nullptr;
     QComboBox* targetLangCombo_ = nullptr;
     QPushButton* translateButton_ = nullptr;
+    QPushButton* overlayButton_ = nullptr;
     QWidget* translationSection_ = nullptr;
     QLabel* translationTitleLabel_ = nullptr;
     QPushButton* copyTranslationButton_ = nullptr;
@@ -131,6 +145,10 @@ private:
     core::TranslationTargetLanguage targetLanguage_ = core::TranslationTargetLanguage::AutoZhEn;
     bool translationExpanded_ = false;
     bool isTranslating_ = false;
+    bool hasOverlayBoxes_ = false;
+    bool overlayActive_ = false;
+    bool isOverlayTranslating_ = false;
+    std::size_t overlayBlockCount_ = 0;
     bool hasResolvedTarget_ = false;
     core::TranslationTargetLanguage resolvedTargetLanguage_ =
         core::TranslationTargetLanguage::SimplifiedChinese;

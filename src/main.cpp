@@ -116,7 +116,7 @@ int main(int argc, char* argv[]) {
     aidiediepaste::ui::PinManager pinManager(
         settings, localization, clipboardService, pinWindowHelper);
     aidiediepaste::ui::OcrResultDialog ocrDialog(
-        settings, localization, ocrService, secretProtector, translationService);
+        settings, localization, ocrService, secretProtector, translationService, clipboardService);
 
     aidiediepaste::ui::HotkeyCoordinator hotkeyCoordinator(
         settings,
@@ -287,6 +287,14 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::OcrResultDialog::openTranslationSettingsRequested,
                      &trayController,
                      &aidiediepaste::ui::TrayController::openTranslationSettings);
+    QObject::connect(&ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::pinImageReady,
+                     &pinManager,
+                     &aidiediepaste::ui::PinManager::pinFromCapture);
+    QObject::connect(&ocrDialog,
+                     &aidiediepaste::ui::OcrResultDialog::statusNotification,
+                     &trayController,
+                     &aidiediepaste::ui::TrayController::showNotification);
     QObject::connect(&trayController,
                      &aidiediepaste::ui::TrayController::translationSettingsChanged,
                      &ocrDialog,

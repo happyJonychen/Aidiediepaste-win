@@ -1,6 +1,7 @@
 #include "ui/TranslationUiHelper.h"
 
 #include "core/i18n/TranslationCatalog.h"
+#include "core/translation/OverlayColorSampler.h"
 #include "core/translation/TranslationProtocol.h"
 #include "platform/ISecretProtector.h"
 #include "ui/LocalizationManager.h"
@@ -170,6 +171,114 @@ platform::TranslationRequest buildTranslationRequestFromSettings(
     }
 
     return req;
+}
+
+platform::BatchTranslationRequest buildBatchTranslationRequestFromSettings(
+    const core::TranslationStoredSettings& stored,
+    const platform::ISecretProtector& protector,
+    std::vector<std::string> sourceBlocks,
+    core::TranslationTargetLanguage targetLang,
+    std::uint64_t generation,
+    bool& outConfigured) {
+    // Reuse exact credential decryption & validation from single-request builder.
+    const platform::TranslationRequest single = buildTranslationRequestFromSettings(
+        stored, protector, std::string{}, targetLang, generation, outConfigured);
+
+    platform::BatchTranslationRequest req;
+    req.requestGeneration = single.requestGeneration;
+    req.provider = single.provider;
+    req.targetLanguage = single.targetLanguage;
+    req.sourceBlocks = std::move(sourceBlocks);
+    req.openAiBaseUrl = single.openAiBaseUrl;
+    req.openAiModel = single.openAiModel;
+    req.openAiApiKey = single.openAiApiKey;
+    req.openAiApiKeyOptional = single.openAiApiKeyOptional;
+    req.youdaoAppKey = single.youdaoAppKey;
+    req.youdaoAppSecret = single.youdaoAppSecret;
+    req.baiduAppId = single.baiduAppId;
+    req.baiduSecretKey = single.baiduSecretKey;
+    req.deepLAuthKey = single.deepLAuthKey;
+    return req;
+}
+
+platform::TranslationResult adaptBatchErrorToTranslationResult(
+    const platform::BatchTranslationResult& result) {
+    platform::TranslationResult adapted;
+    adapted.ok = result.ok;
+    adapted.errorKind = result.errorKind;
+    adapted.httpStatus = result.httpStatus;
+    adapted.resolvedTargetLanguage = result.resolvedTargetLanguage;
+    adapted.providerErrorCode = result.providerErrorCode;
+    adapted.errorDetail = result.errorDetail;
+    return adapted;
+}
+
+QString formatBatchTranslationError(LocalizationManager& localization,
+                                    const platform::BatchTranslationResult& result,
+                                    bool inCaptureContext) {
+    return formatTranslationError(
+        localization, adaptBatchErrorToTranslationResult(result), inCaptureContext);
+}
+
+std::vector<OverlayTranslatedPatch> buildOverlayTranslatedPatches(
+    const QImage& baseImage,
+    std::span<const core::OverlayParagraphBlock> blocks,
+    std::span<const std::string> translatedBlocks) {
+    std::vector<OverlayTranslatedPatch> patches;
+    if (baseImage.isNull() || blocks.empty() || blocks.size() != translatedBlocks.size()) {
+        return patches;
+    }
+
+    const QImage argb =
+        (baseImage.format() == QImage::Format_RGB32 || baseImage.format() == QImage::Format_ARGB32)
+            ? baseImage
+            : baseImage.convertToFormat(QImage::Format_ARGB32);
+    if (argb.isNull()) {
+        return patches;
+    }
+
+    const core::OverlayPixelView pixelView{
+        argb.constBits(),
+        argb.width(),
+        argb.height(),
+        static_cast<int>(argb.bytesPerLine()),
+    };
+
+    patches.reserve(blocks.size());
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const auto& block = blocks[i];
+        const std::string& translated = translatedBlocks[i];
+        if (block.bounds.isEmpty() || translated.empty()) {
+            continue;
+        }
+        const core::OverlayPatchColors colors =
+            core::sampleOverlayPatchColors(pixelView, block.bounds);
+
+        OverlayTranslatedPatch patch;
+        patch.bounds = block.bounds;
+        patch.translatedText = translated;
+        patch.averageLineHeightPx = block.averageLineHeightPx;
+        patch.backgroundColor = colors.background;
+        patch.foregroundColor = colors.foreground;
+        patches.push_back(std::move(patch));
+    }
+    return patches;
+}
+
+QString joinOverlayTranslatedBlocks(std::span<const std::string> translatedBlocks) {
+    QString out;
+    for (const std::string& block : translatedBlocks) {
+        const QString q = QString::fromUtf8(block.data(), static_cast<qsizetype>(block.size()))
+                              .trimmed();
+        if (q.isEmpty()) {
+            continue;
+        }
+        if (!out.isEmpty()) {
+            out += QLatin1Char('\n');
+        }
+        out += q;
+    }
+    return out;
 }
 
 QString formatTranslationError(LocalizationManager& localization,

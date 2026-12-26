@@ -30,6 +30,7 @@ constexpr auto kAnnotationStrokeWidthKey = "Annotation/stroke_width";
 constexpr auto kAnnotationFontSizeKey = "Annotation/font_size";
 constexpr auto kAnnotationMosaicBlockSizeKey = "Annotation/mosaic_block_size";
 constexpr auto kAnnotationMosaicBrushWidthKey = "Annotation/mosaic_brush_width";
+constexpr auto kAnnotationEraserWidthKey = "Annotation/eraser_width";
 constexpr auto kAnnotationMosaicShapeKey = "Annotation/mosaic_shape";
 constexpr auto kAnnotationArrowLinePresetKey = "Annotation/arrow_line_preset";
 constexpr auto kAnnotationTextBoldKey = "Annotation/text_bold";
@@ -401,6 +402,22 @@ int AppSettings::annotationMosaicBrushWidth() const {
 void AppSettings::setAnnotationMosaicBrushWidth(int brushWidthLogicalPx) {
     settings_.setValue(QString::fromLatin1(kAnnotationMosaicBrushWidthKey),
                        clampMosaicBrushWidth(brushWidthLogicalPx));
+    settings_.sync();
+}
+
+int AppSettings::annotationEraserWidth() const {
+    const QString key = QString::fromLatin1(kAnnotationEraserWidthKey);
+    if (!settings_.contains(key)) {
+        return kDefaultEraserDiameterPx;
+    }
+    bool ok = false;
+    const int parsed = settings_.value(key).toInt(&ok);
+    return ok ? clampEraserDiameter(parsed) : kDefaultEraserDiameterPx;
+}
+
+void AppSettings::setAnnotationEraserWidth(int widthLogicalPx) {
+    settings_.setValue(QString::fromLatin1(kAnnotationEraserWidthKey),
+                       clampEraserDiameter(widthLogicalPx));
     settings_.sync();
 }
 

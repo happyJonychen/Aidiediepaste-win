@@ -39,7 +39,8 @@ public:
                                core::PhysicalPoint surfaceOriginPhys,
                                MosaicCache& mosaicCache,
                                const QImage& untouchedBaseImage,
-                               std::optional<std::size_t> skipIndex = std::nullopt);
+                               std::optional<std::size_t> skipIndex = std::nullopt,
+                               std::optional<core::PhysicalRect> cullGlobalRect = std::nullopt);
 };
 
 } // namespace aidiediepaste::ui

@@ -27,6 +27,21 @@ inline constexpr int kMaxSubElementRecordedRects = 512;
 inline constexpr int kMaxEmptyWrapperDescentsPerNode = 8;
 inline constexpr int kMaxSubElementProbesPerWindow = 16;
 
+enum class SubElementScanStatus {
+    Complete,
+    Incomplete,
+    Unavailable,
+};
+
+struct SubElementScanResult {
+    std::vector<PhysicalRect> subRects;
+    std::vector<PhysicalRect> resolvedRects;
+    SubElementScanStatus status = SubElementScanStatus::Complete;
+    // Positive hits that remain useful even if another branch was truncated.
+    // They do not certify coverage of a rectangle in an incomplete scan.
+    std::vector<PhysicalRect> observedLeaves;
+};
+
 struct SubElementNodeInput {
     RawSubElementRect rawBounds;
     bool hasValidBounds = false;
@@ -57,6 +72,34 @@ struct SubElementNodeDecision {
     PhysicalRect windowBounds,
     std::optional<PhysicalPoint> cursorPoint,
     int minExtentPx = kMinSubElementExtentPx) noexcept;
+
+// Shared by the native walker and deterministic tree tests. A parent and an
+// unvisited descendant can have identical bounds, so resolutions stay provisional.
+class SubElementScan {
+public:
+    SubElementScan(PhysicalRect windowBounds,
+                   std::optional<PhysicalPoint> cursor,
+                   std::vector<RawSubElementRect> childWindows = {});
+
+    // Call only when a node is waiting. Draining exactly 64 nodes is a success.
+    [[nodiscard]] bool beginExpansion() noexcept;
+    [[nodiscard]] SubElementNodeDecision inspectChild(const SubElementNodeInput& child,
+                                                      int childDepth);
+    void finishExpansion(PhysicalRect parent);
+    void markIncomplete() noexcept { incomplete_ = true; }
+    [[nodiscard]] SubElementScanResult finish(PhysicalRect target) &&;
+
+private:
+    PhysicalRect windowBounds_;
+    std::optional<PhysicalPoint> cursor_;
+    std::vector<RawSubElementRect> rawRects_;
+    std::vector<PhysicalRect> parents_;
+    std::vector<PhysicalRect> leaves_;
+    int expanded_ = 0;
+    int recorded_ = 0;
+    int emptyWrappers_ = 0;
+    bool incomplete_ = false;
+};
 
 // Sanitizes raw UIA / Win32 child bounding rects into clean, clipped physical-pixel rects:
 // - Rejects non-finite (NaN/Inf), extreme (> 1e6), or inverted coordinates.

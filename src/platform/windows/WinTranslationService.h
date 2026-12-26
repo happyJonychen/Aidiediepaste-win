@@ -26,6 +26,8 @@ public:
     WinTranslationService& operator=(const WinTranslationService&) = delete;
 
     void translateAsync(TranslationRequest request, TranslationCallback onDone) override;
+    void translateBatchAsync(BatchTranslationRequest request,
+                             BatchTranslationCallback onDone) override;
     void fetchOpenAiModelsAsync(std::uint64_t requestGeneration,
                                 std::string baseUrl,
                                 std::string apiKey,
@@ -39,7 +41,7 @@ public:
 
 private:
     struct PendingJob {
-        enum class Kind { Translate, FetchModels };
+        enum class Kind { Translate, TranslateBatch, FetchModels };
         Kind kind = Kind::Translate;
         std::uint64_t internalToken = 0;
         std::uint64_t callerGen = 0;
@@ -47,6 +49,9 @@ private:
 
         TranslationRequest translateRequest;
         TranslationCallback translateCallback;
+
+        BatchTranslationRequest batchRequest;
+        BatchTranslationCallback batchCallback;
 
         std::string modelsBaseUrl;
         std::string modelsApiKey;
@@ -66,6 +71,9 @@ private:
 
     [[nodiscard]] TranslationResult executeTranslate(const TranslationRequest& req,
                                                      const std::shared_ptr<std::atomic_bool>& cancelFlag);
+    [[nodiscard]] BatchTranslationResult executeBatchTranslate(
+        const BatchTranslationRequest& req,
+        const std::shared_ptr<std::atomic_bool>& cancelFlag);
     [[nodiscard]] ModelsFetchResult executeFetchModels(std::string_view baseUrl,
                                                        std::string_view apiKey,
                                                        const std::shared_ptr<std::atomic_bool>& cancelFlag);

@@ -96,6 +96,9 @@ public:
     [[nodiscard]] int annotationMosaicBrushWidth() const;
     void setAnnotationMosaicBrushWidth(int brushWidthLogicalPx);
 
+    [[nodiscard]] int annotationEraserWidth() const;
+    void setAnnotationEraserWidth(int widthLogicalPx);
+
     [[nodiscard]] QString annotationMosaicShape() const;
     void setAnnotationMosaicShape(const QString& shape);
 

@@ -2,6 +2,7 @@
 #include "core/config/PortableConfig.h"
 #include "core/ocr/CtcDecoder.h"
 #include "core/ocr/DbNetPostProcessor.h"
+#include "core/ocr/OcrOverlayLayout.h"
 #include "core/ocr/OcrTextPostProcessor.h"
 
 #include <QCoreApplication>
@@ -373,6 +374,109 @@ bool testCtcDecoder() {
     return ok;
 }
 
+bool testOcrOverlayLayoutGrouping() {
+    bool ok = true;
+
+    // 1. mergeAdjacentRowBoxes: tight words merge; wide 2-column / button gap stays separate
+    {
+        const std::vector<OcrTextLineBox> row = {
+            {.bounds = {10, 20, 50, 18}, .text = "Hello"},
+            {.bounds = {68, 20, 52, 18}, .text = "World"},     // gap 8 <= max(36, 24) -> merge
+            {.bounds = {220, 20, 60, 18}, .text = "Cancel"},   // gap 100 > 36 -> stay separate
+        };
+        const auto merged = mergeAdjacentRowBoxes(row);
+        ok &= expect(merged.size() == 2U,
+                     "mergeAdjacentRowBoxes must merge tight words and split wide column gap");
+        if (merged.size() == 2U) {
+            ok &= expectEq(merged[0].text, "Hello World", "Merged English tokens insert single space");
+            ok &= expect(merged[0].bounds == PhysicalRect{10, 20, 110, 18},
+                         "Merged box bounds must unite adjacent tokens cleanly");
+            ok &= expectEq(merged[1].text, "Cancel", "Second column button must stay separate");
+            ok &= expect(merged[1].bounds == PhysicalRect{220, 20, 60, 18},
+                         "Separate button bounds must remain untouched");
+        }
+
+        const std::vector<OcrTextLineBox> cjkRow = {
+            {.bounds = {10, 10, 40, 20}, .text = "覆盖"},
+            {.bounds = {54, 10, 40, 20}, .text = "翻译"},
+        };
+        const auto mergedCjk = mergeAdjacentRowBoxes(cjkRow);
+        ok &= expect(mergedCjk.size() == 1U && mergedCjk[0].text == "覆盖翻译",
+                     "Adjacent CJK row boxes must join without spurious spaces");
+    }
+
+    // 2. groupOcrLinesForOverlay: paragraph merge (EN + CJK) & heading/body separation
+    {
+        const std::vector<OcrTextLineBox> lines = {
+            // Heading (height 38) directly above 2-line body (height 18) -> heading stays separate
+            {.bounds = {20, 10, 220, 38}, .text = "Release Notes"},
+            {.bounds = {20, 54, 300, 18}, .text = "First sentence of the"},
+            {.bounds = {20, 78, 260, 18}, .text = "paragraph body text."},
+            // Separate CJK paragraph further down (vertical gap 50 > 0.65 * 18)
+            {.bounds = {20, 146, 240, 20}, .text = "这是一段中文段落"},
+            {.bounds = {20, 172, 200, 20}, .text = "第二行无缝衔接。"},
+        };
+        const auto blocks = groupOcrLinesForOverlay(lines, 600, 300);
+        ok &= expect(blocks.size() == 3U,
+                     "Must separate heading from body and separate paragraphs across vertical gaps");
+        if (blocks.size() == 3U) {
+            ok &= expectEq(blocks[0].sourceText, "Release Notes", "Block 0 must be heading alone");
+            ok &= expect(blocks[0].lineCount == 1, "Heading block lineCount must be 1");
+            ok &= expectEq(blocks[1].sourceText,
+                           "First sentence of the paragraph body text.",
+                           "Body paragraph lines must merge with space");
+            ok &= expect(blocks[1].lineCount == 2, "English body paragraph lineCount must be 2");
+            ok &= expectEq(blocks[2].sourceText,
+                           "这是一段中文段落第二行无缝衔接。",
+                           "CJK paragraph lines must merge without spurious spaces");
+            ok &= expect(blocks[2].lineCount == 2, "CJK paragraph lineCount must be 2");
+        }
+    }
+
+    // 3. Two-column layout: left and right columns never merge across column gutter
+    {
+        const std::vector<OcrTextLineBox> twoCol = {
+            {.bounds = {20, 20, 180, 18}, .text = "Left line one"},
+            {.bounds = {260, 20, 180, 18}, .text = "Right line one"},
+            {.bounds = {20, 44, 170, 18}, .text = "Left line two"},
+            {.bounds = {260, 44, 175, 18}, .text = "Right line two"},
+        };
+        const auto blocks = groupOcrLinesForOverlay(twoCol, 500, 200);
+        ok &= expect(blocks.size() == 2U,
+                     "Two-column layout must produce 2 independent column paragraph blocks");
+        if (blocks.size() == 2U) {
+            ok &= expect(blocks[0].sourceText.find("Left") != std::string::npos &&
+                             blocks[0].sourceText.find("Right") == std::string::npos,
+                         "Left column block must never absorb right column text");
+            ok &= expect(blocks[1].sourceText.find("Right") != std::string::npos &&
+                             blocks[1].sourceText.find("Left") == std::string::npos,
+                         "Right column block must never absorb left column text");
+        }
+    }
+
+    // 4. Out-of-bounds clamping & kMaxOverlayBlocks (60) cap
+    {
+        std::vector<OcrTextLineBox> many;
+        many.reserve(80);
+        for (int i = 0; i < 80; ++i) {
+            many.push_back(OcrTextLineBox{
+                .bounds = {-5, i * 40, 120, 16},
+                .text = "Row " + std::to_string(i),
+            });
+        }
+        const auto blocks = groupOcrLinesForOverlay(many, 400, 3500);
+        ok &= expect(blocks.size() == kMaxOverlayBlocks,
+                     "groupOcrLinesForOverlay must cap output strictly at kMaxOverlayBlocks (60)");
+        for (const auto& b : blocks) {
+            ok &= expect(b.bounds.left() >= 0 && b.bounds.top() >= 0 &&
+                             b.bounds.right() <= 400 && b.bounds.bottom() <= 3500,
+                         "All grouped overlay blocks must clamp inside [0..imgW) x [0..imgH)");
+        }
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -384,6 +488,7 @@ int main(int argc, char* argv[]) {
     ok &= testAppSettingsOcrLanguagePersistence();
     ok &= testDbNetPostProcessor();
     ok &= testCtcDecoder();
+    ok &= testOcrOverlayLayoutGrouping();
 
     if (!ok) {
         return EXIT_FAILURE;

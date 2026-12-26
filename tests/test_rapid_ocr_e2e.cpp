@@ -104,6 +104,36 @@ bool containsSubstring(std::string_view haystack, std::string_view needle) noexc
     return haystack.find(needle) != std::string_view::npos;
 }
 
+bool verifyTextLinesBounds(const OcrResultData& res,
+                           const QImage& img,
+                           std::size_t minExpectedLines,
+                           const char* label) {
+    bool ok = true;
+    if (res.textLines.size() < minExpectedLines) {
+        std::cerr << "FAIL [" << label << "]: expected at least " << minExpectedLines
+                  << " textLines, got " << res.textLines.size() << '\n';
+        return false;
+    }
+    for (const auto& line : res.textLines) {
+        const bool validRect = line.bounds.width > 0 && line.bounds.height > 0 &&
+                               line.bounds.left() >= 0 && line.bounds.top() >= 0 &&
+                               line.bounds.right() <= img.width() &&
+                               line.bounds.bottom() <= img.height();
+        if (!validRect) {
+            std::cerr << "FAIL [" << label << "]: textLine out of image bounds ["
+                      << line.bounds.x << "," << line.bounds.y << " " << line.bounds.width << "x"
+                      << line.bounds.height << "] for image " << img.width() << "x" << img.height()
+                      << '\n';
+            ok = false;
+        }
+        if (line.text.empty()) {
+            std::cerr << "FAIL [" << label << "]: textLine has empty text\n";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -163,6 +193,7 @@ int main(int argc, char* argv[]) {
         ok &= expect(containsSubstring(res.recognizedText, "Hello") &&
                          containsSubstring(res.recognizedText, "12345"),
                      "Light bilingual OCR must recognize English + digits");
+        ok &= verifyTextLinesBounds(res, lightImg, 2U, "E2E Light textLines");
     }
 
     // 3. Dark-background (#1E1E1E) code + Chinese (verifies edge-color quiet padding!)
@@ -189,6 +220,7 @@ int main(int argc, char* argv[]) {
                      "Dark-mode OCR must recognize code line");
         ok &= expect(containsSubstring(res.recognizedText, "深色模式测试"),
                      "Dark-mode OCR must recognize light-on-dark Chinese");
+        ok &= verifyTextLinesBounds(res, darkImg, 2U, "E2E Dark textLines");
     }
 
     // 4. Safeguard 1: Dense multi-line mixed Chinese + English paragraph (empirically verifies
@@ -226,6 +258,7 @@ int main(int argc, char* argv[]) {
         ok &= expect(containsSubstring(res.recognizedText, "Fourth") &&
                          containsSubstring(res.recognizedText, "2026"),
                      "Dense paragraph line 4 must be recognized accurately");
+        ok &= verifyTextLinesBounds(res, denseImg, 4U, "E2E Dense Paragraph textLines");
     }
 
     // 5. Tiny single-line crop (< 48 px height) verifying tight-crop / single-line fallback
@@ -244,6 +277,7 @@ int main(int argc, char* argv[]) {
         std::cout << "[E2E Tiny] ok=" << res.ok << " text=[" << res.recognizedText << "]\n";
         ok &= expect(res.ok && containsSubstring(res.recognizedText, "99.5"),
                      "Tiny single-line crop must recognize cleanly");
+        ok &= verifyTextLinesBounds(res, tinyImg, 1U, "E2E Tiny textLines");
     }
 
     // 6. Idle session release + subsequent lazy re-initialization check

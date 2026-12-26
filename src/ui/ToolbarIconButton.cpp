@@ -215,6 +215,22 @@ void ToolbarIconButton::drawIcon(QPainter& painter,
         break;
     }
 
+    case ToolbarIconKind::Eraser: {
+        // Crisp 45-degree tilted monoline eraser block with sleeve divider and erasing baseline.
+        QPainterPath block;
+        block.moveTo(pt(8.8, 3.3));
+        block.lineTo(pt(13.4, 7.9));
+        block.lineTo(pt(8.5, 12.8));
+        block.lineTo(pt(5.9, 12.8));
+        block.lineTo(pt(2.6, 9.5));
+        block.closeSubpath();
+        painter.drawPath(block);
+
+        painter.drawLine(pt(5.6, 6.5), pt(10.2, 11.1));
+        painter.drawLine(pt(5.9, 12.8), pt(13.2, 12.8));
+        break;
+    }
+
     case ToolbarIconKind::Undo: {
         QPainterPath shaft;
         shaft.moveTo(pt(3.4, 6.2));

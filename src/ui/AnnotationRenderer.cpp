@@ -350,13 +350,18 @@ void AnnotationRenderer::renderDocument(QPainter& painter,
                                         core::PhysicalPoint surfaceOriginPhys,
                                         MosaicCache& mosaicCache,
                                         const QImage& untouchedBaseImage,
-                                        std::optional<std::size_t> skipIndex) {
+                                        std::optional<std::size_t> skipIndex,
+                                        std::optional<core::PhysicalRect> cullGlobalRect) {
     const auto& items = document.items();
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (skipIndex.has_value() && i == *skipIndex) {
             continue;
         }
         const auto& item = items[i];
+        if (cullGlobalRect.has_value() &&
+            core::annotationBounds(item).intersected(*cullGlobalRect).isEmpty()) {
+            continue;
+        }
         const QImage* pixelated = nullptr;
         if (const auto* mosaic = std::get_if<core::MosaicAnnotation>(&item)) {
             pixelated = mosaicCache.getOrBuild(

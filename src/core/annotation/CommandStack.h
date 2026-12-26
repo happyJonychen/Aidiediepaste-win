@@ -68,6 +68,23 @@ private:
     AnnotationItem removedItem_;
 };
 
+// Whole-document snapshot command for single-step undo/redo of multi-item vector edits
+// (e.g. a complete Smart Eraser drag gesture that splits strokes and/or deletes objects).
+class ReplaceAnnotationsCommand final : public IAnnotationCommand {
+public:
+    ReplaceAnnotationsCommand(AnnotationDocument& document,
+                              std::vector<AnnotationItem> beforeItems,
+                              std::vector<AnnotationItem> afterItems);
+
+    void execute() override;
+    void undo() override;
+
+private:
+    AnnotationDocument& document_;
+    std::vector<AnnotationItem> beforeItems_;
+    std::vector<AnnotationItem> afterItems_;
+};
+
 // Command-pattern Undo/Redo stack. Executing a new command truncates any redo branch.
 class CommandStack {
 public:

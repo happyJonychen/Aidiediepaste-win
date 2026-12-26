@@ -1,5 +1,6 @@
 #include "core/annotation/AnnotationDocument.h"
 #include "core/annotation/AnnotationEditing.h"
+#include "core/annotation/AnnotationEraser.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/annotation/AnnotationWheelSizing.h"
 #include "core/annotation/CommandStack.h"
@@ -1163,6 +1164,473 @@ bool testWidenedAnnotationStyleSettingsPersistence() {
     return ok;
 }
 
+bool testEraserPartialSplitBrushAndMosaicBrush() {
+    bool ok = true;
+
+    // 1. Splitting a sparse 2-point 400 px BrushAnnotation through its middle into 2 clean pieces
+    //    sandwiched between a Box (index 0) and Text (index 2) to verify exact Z-order preservation.
+    const BoxAnnotation bottomBox{
+        .bounds = {10, 10, 50, 50},
+        .color = {59, 130, 246, 255},
+        .strokeWidthPx = 4,
+    };
+    const BrushAnnotation longBrush{
+        .points = {{0, 100}, {400, 100}},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {0, 100, 401, 1},
+    };
+    const TextAnnotation topText{
+        .anchor = {10, 200},
+        .utf8Text = "Top label",
+        .color = {255, 255, 255, 255},
+        .fontPixelSize = 20,
+        .measuredSize = {90, 26},
+    };
+
+    const std::vector<AnnotationItem> initialItems = {bottomBox, longBrush, topText};
+    // Vertical capsule crossing x = 200 with radius = 10 -> effective radius = 10 + 4/2 = 12 px.
+    const EraseSweepResult splitRes =
+        eraseWithCapsule(initialItems, EraserCapsule{{200, 80}, {200, 120}, 10.0});
+
+    ok &= expect(splitRes.modified, "Middle sweep across 400px BrushAnnotation must modify document");
+    ok &= expect(splitRes.updatedItems.size() == 4U,
+                 "Split 400px BrushAnnotation must yield 4 total items (Box, Left, Right, Text)");
+    ok &= expect(!splitRes.dirtyBounds.isEmpty() &&
+                     splitRes.dirtyBounds.contains({200, 100}),
+                 "Erase dirtyBounds must cover the split stroke region");
+
+    if (splitRes.updatedItems.size() == 4U) {
+        ok &= expect(splitRes.updatedItems[0] == AnnotationItem{bottomBox},
+                     "Index 0 bottom Box must remain untouched at original Z-order");
+        ok &= expect(splitRes.updatedItems[3] == AnnotationItem{topText},
+                     "Top Text must remain above split Brush pieces at original Z-order");
+
+        const auto* leftPiece = std::get_if<BrushAnnotation>(&splitRes.updatedItems[1]);
+        const auto* rightPiece = std::get_if<BrushAnnotation>(&splitRes.updatedItems[2]);
+        ok &= expect(leftPiece != nullptr && rightPiece != nullptr,
+                     "Both replacement pieces must be BrushAnnotations");
+        if (leftPiece != nullptr && rightPiece != nullptr) {
+            ok &= expect(isAnnotationValid(splitRes.updatedItems[1]) &&
+                             isAnnotationValid(splitRes.updatedItems[2]),
+                         "Both split Brush pieces must satisfy isAnnotationValid");
+            ok &= expect(leftPiece->color == longBrush.color &&
+                             leftPiece->strokeWidthPx == longBrush.strokeWidthPx &&
+                             rightPiece->color == longBrush.color &&
+                             rightPiece->strokeWidthPx == longBrush.strokeWidthPx,
+                         "Split Brush pieces must preserve exact color and strokeWidthPx");
+            ok &= expect(leftPiece->points.size() == 2U &&
+                             leftPiece->points[0] == PhysicalPoint{0, 100} &&
+                             leftPiece->points[1] == PhysicalPoint{188, 100},
+                         "Left split Brush piece must span (0,100) -> (188,100)");
+            ok &= expect(rightPiece->points.size() == 2U &&
+                             rightPiece->points[0] == PhysicalPoint{212, 100} &&
+                             rightPiece->points[1] == PhysicalPoint{400, 100},
+                         "Right split Brush piece must span (212,100) -> (400,100)");
+            ok &= expect(leftPiece->cachedPointBounds == PhysicalRect{0, 100, 189, 1} &&
+                             rightPiece->cachedPointBounds == PhysicalRect{212, 100, 189, 1},
+                         "Split Brush pieces must have exact updated cachedPointBounds");
+        }
+    }
+
+    // 2. U-shaped multi-segment BrushAnnotation split across both vertical legs -> 3 valid pieces
+    const BrushAnnotation uBrush{
+        .points = {{100, 100}, {100, 300}, {200, 300}, {200, 100}},
+        .color = {34, 197, 94, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {100, 100, 101, 201},
+    };
+    const std::vector<AnnotationItem> uItems = {uBrush};
+    const EraseSweepResult uSplit =
+        eraseWithCapsule(uItems, EraserCapsule{{50, 200}, {250, 200}, 10.0});
+    ok &= expect(uSplit.modified && uSplit.updatedItems.size() == 3U,
+                 "Horizontal sweep across U-shaped Brush must split into 3 clean pieces");
+    for (const auto& piece : uSplit.updatedItems) {
+        ok &= expect(isAnnotationValid(piece), "Every U-split piece must satisfy isAnnotationValid");
+    }
+
+    // 3. Single-point Brush dot: miss vs hit, plus complete wipe of short multi-point stroke (0 dust)
+    const BrushAnnotation singleDot{
+        .points = {{100, 100}},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 6,
+        .cachedPointBounds = {100, 100, 1, 1},
+    };
+    const std::vector<AnnotationItem> dotItems = {singleDot};
+    ok &= expect(!eraseWithCapsule(dotItems, EraserCapsule{{130, 100}, {130, 100}, 10.0}).modified,
+                 "Eraser outside single-point Brush dot must not modify");
+    const EraseSweepResult dotHit =
+        eraseWithCapsule(dotItems, EraserCapsule{{110, 100}, {110, 100}, 10.0});
+    ok &= expect(dotHit.modified && dotHit.updatedItems.empty(),
+                 "Eraser touching single-point Brush dot must remove it cleanly");
+
+    const BrushAnnotation shortStroke{
+        .points = {{100, 100}, {110, 100}},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {100, 100, 11, 1},
+    };
+    const std::vector<AnnotationItem> shortItems = {shortStroke};
+    const EraseSweepResult wipedShort =
+        eraseWithCapsule(shortItems, EraserCapsule{{105, 100}, {105, 100}, 20.0});
+    ok &= expect(wipedShort.modified && wipedShort.updatedItems.empty(),
+                 "Completely covered multi-point Brush stroke must emit 0 pieces (zero dust)");
+
+    // 4. Negative-X secondary monitor Brush splitting
+    const BrushAnnotation negBrush{
+        .points = {{-800, 100}, {-400, 100}},
+        .color = {245, 158, 11, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {-800, 100, 401, 1},
+    };
+    const std::vector<AnnotationItem> negItems = {negBrush};
+    const EraseSweepResult negSplit =
+        eraseWithCapsule(negItems, EraserCapsule{{-600, 100}, {-600, 100}, 10.0});
+    ok &= expect(negSplit.modified && negSplit.updatedItems.size() == 2U,
+                 "Negative-X secondary monitor Brush must split into 2 pieces cleanly");
+    if (negSplit.updatedItems.size() == 2U) {
+        const auto& negL = std::get<BrushAnnotation>(negSplit.updatedItems[0]);
+        const auto& negR = std::get<BrushAnnotation>(negSplit.updatedItems[1]);
+        ok &= expect(negL.points.back() == PhysicalPoint{-612, 100} &&
+                         negR.points.front() == PhysicalPoint{-588, 100},
+                     "Negative-X Brush split coordinates must be exact");
+    }
+
+    // 5. Partial vector-split of MosaicAnnotation (MosaicShape::Brush) + whole-erase of Mosaic Rect
+    const MosaicAnnotation mosaicBrush{
+        .shape = MosaicShape::Brush,
+        .points = {{0, 300}, {400, 300}},
+        .rect = {},
+        .brushWidthPx = 28,
+        .blockSizePx = 12,
+    };
+    const MosaicAnnotation mosaicRect{
+        .shape = MosaicShape::Rect,
+        .points = {},
+        .rect = {500, 260, 120, 80},
+        .brushWidthPx = 28,
+        .blockSizePx = 16,
+    };
+    const std::vector<AnnotationItem> mosaicItems = {mosaicBrush, mosaicRect};
+    // Radius 10 + mosaic brush half-width 14 = 24 px -> cut [176, 224]
+    const EraseSweepResult mosaicBrushSplit =
+        eraseWithCapsule(mosaicItems, EraserCapsule{{200, 290}, {200, 310}, 10.0});
+    ok &= expect(mosaicBrushSplit.modified && mosaicBrushSplit.updatedItems.size() == 3U,
+                 "Mosaic Brush split must yield 2 Mosaic Brush pieces + untouched Mosaic Rect");
+    if (mosaicBrushSplit.updatedItems.size() == 3U) {
+        const auto* mL = std::get_if<MosaicAnnotation>(&mosaicBrushSplit.updatedItems[0]);
+        const auto* mR = std::get_if<MosaicAnnotation>(&mosaicBrushSplit.updatedItems[1]);
+        ok &= expect(mL != nullptr && mR != nullptr &&
+                         mL->shape == MosaicShape::Brush && mR->shape == MosaicShape::Brush &&
+                         mL->brushWidthPx == 28 && mL->blockSizePx == 12 &&
+                         mR->brushWidthPx == 28 && mR->blockSizePx == 12 &&
+                         isAnnotationValid(mosaicBrushSplit.updatedItems[0]) &&
+                         isAnnotationValid(mosaicBrushSplit.updatedItems[1]),
+                     "Split Mosaic Brush pieces must be valid and preserve brushWidthPx & blockSizePx");
+        ok &= expect(mL != nullptr && mL->points.back() == PhysicalPoint{176, 300} &&
+                         mR != nullptr && mR->points.front() == PhysicalPoint{224, 300},
+                     "Split Mosaic Brush endpoints must compensate for RoundCap half-width");
+        ok &= expect(mosaicBrushSplit.updatedItems[2] == AnnotationItem{mosaicRect},
+                     "Untouched Mosaic Rect must remain intact at original Z-order");
+    }
+
+    // Whole-erase Mosaic Rect
+    const EraseSweepResult mosaicRectErase =
+        eraseWithCapsule(mosaicItems, EraserCapsule{{560, 300}, {560, 300}, 10.0});
+    ok &= expect(mosaicRectErase.modified && mosaicRectErase.updatedItems.size() == 1U &&
+                     mosaicRectErase.updatedItems[0] == AnnotationItem{mosaicBrush},
+                 "Touching Mosaic Rect must whole-erase it while leaving Mosaic Brush intact");
+
+    return ok;
+}
+
+bool testEraserWholeObjectRulesAndHoverPreview() {
+    bool ok = true;
+
+    AnnotationDocument doc;
+    const BoxAnnotation hollowBox{
+        .bounds = {100, 100, 300, 200},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+    };
+    const BrushAnnotation innerDoodle{
+        .points = {{180, 200}, {320, 200}},
+        .color = {59, 130, 246, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {180, 200, 141, 1},
+    };
+    const ArrowAnnotation solidArrow{
+        .start = {500, 100},
+        .end = {700, 100},
+        .color = {34, 197, 94, 255},
+        .strokeWidthPx = 6,
+        .headStyle = LineHeadStyle::Arrow,
+        .strokeStyle = LineStrokeStyle::Solid,
+    };
+    const ArrowAnnotation plainLine{
+        .start = {500, 200},
+        .end = {700, 200},
+        .color = {34, 197, 94, 255},
+        .strokeWidthPx = 6,
+        .headStyle = LineHeadStyle::None,
+        .strokeStyle = LineStrokeStyle::Dashed,
+    };
+    const TextAnnotation labelText{
+        .anchor = {500, 300},
+        .utf8Text = "Erase target",
+        .color = {255, 255, 255, 255},
+        .fontPixelSize = 24,
+        .measuredSize = {140, 32},
+    };
+    const MosaicAnnotation rectMosaic{
+        .shape = MosaicShape::Rect,
+        .points = {},
+        .rect = {500, 380, 120, 60},
+        .brushWidthPx = 28,
+        .blockSizePx = 12,
+    };
+
+    doc.addItem(hollowBox);   // 0
+    doc.addItem(innerDoodle); // 1
+    doc.addItem(solidArrow);  // 2
+    doc.addItem(plainLine);   // 3
+    doc.addItem(labelText);   // 4
+    doc.addItem(rectMosaic);  // 5
+
+    // 1. Hollow Box interior MUST NOT highlight or erase the Box, while inner Brush splits cleanly!
+    const auto interiorHover = findWholeObjectsHitByEraser(doc, {250, 200}, 12.0);
+    ok &= expect(interiorHover.empty(),
+                 "Hovering Eraser over Brush inside hollow Box must NOT highlight Box or Brush");
+
+    const EraseSweepResult interiorErase =
+        eraseWithCapsule(doc.items(), EraserCapsule{{250, 185}, {250, 215}, 12.0});
+    ok &= expect(interiorErase.modified && interiorErase.updatedItems.size() == 7U,
+                 "Erasing Brush inside hollow Box must split Brush into 2 pieces and keep Box intact");
+    ok &= expect(interiorErase.updatedItems[0] == AnnotationItem{hollowBox},
+                 "Hollow Box must survive erasing inside its interior");
+
+    // 2. Touching Box border highlights & erases the Box
+    const auto boxBorderHover = findWholeObjectsHitByEraser(doc, {250, 100}, 10.0);
+    ok &= expect(boxBorderHover.size() == 1U && boxBorderHover[0] == 0U,
+                 "Hovering Box border must report Box index 0");
+    const EraseSweepResult boxBorderErase =
+        eraseWithCapsule(doc.items(), EraserCapsule{{250, 95}, {250, 105}, 10.0});
+    ok &= expect(boxBorderErase.modified && boxBorderErase.updatedItems.size() == 5U &&
+                     std::holds_alternative<BrushAnnotation>(boxBorderErase.updatedItems[0]),
+                 "Touching Box border must whole-erase Box without deleting inner Brush");
+
+    // 3. Arrow shaft + arrowhead wing vs Plain Line (no phantom arrowhead)
+    ok &= expect(findWholeObjectsHitByEraser(doc, {600, 140}, 8.0).empty(),
+                 "Far point between Arrow and Plain Line must miss both");
+    const auto arrowWingHover = findWholeObjectsHitByEraser(doc, {682, 112}, 4.0);
+    ok &= expect(arrowWingHover.size() == 1U && arrowWingHover[0] == 2U,
+                 "Touching SolidArrow arrowhead wing must highlight index 2");
+    ok &= expect(findWholeObjectsHitByEraser(doc, {682, 212}, 4.0).empty(),
+                 "Plain Line without arrowhead must miss phantom wing point");
+    const auto lineShaftHover = findWholeObjectsHitByEraser(doc, {600, 202}, 8.0);
+    ok &= expect(lineShaftHover.size() == 1U && lineShaftHover[0] == 3U,
+                 "Touching Plain Line shaft must highlight index 3");
+
+    // 4. TextAnnotation effective bounds + radiusPx
+    ok &= expect(findWholeObjectsHitByEraser(doc, {480, 316}, 8.0).empty(),
+                 "Point 20px outside Text bounds with radius 8 must miss");
+    const auto textHover = findWholeObjectsHitByEraser(doc, {494, 316}, 8.0);
+    ok &= expect(textHover.size() == 1U && textHover[0] == 4U,
+                 "Point within radiusPx of Text bounds must highlight Text index 4");
+    const EraseSweepResult textErase =
+        eraseWithCapsule(doc.items(), EraserCapsule{{494, 316}, {494, 316}, 8.0});
+    ok &= expect(textErase.modified && textErase.updatedItems.size() == 5U,
+                 "Touching Text with Eraser must whole-erase Text");
+
+    // 5. MosaicAnnotation (Rect) hit / miss
+    ok &= expect(findWholeObjectsHitByEraser(doc, {480, 410}, 8.0).empty(),
+                 "Point outside Mosaic Rect + radius must miss");
+    const auto mosaicHover = findWholeObjectsHitByEraser(doc, {560, 410}, 8.0);
+    ok &= expect(mosaicHover.size() == 1U && mosaicHover[0] == 5U,
+                 "Point inside Mosaic Rect must highlight index 5");
+
+    return ok;
+}
+
+bool testEraserFastSweepCapsuleNoTunneling() {
+    bool ok = true;
+
+    const BrushAnnotation verticalBrush{
+        .points = {{200, 0}, {200, 400}},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 2,
+        .cachedPointBounds = {200, 0, 1, 401},
+    };
+    const ArrowAnnotation verticalArrow{
+        .start = {300, 0},
+        .end = {300, 400},
+        .color = {59, 130, 246, 255},
+        .strokeWidthPx = 2,
+    };
+
+    const std::vector<AnnotationItem> items = {verticalBrush, verticalArrow};
+
+    // Fast 400 px mouse jump from x=50 directly to x=450 (both endpoints >= 150 px away!)
+    const EraseSweepResult fastRes =
+        eraseWithCapsule(items, EraserCapsule{{50, 200}, {450, 200}, 8.0});
+
+    ok &= expect(fastRes.modified, "Fast 400px capsule sweep must never tunnel past vertical strokes");
+    ok &= expect(fastRes.updatedItems.size() == 2U,
+                 "Fast sweep must split vertical Brush into 2 pieces and delete vertical Arrow");
+    if (fastRes.updatedItems.size() == 2U) {
+        const auto* topHalf = std::get_if<BrushAnnotation>(&fastRes.updatedItems[0]);
+        const auto* bottomHalf = std::get_if<BrushAnnotation>(&fastRes.updatedItems[1]);
+        ok &= expect(topHalf != nullptr && bottomHalf != nullptr,
+                     "Both surviving items after fast sweep must be split Brush halves");
+        if (topHalf != nullptr && bottomHalf != nullptr) {
+            // Effective radius = 8 + 2/2 = 9 px around y = 200 -> [0..191] and [209..400]
+            ok &= expect(topHalf->points.front() == PhysicalPoint{200, 0} &&
+                             topHalf->points.back() == PhysicalPoint{200, 191},
+                         "Top split half must span (200,0) -> (200,191)");
+            ok &= expect(bottomHalf->points.front() == PhysicalPoint{200, 209} &&
+                             bottomHalf->points.back() == PhysicalPoint{200, 400},
+                         "Bottom split half must span (200,209) -> (200,400)");
+        }
+    }
+
+    return ok;
+}
+
+bool testReplaceAnnotationsCommandUndoRedoAndEraserSettings() {
+    bool ok = true;
+
+    // 1. Single-gesture ReplaceAnnotationsCommand Undo/Redo restoring exact Z-order & geometry
+    AnnotationDocument doc;
+    CommandStack stack;
+
+    const BoxAnnotation item0{.bounds = {10, 10, 60, 60}, .strokeWidthPx = 4};
+    const BrushAnnotation item1{
+        .points = {{100, 100}, {300, 100}},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+        .cachedPointBounds = {100, 100, 201, 1},
+    };
+    const MosaicAnnotation item2{
+        .shape = MosaicShape::Rect,
+        .points = {},
+        .rect = {340, 80, 60, 40},
+        .brushWidthPx = 28,
+        .blockSizePx = 12,
+    };
+    const TextAnnotation item3{
+        .anchor = {10, 200},
+        .utf8Text = "Keep Z-order",
+        .fontPixelSize = 20,
+        .measuredSize = {110, 26},
+    };
+
+    doc.addItem(item0);
+    doc.addItem(item1);
+    doc.addItem(item2);
+    doc.addItem(item3);
+
+    const std::vector<AnnotationItem> beforeSnapshot = doc.items();
+    const std::uint64_t revBeforeGesture = doc.revision();
+
+    // Simulate multi-move live drag: move 1 splits Brush, move 2 deletes Mosaic Rect
+    EraseSweepResult step1 = eraseWithCapsule(doc.items(), EraserCapsule{{200, 80}, {200, 120}, 10.0});
+    ok &= expect(step1.modified, "Live step 1 splits Brush");
+    doc.replaceAll(std::move(step1.updatedItems));
+
+    EraseSweepResult step2 = eraseWithCapsule(doc.items(), EraserCapsule{{360, 100}, {380, 100}, 10.0});
+    ok &= expect(step2.modified, "Live step 2 deletes Mosaic Rect");
+    doc.replaceAll(std::move(step2.updatedItems));
+
+    const std::vector<AnnotationItem> afterSnapshot = doc.items();
+    ok &= expect(afterSnapshot.size() == 4U && doc.revision() > revBeforeGesture,
+                 "After 2 live steps: Box, BrushL, BrushR, Text (rev bumped)");
+
+    // Commit ONE ReplaceAnnotationsCommand on mouse release
+    stack.execute(
+        std::make_unique<ReplaceAnnotationsCommand>(doc, beforeSnapshot, afterSnapshot));
+    ok &= expect(stack.undoCount() == 1U, "Entire multi-move erase drag must be 1 Undo command");
+
+    // No-op sweep over empty space must report modified == false and push nothing onto Undo
+    const EraseSweepResult noopSweep =
+        eraseWithCapsule(doc.items(), EraserCapsule{{900, 900}, {950, 950}, 10.0});
+    ok &= expect(!noopSweep.modified && noopSweep.updatedItems.empty() && stack.undoCount() == 1U,
+                 "No-op erase sweep must not modify document or push Undo entry");
+
+    // Single Undo restores all 4 original items in exact Z-order and un-split Brush geometry
+    const std::uint64_t revBeforeUndo = doc.revision();
+    ok &= expect(stack.undo(), "Single Undo reverts entire erase gesture");
+    ok &= expect(doc.revision() > revBeforeUndo, "Undo ReplaceAnnotationsCommand must bump revision");
+    ok &= expect(doc.items() == beforeSnapshot,
+                 "Single Undo must restore exact original Z-order and un-split geometry");
+
+    // Single Redo re-applies the split + delete
+    ok &= expect(stack.redo(), "Single Redo re-applies entire erase gesture");
+    ok &= expect(doc.items() == afterSnapshot,
+                 "Single Redo must re-apply exact post-erase snapshot");
+
+    // 2. stepEraserDiameter clamping [8, 64] & hitting 12 / 20 / 36 presets + wheel guard
+    ok &= expect(clampEraserDiameter(0) == 8 && clampEraserDiameter(200) == 64,
+                 "clampEraserDiameter must enforce [8, 64]");
+    ok &= expect(stepEraserDiameter(20, -2) == 12, "Eraser 20 - 2 notches == 12 (S preset)");
+    ok &= expect(stepEraserDiameter(12, +2) == 20, "Eraser 12 + 2 notches == 20 (M preset)");
+    ok &= expect(stepEraserDiameter(20, +4) == 36, "Eraser 20 + 4 notches == 36 (L preset)");
+    ok &= expect(stepEraserDiameter(8, -4) == 8, "Eraser clamps at min 8");
+    ok &= expect(stepEraserDiameter(64, +4) == 64, "Eraser clamps at max 64");
+
+    AnnotationWheelGuardInput eraserGuard{
+        .isAdjustingWithSelection = true,
+        .effectiveTool = AnnotationTool::Eraser,
+    };
+    ok &= expect(shouldHandleAnnotationWheel(eraserGuard),
+                 "Wheel resizing must be allowed while Eraser tool is active");
+    eraserGuard.isErasing = true;
+    ok &= expect(!shouldHandleAnnotationWheel(eraserGuard),
+                 "Wheel resizing must be blocked while actively erasing mid-drag");
+
+    // 3. AppSettings [Annotation]/eraser_width persistence, clamping, and non-numeric fallback
+    namespace fs = std::filesystem;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path tempRoot =
+        fs::temp_directory_path() / ("aidiediepaste_p2_eraser_cfg_" + std::to_string(stamp));
+    fs::create_directories(tempRoot / "app");
+    const auto loc = resolveConfigLocation(tempRoot / "app", tempRoot / "fallback");
+
+    {
+        AppSettings fresh(loc);
+        ok &= expect(fresh.annotationEraserWidth() == kDefaultEraserDiameterPx,
+                     "Fresh AppSettings eraser_width must default to 20");
+        fresh.setAnnotationEraserWidth(36);
+    }
+    {
+        AppSettings reader(loc);
+        ok &= expect(reader.annotationEraserWidth() == 36,
+                     "Persisted eraser_width=36 must round-trip in settings.ini");
+        reader.setAnnotationEraserWidth(2);
+    }
+    {
+        AppSettings readerMin(loc);
+        ok &= expect(readerMin.annotationEraserWidth() == 8,
+                     "Out-of-range eraser_width < 8 must clamp to 8");
+        readerMin.setAnnotationEraserWidth(120);
+    }
+    {
+        AppSettings readerMax(loc);
+        ok &= expect(readerMax.annotationEraserWidth() == 64,
+                     "Out-of-range eraser_width > 64 must clamp to 64");
+        readerMax.setValue(QStringLiteral("Annotation/eraser_width"), QStringLiteral("invalid"));
+        readerMax.sync();
+    }
+    {
+        AppSettings readerGarbage(loc);
+        ok &= expect(readerGarbage.annotationEraserWidth() == kDefaultEraserDiameterPx,
+                     "Non-numeric hand-edited eraser_width must fall back cleanly to default 20");
+    }
+
+    std::error_code ec;
+    fs::remove_all(tempRoot, ec);
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -1182,11 +1650,15 @@ int main(int argc, char* argv[]) {
     allPassed &= testBrushAnnotationDecimationBoundsHitTestMoveAndUndoRedo();
     allPassed &= testWheelSizingSteppingAccumulatorGuardsAndCoalescing();
     allPassed &= testWidenedAnnotationStyleSettingsPersistence();
+    allPassed &= testEraserPartialSplitBrushAndMosaicBrush();
+    allPassed &= testEraserWholeObjectRulesAndHoverPreview();
+    allPassed &= testEraserFastSweepCapsuleNoTunneling();
+    allPassed &= testReplaceAnnotationsCommandUndoRedoAndEraserSettings();
 
     if (!allPassed) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "All Milestone 3 + V0.8.0 P2 Brush & Wheel annotation tests passed.\n";
+    std::cout << "All Milestone 3 + V0.8.0 P2 + V0.9.0 P2 Eraser annotation tests passed.\n";
     return EXIT_SUCCESS;
 }

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -272,6 +273,70 @@ void classifyHttpFailure(int httpStatus,
     }
 }
 
+void classifyBatchHttpFailure(int httpStatus,
+                              const core::BatchTranslationProtocolParseResult& parsed,
+                              BatchTranslationResult& out) {
+    out.ok = false;
+    out.httpStatus = httpStatus;
+    out.providerErrorCode = parsed.providerErrorCode;
+    out.errorDetail = parsed.errorDetail;
+
+    if (httpStatus == 401 || httpStatus == 403 || parsed.isAuthError) {
+        out.errorKind = TranslationErrorKind::AuthFailed;
+    } else if (httpStatus == 429 || httpStatus == 456 || parsed.isRateLimitError) {
+        out.errorKind = TranslationErrorKind::RateLimited;
+    } else if (!parsed.providerErrorCode.empty()) {
+        out.errorKind = TranslationErrorKind::ProviderError;
+    } else {
+        out.errorKind = TranslationErrorKind::HttpError;
+    }
+}
+
+void classifyBatchParseFailure(int httpStatus,
+                               const core::BatchTranslationProtocolParseResult& parsed,
+                               BatchTranslationResult& out) {
+    out.ok = false;
+    out.httpStatus = httpStatus;
+    out.providerErrorCode = parsed.providerErrorCode;
+    out.errorDetail = parsed.errorDetail;
+    if (parsed.isAuthError) {
+        out.errorKind = TranslationErrorKind::AuthFailed;
+    } else if (parsed.isRateLimitError) {
+        out.errorKind = TranslationErrorKind::RateLimited;
+    } else if (!parsed.providerErrorCode.empty()) {
+        out.errorKind = TranslationErrorKind::ProviderError;
+    } else {
+        out.errorKind = TranslationErrorKind::ParseError;
+    }
+}
+
+struct ChunkRange {
+    std::size_t start = 0;
+    std::size_t count = 0;
+};
+
+std::vector<ChunkRange> computeBatchChunks(std::span<const std::string> blocks,
+                                           std::size_t maxChunkBytes,
+                                           std::size_t maxChunkCount) {
+    std::vector<ChunkRange> chunks;
+    std::size_t i = 0;
+    while (i < blocks.size()) {
+        std::size_t count = 0;
+        std::size_t bytes = 0;
+        while (i + count < blocks.size()) {
+            const std::size_t blockBytes = blocks[i + count].size() + 2U;
+            if (count > 0U && (count >= maxChunkCount || bytes + blockBytes > maxChunkBytes)) {
+                break;
+            }
+            bytes += blockBytes;
+            ++count;
+        }
+        chunks.push_back(ChunkRange{i, count});
+        i += count;
+    }
+    return chunks;
+}
+
 } // namespace
 
 WinTranslationService::~WinTranslationService() {
@@ -307,6 +372,34 @@ void WinTranslationService::translateAsync(TranslationRequest request, Translati
     job.cancelled = std::make_shared<std::atomic_bool>(false);
     job.translateRequest = std::move(request);
     job.translateCallback = std::move(onDone);
+
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        if (shutdownRequested_.load(std::memory_order_acquire)) {
+            return;
+        }
+        job.internalToken = ++currentToken_;
+        queue_.push_back(std::move(job));
+        ensureWorkerStartedLocked();
+    }
+    queueCv_.notify_one();
+}
+
+void WinTranslationService::translateBatchAsync(BatchTranslationRequest request,
+                                                BatchTranslationCallback onDone) {
+    if (!onDone) {
+        return;
+    }
+    if (shutdownRequested_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    PendingJob job;
+    job.kind = PendingJob::Kind::TranslateBatch;
+    job.callerGen = request.requestGeneration;
+    job.cancelled = std::make_shared<std::atomic_bool>(false);
+    job.batchRequest = std::move(request);
+    job.batchCallback = std::move(onDone);
 
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
@@ -455,6 +548,13 @@ void WinTranslationService::workerLoop() {
                 !shutdownRequested_.load(std::memory_order_acquire) &&
                 result.errorKind != TranslationErrorKind::Cancelled && job.translateCallback) {
                 job.translateCallback(job.callerGen, std::move(result));
+            }
+        } else if (job.kind == PendingJob::Kind::TranslateBatch) {
+            BatchTranslationResult result = executeBatchTranslate(job.batchRequest, job.cancelled);
+            if (!job.cancelled->load(std::memory_order_acquire) &&
+                !shutdownRequested_.load(std::memory_order_acquire) &&
+                result.errorKind != TranslationErrorKind::Cancelled && job.batchCallback) {
+                job.batchCallback(job.callerGen, std::move(result));
             }
         } else {
             ModelsFetchResult result =
@@ -946,6 +1046,311 @@ TranslationResult WinTranslationService::executeTranslate(
         out.ok = true;
         out.httpStatus = http.httpStatus;
         out.translatedText = parsed.translatedText;
+        return out;
+    }
+    }
+
+    out.errorKind = TranslationErrorKind::NotConfigured;
+    return out;
+}
+
+BatchTranslationResult WinTranslationService::executeBatchTranslate(
+    const BatchTranslationRequest& req,
+    const std::shared_ptr<std::atomic_bool>& cancelFlag) {
+    BatchTranslationResult out;
+
+    bool hasAnyText = false;
+    for (const auto& block : req.sourceBlocks) {
+        if (!trimAscii(block).empty()) {
+            hasAnyText = true;
+            break;
+        }
+    }
+    if (req.sourceBlocks.empty() || !hasAnyText) {
+        out.errorKind = TranslationErrorKind::EmptyText;
+        return out;
+    }
+
+    // Resolve AutoZhEn ONCE across combined block text so every overlay block shares one target.
+    const core::TranslationTargetLanguage effectiveTarget =
+        core::resolveEffectiveBatchTargetLanguage(req.targetLanguage, req.sourceBlocks);
+    out.resolvedTargetLanguage = effectiveTarget;
+
+    const auto isAborted = [&]() noexcept {
+        return shutdownRequested_.load(std::memory_order_acquire) ||
+               (cancelFlag && cancelFlag->load(std::memory_order_acquire));
+    };
+
+    constexpr std::size_t kMaxBatchPayloadBytes = 3800U;
+
+    switch (req.provider) {
+    case core::TranslationProvider::OpenAiCompatible: {
+        const std::string_view baseUrl = trimAscii(req.openAiBaseUrl);
+        const std::string_view model = trimAscii(req.openAiModel);
+        const std::string_view apiKey = trimAscii(req.openAiApiKey);
+        if (baseUrl.empty() || model.empty() || (!req.openAiApiKeyOptional && apiKey.empty())) {
+            out.errorKind = TranslationErrorKind::NotConfigured;
+            return out;
+        }
+
+        const std::string endpoint = core::buildOpenAiChatCompletionsUrl(baseUrl);
+        if (endpoint.empty()) {
+            out.errorKind = TranslationErrorKind::InvalidEndpointUrl;
+            return out;
+        }
+
+        const auto chunks = computeBatchChunks(req.sourceBlocks, kMaxBatchPayloadBytes, 30U);
+        out.translatedBlocks.reserve(req.sourceBlocks.size());
+
+        for (const auto& chunk : chunks) {
+            if (isAborted()) {
+                out.errorKind = TranslationErrorKind::Cancelled;
+                return out;
+            }
+            const std::span<const std::string> slice(
+                req.sourceBlocks.data() + chunk.start, chunk.count);
+            const std::string body =
+                core::buildOpenAiBatchChatRequestJson(model, slice, effectiveTarget);
+            std::string authHeader;
+            if (!apiKey.empty()) {
+                authHeader = "Bearer " + std::string(apiKey);
+            }
+
+            const HttpResponseData http = performHttpRequest(
+                endpoint, true, "application/json; charset=utf-8", authHeader, body, cancelFlag);
+            if (!authHeader.empty()) {
+                ::SecureZeroMemory(authHeader.data(), authHeader.size());
+            }
+            if (!http.transportOk) {
+                out.errorKind = http.transportError;
+                out.errorDetail = http.errorDetail;
+                return out;
+            }
+
+            const core::BatchTranslationProtocolParseResult parsed =
+                core::parseOpenAiBatchChatResponseJson(http.bodyUtf8, chunk.count);
+            if (http.httpStatus < 200 || http.httpStatus >= 300) {
+                classifyBatchHttpFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            if (!parsed.ok) {
+                classifyBatchParseFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            out.httpStatus = http.httpStatus;
+            for (const auto& item : parsed.translations) {
+                out.translatedBlocks.push_back(item);
+            }
+        }
+
+        out.ok = (out.translatedBlocks.size() == req.sourceBlocks.size());
+        if (!out.ok) {
+            out.errorKind = TranslationErrorKind::ParseError;
+        }
+        return out;
+    }
+
+    case core::TranslationProvider::Youdao: {
+        const std::string_view appKey = trimAscii(req.youdaoAppKey);
+        const std::string_view appSecret = trimAscii(req.youdaoAppSecret);
+        if (appKey.empty() || appSecret.empty()) {
+            out.errorKind = TranslationErrorKind::NotConfigured;
+            return out;
+        }
+
+        const auto chunks = computeBatchChunks(req.sourceBlocks, kMaxBatchPayloadBytes, 30U);
+        out.translatedBlocks.reserve(req.sourceBlocks.size());
+
+        for (const auto& chunk : chunks) {
+            if (isAborted()) {
+                out.errorKind = TranslationErrorKind::Cancelled;
+                return out;
+            }
+            const std::span<const std::string> slice(
+                req.sourceBlocks.data() + chunk.start, chunk.count);
+            const std::string joinedPayload = core::prepareMultilineBatchPayload(slice);
+            const std::string salt = generateRandomSaltHex();
+            const auto curtimeNum = std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::system_clock::now().time_since_epoch())
+                                        .count();
+            const std::string curtimeSec = std::to_string(curtimeNum);
+
+            std::string signPlaintext = core::buildYoudaoSignPlaintext(
+                appKey, joinedPayload, salt, curtimeSec, appSecret);
+            const std::string signHex = computeSha256Hex(signPlaintext);
+            if (!signPlaintext.empty()) {
+                ::SecureZeroMemory(signPlaintext.data(), signPlaintext.size());
+            }
+            if (signHex.empty()) {
+                out.errorKind = TranslationErrorKind::ProviderError;
+                out.errorDetail = "SHA-256 signing failed";
+                return out;
+            }
+
+            const std::string formBody = core::buildYoudaoFormBody(
+                joinedPayload, effectiveTarget, appKey, salt, curtimeSec, signHex);
+
+            const HttpResponseData http = performHttpRequest(
+                core::kYoudaoTranslateEndpointUrl,
+                true,
+                "application/x-www-form-urlencoded; charset=utf-8",
+                {},
+                formBody,
+                cancelFlag);
+            if (!http.transportOk) {
+                out.errorKind = http.transportError;
+                out.errorDetail = http.errorDetail;
+                return out;
+            }
+
+            const core::BatchTranslationProtocolParseResult parsed =
+                core::parseYoudaoBatchResponseJson(http.bodyUtf8, chunk.count);
+            if (http.httpStatus < 200 || http.httpStatus >= 300) {
+                classifyBatchHttpFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            if (!parsed.ok) {
+                classifyBatchParseFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            out.httpStatus = http.httpStatus;
+            for (const auto& item : parsed.translations) {
+                out.translatedBlocks.push_back(item);
+            }
+        }
+
+        out.ok = (out.translatedBlocks.size() == req.sourceBlocks.size());
+        if (!out.ok) {
+            out.errorKind = TranslationErrorKind::ParseError;
+        }
+        return out;
+    }
+
+    case core::TranslationProvider::Baidu: {
+        const std::string_view appId = trimAscii(req.baiduAppId);
+        const std::string_view secretKey = trimAscii(req.baiduSecretKey);
+        if (appId.empty() || secretKey.empty()) {
+            out.errorKind = TranslationErrorKind::NotConfigured;
+            return out;
+        }
+
+        const auto chunks = computeBatchChunks(req.sourceBlocks, kMaxBatchPayloadBytes, 30U);
+        out.translatedBlocks.reserve(req.sourceBlocks.size());
+
+        for (const auto& chunk : chunks) {
+            if (isAborted()) {
+                out.errorKind = TranslationErrorKind::Cancelled;
+                return out;
+            }
+            const std::span<const std::string> slice(
+                req.sourceBlocks.data() + chunk.start, chunk.count);
+            const std::string joinedPayload = core::prepareMultilineBatchPayload(slice);
+            const std::string salt = generateRandomSaltHex();
+
+            std::string signPlaintext =
+                core::buildBaiduSignPlaintext(appId, joinedPayload, salt, secretKey);
+            const std::string signHex = computeMd5Hex(signPlaintext);
+            if (!signPlaintext.empty()) {
+                ::SecureZeroMemory(signPlaintext.data(), signPlaintext.size());
+            }
+            if (signHex.empty()) {
+                out.errorKind = TranslationErrorKind::ProviderError;
+                out.errorDetail = "MD5 signing failed";
+                return out;
+            }
+
+            const std::string formBody =
+                core::buildBaiduFormBody(joinedPayload, effectiveTarget, appId, salt, signHex);
+
+            const HttpResponseData http = performHttpRequest(
+                core::kBaiduTranslateEndpointUrl,
+                true,
+                "application/x-www-form-urlencoded; charset=utf-8",
+                {},
+                formBody,
+                cancelFlag);
+            if (!http.transportOk) {
+                out.errorKind = http.transportError;
+                out.errorDetail = http.errorDetail;
+                return out;
+            }
+
+            const core::BatchTranslationProtocolParseResult parsed =
+                core::parseBaiduBatchResponseJson(http.bodyUtf8, chunk.count);
+            if (http.httpStatus < 200 || http.httpStatus >= 300) {
+                classifyBatchHttpFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            if (!parsed.ok) {
+                classifyBatchParseFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            out.httpStatus = http.httpStatus;
+            for (const auto& item : parsed.translations) {
+                out.translatedBlocks.push_back(item);
+            }
+        }
+
+        out.ok = (out.translatedBlocks.size() == req.sourceBlocks.size());
+        if (!out.ok) {
+            out.errorKind = TranslationErrorKind::ParseError;
+        }
+        return out;
+    }
+
+    case core::TranslationProvider::DeepL: {
+        const std::string_view authKey = trimAscii(req.deepLAuthKey);
+        if (authKey.empty()) {
+            out.errorKind = TranslationErrorKind::NotConfigured;
+            return out;
+        }
+
+        const std::string endpoint = core::resolveDeepLEndpointUrl(authKey);
+        // DeepL allows up to 50 text items per request; cap safely at 40.
+        const auto chunks = computeBatchChunks(req.sourceBlocks, 8192U, 40U);
+        out.translatedBlocks.reserve(req.sourceBlocks.size());
+
+        for (const auto& chunk : chunks) {
+            if (isAborted()) {
+                out.errorKind = TranslationErrorKind::Cancelled;
+                return out;
+            }
+            const std::span<const std::string> slice(
+                req.sourceBlocks.data() + chunk.start, chunk.count);
+            const std::string body = core::buildDeepLBatchRequestJson(slice, effectiveTarget);
+            std::string authHeader = "DeepL-Auth-Key " + std::string(authKey);
+
+            const HttpResponseData http = performHttpRequest(
+                endpoint, true, "application/json; charset=utf-8", authHeader, body, cancelFlag);
+            if (!authHeader.empty()) {
+                ::SecureZeroMemory(authHeader.data(), authHeader.size());
+            }
+            if (!http.transportOk) {
+                out.errorKind = http.transportError;
+                out.errorDetail = http.errorDetail;
+                return out;
+            }
+
+            const core::BatchTranslationProtocolParseResult parsed =
+                core::parseDeepLBatchResponseJson(http.bodyUtf8, chunk.count);
+            if (http.httpStatus < 200 || http.httpStatus >= 300) {
+                classifyBatchHttpFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            if (!parsed.ok) {
+                classifyBatchParseFailure(http.httpStatus, parsed, out);
+                return out;
+            }
+            out.httpStatus = http.httpStatus;
+            for (const auto& item : parsed.translations) {
+                out.translatedBlocks.push_back(item);
+            }
+        }
+
+        out.ok = (out.translatedBlocks.size() == req.sourceBlocks.size());
+        if (!out.ok) {
+            out.errorKind = TranslationErrorKind::ParseError;
+        }
         return out;
     }
     }

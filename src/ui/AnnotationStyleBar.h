@@ -42,6 +42,7 @@ public:
     void setSelectedMosaicShape(core::MosaicShape shape);
     void setSelectedMosaicBlockSize(int blockSizePx);
     void setSelectedMosaicBrushWidth(int brushWidthLogicalPx);
+    void setSelectedEraserWidth(int widthLogicalPx);
 
     [[nodiscard]] bool hasOpenPopup() const noexcept;
     [[nodiscard]] bool isActivePopupSurface(const QObject* obj) const noexcept;
@@ -71,6 +72,7 @@ signals:
     void mosaicShapeSelected(core::MosaicShape shape);
     void mosaicBlockSizeSelected(int blockSizePx);
     void mosaicBrushWidthSelected(int brushWidthLogicalPx);
+    void eraserWidthSelected(int widthLogicalPx);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -131,6 +133,7 @@ private:
     core::MosaicShape selectedMosaicShape_ = core::MosaicShape::Brush;
     int selectedMosaicBlockSize_ = 12;
     int selectedMosaicBrushWidth_ = 28;
+    int selectedEraserWidth_ = core::kDefaultEraserDiameterPx;
 
     QWidget* arrowPresetGroup_ = nullptr;
     QWidget* colorGroup_ = nullptr;
@@ -140,14 +143,17 @@ private:
     QWidget* mosaicShapeGroup_ = nullptr;
     QWidget* mosaicBlockGroup_ = nullptr;
     QWidget* mosaicBrushGroup_ = nullptr;
+    QWidget* eraserSizeGroup_ = nullptr;
 
     QWidget* sizeSectionLabel_ = nullptr;
     QWidget* fontSectionLabel_ = nullptr;
     QWidget* blockSectionLabel_ = nullptr;
     QWidget* brushWidthSectionLabel_ = nullptr;
+    QWidget* eraserSizeSectionLabel_ = nullptr;
     QWidget* strokeValueReadout_ = nullptr;
     QWidget* mosaicBlockValueReadout_ = nullptr;
     QWidget* mosaicBrushValueReadout_ = nullptr;
+    QWidget* eraserSizeValueReadout_ = nullptr;
 
     QAbstractButton* arrowPresetTrigger_ = nullptr;
     QPointer<QWidget> presetPopup_;
@@ -162,6 +168,7 @@ private:
     std::vector<IntButtonEntry> strokeButtons_;
     std::vector<IntButtonEntry> blockButtons_;
     std::vector<IntButtonEntry> brushButtons_;
+    std::vector<IntButtonEntry> eraserSizeButtons_;
     QAbstractButton* brushModeBtn_ = nullptr;
     QAbstractButton* rectModeBtn_ = nullptr;
     std::vector<TooltipBinding> tooltipBindings_;

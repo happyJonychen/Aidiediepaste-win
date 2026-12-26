@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/ocr/OcrOverlayLayout.h"
+
 #include <QImage>
 
 #include <atomic>
@@ -37,6 +39,7 @@ struct OcrResultData {
     OcrErrorKind errorKind = OcrErrorKind::None;
     OcrEngineKind engineKind = OcrEngineKind::None;
     std::string recognizedText;
+    std::vector<core::OcrTextLineBox> textLines;
     std::string usedLanguageTag;
     std::vector<OcrLanguageInfo> availableLanguages;
     std::string detail;

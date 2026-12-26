@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace aidiediepaste::core {
 namespace {
@@ -144,6 +145,79 @@ SubElementNodeDecision evaluateSubElementNode(const SubElementNodeInput& node,
     decision.descendChildren = !atomicLeaf && (!cursorPoint.has_value() || decision.containsCursor);
     decision.markResolved = atomicLeaf && decision.recordRect;
     return decision;
+}
+
+SubElementScan::SubElementScan(PhysicalRect windowBounds,
+                               std::optional<PhysicalPoint> cursor,
+                               std::vector<RawSubElementRect> childWindows)
+    : windowBounds_(windowBounds), cursor_(cursor), rawRects_(std::move(childWindows)) {}
+
+bool SubElementScan::beginExpansion() noexcept {
+    if (expanded_ >= kMaxSubElementExpandedNodes) {
+        markIncomplete();
+        return false;
+    }
+    ++expanded_;
+    emptyWrappers_ = 0;
+    return true;
+}
+
+SubElementNodeDecision SubElementScan::inspectChild(const SubElementNodeInput& child,
+                                                    int childDepth) {
+    auto decision = evaluateSubElementNode(child, windowBounds_, cursor_);
+    if (decision.recordRect) {
+        if (recorded_ < kMaxSubElementRecordedRects || decision.containsCursor) {
+            rawRects_.push_back(child.rawBounds);
+            ++recorded_;
+            if (decision.markResolved) {
+                leaves_.push_back(decision.clippedRect);
+            }
+        } else {
+            // Keep looking for the row under the pointer, even in a very large list.
+            markIncomplete();
+        }
+    }
+    if (decision.descendChildren) {
+        if (childDepth >= kMaxSubElementDepth ||
+            (decision.isEmptyWrapper && emptyWrappers_ >= kMaxEmptyWrapperDescentsPerNode)) {
+            markIncomplete();
+            decision.descendChildren = false;
+        } else if (decision.isEmptyWrapper) {
+            ++emptyWrappers_;
+        }
+    }
+    return decision;
+}
+
+void SubElementScan::finishExpansion(PhysicalRect parent) {
+    if (!parent.isEmpty()) {
+        parents_.push_back(parent);
+    }
+}
+
+SubElementScanResult SubElementScan::finish(PhysicalRect target) && {
+    SubElementScanResult result;
+    result.subRects = sanitizeSubElementRects(rawRects_, windowBounds_);
+    if (incomplete_) {
+        result.status = SubElementScanStatus::Incomplete;
+        result.observedLeaves = std::move(leaves_);
+        return result;
+    }
+
+    auto& resolved = result.resolvedRects;
+    resolved = std::move(leaves_);
+    resolved.insert(resolved.end(), parents_.begin(), parents_.end());
+    // A small Win32/UIA border mismatch should settle after a complete probe.
+    if (cursor_ && !target.isEmpty()) {
+        const auto smallerUnresolved = [&](const PhysicalRect& rect) {
+            return rect.area() < target.area() && rect.contains(*cursor_) &&
+                   std::find(resolved.begin(), resolved.end(), rect) == resolved.end();
+        };
+        if (std::none_of(result.subRects.begin(), result.subRects.end(), smallerUnresolved)) {
+            resolved.push_back(target);
+        }
+    }
+    return result;
 }
 
 std::vector<PhysicalRect> sanitizeSubElementRects(std::span<const RawSubElementRect> rawRects,

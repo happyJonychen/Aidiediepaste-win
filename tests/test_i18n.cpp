@@ -494,6 +494,54 @@ bool testTranslationCatalogCompletenessAndParity() {
     checkToken(TextKey::SettingsDpapiSecurityNote, "config/settings.ini");
     checkToken(TextKey::SettingsHintDeepL, ":fx");
 
+    // V0.9.0 P2 Smart Hybrid Vector Eraser catalog spot checks
+    for (const TextKey key : {
+             TextKey::ToolEraserName,
+             TextKey::ToolEraserTooltip,
+             TextKey::StyleSectionEraserSize,
+             TextKey::StyleEraserSizeTooltip,
+             TextKey::StyleEraserSizeReadoutTooltip,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.9.0 P2 Eraser keys must have non-empty EN and ZH-CN strings");
+    }
+    {
+        const auto guideEn = lookupText(TextKey::GuidePage2BodyHtml, ResolvedLanguage::English);
+        const auto guideZh =
+            lookupText(TextKey::GuidePage2BodyHtml, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(guideEn.find("Eraser") != std::string_view::npos && containsNonAscii(guideZh),
+                     "GuidePage2BodyHtml must describe the Smart Eraser in both EN and ZH-CN");
+    }
+
+    // V0.9.0 P3 Form B In-Image Overlay Translation catalog spot checks
+    for (const TextKey key : {
+             TextKey::TranslationButtonOverlay,
+             TextKey::TranslationButtonOverlayTooltip,
+             TextKey::TranslationOverlayPaneTitle,
+             TextKey::TranslationOverlayPaneTitlePlain,
+             TextKey::TranslationButtonCopyImage,
+             TextKey::TranslationButtonSaveImage,
+             TextKey::TranslationButtonPinImage,
+             TextKey::TranslationStatusOverlayReady,
+             TextKey::TranslationStatusImageCopied,
+             TextKey::TranslationErrNoOverlayRegions,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.9.0 P3 Form B Overlay keys must have non-empty EN and ZH-CN strings");
+    }
+    {
+        const auto guide4En = lookupText(TextKey::GuidePage4BodyHtml, ResolvedLanguage::English);
+        const auto guide4Zh =
+            lookupText(TextKey::GuidePage4BodyHtml, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(guide4En.find("Overlay") != std::string_view::npos &&
+                         containsNonAscii(guide4Zh),
+                     "GuidePage4BodyHtml must mention Form B Overlay translation in EN and ZH-CN");
+    }
+
     return ok;
 }
 

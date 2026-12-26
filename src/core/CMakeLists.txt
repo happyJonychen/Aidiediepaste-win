@@ -27,6 +27,8 @@ add_library(aidiediepaste_core STATIC
     annotation/AnnotationDocument.cpp
     annotation/AnnotationEditing.h
     annotation/AnnotationEditing.cpp
+    annotation/AnnotationEraser.h
+    annotation/AnnotationEraser.cpp
     annotation/CommandStack.h
     annotation/CommandStack.cpp
     pin/PinTransform.h
@@ -38,6 +40,8 @@ add_library(aidiediepaste_core STATIC
     i18n/TranslationCatalog.cpp
     ocr/OcrTextPostProcessor.h
     ocr/OcrTextPostProcessor.cpp
+    ocr/OcrOverlayLayout.h
+    ocr/OcrOverlayLayout.cpp
     ocr/DbNetPostProcessor.h
     ocr/DbNetPostProcessor.cpp
     ocr/CtcDecoder.h
@@ -48,6 +52,8 @@ add_library(aidiediepaste_core STATIC
     translation/TranslationTypes.h
     translation/TranslationProtocol.h
     translation/TranslationProtocol.cpp
+    translation/OverlayColorSampler.h
+    translation/OverlayColorSampler.cpp
 )
 
 target_include_directories(aidiediepaste_core

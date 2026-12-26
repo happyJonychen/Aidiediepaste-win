@@ -57,6 +57,38 @@ struct TranslationResult {
     std::string errorDetail;
 };
 
+struct BatchTranslationRequest {
+    std::uint64_t requestGeneration = 0;
+    core::TranslationProvider provider = core::TranslationProvider::OpenAiCompatible;
+    core::TranslationTargetLanguage targetLanguage = core::TranslationTargetLanguage::AutoZhEn;
+    std::vector<std::string> sourceBlocks;
+
+    // Provider credentials & endpoint parameters (decrypted in-memory only; never logged).
+    std::string openAiBaseUrl;
+    std::string openAiModel;
+    std::string openAiApiKey;
+    bool openAiApiKeyOptional = false;
+
+    std::string youdaoAppKey;
+    std::string youdaoAppSecret;
+
+    std::string baiduAppId;
+    std::string baiduSecretKey;
+
+    std::string deepLAuthKey;
+};
+
+struct BatchTranslationResult {
+    bool ok = false;
+    TranslationErrorKind errorKind = TranslationErrorKind::None;
+    int httpStatus = 0;
+    core::TranslationTargetLanguage resolvedTargetLanguage =
+        core::TranslationTargetLanguage::SimplifiedChinese;
+    std::vector<std::string> translatedBlocks;
+    std::string providerErrorCode;
+    std::string errorDetail;
+};
+
 struct ModelsFetchResult {
     bool ok = false;
     TranslationErrorKind errorKind = TranslationErrorKind::None;
@@ -69,6 +101,8 @@ struct ModelsFetchResult {
 // Callers must marshal UI updates onto the GUI thread.
 using TranslationCallback =
     std::function<void(std::uint64_t requestGeneration, TranslationResult result)>;
+using BatchTranslationCallback =
+    std::function<void(std::uint64_t requestGeneration, BatchTranslationResult result)>;
 using ModelsCallback =
     std::function<void(std::uint64_t requestGeneration, ModelsFetchResult result)>;
 
@@ -84,6 +118,8 @@ public:
     }
 
     virtual void translateAsync(TranslationRequest request, TranslationCallback onDone) = 0;
+    virtual void translateBatchAsync(BatchTranslationRequest request,
+                                     BatchTranslationCallback onDone) = 0;
     virtual void fetchOpenAiModelsAsync(std::uint64_t requestGeneration,
                                         std::string baseUrl,
                                         std::string apiKey,

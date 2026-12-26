@@ -8,11 +8,13 @@
 #include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
 #include "core/hotkeys/HotkeyBinding.h"
+#include "core/ocr/OcrOverlayLayout.h"
 #include "core/translation/TranslationTypes.h"
 #include "platform/IOcrService.h"
 #include "platform/IScreenCapturer.h"
 #include "platform/ITranslationService.h"
 #include "ui/CaptureHistoryStorage.h"
+#include "ui/OverlayTranslationRenderer.h"
 
 #include <QColor>
 #include <QImage>
@@ -124,10 +126,16 @@ private:
     void loadCaptureShortcuts();
     void syncSelectionAndHoverToOverlays();
     void syncOverlays();
-    void syncCommittedAnnotationsToOverlays();
+    void syncCommittedAnnotationsToOverlays(
+        std::optional<core::PhysicalRect> dirtyGlobalPhys = std::nullopt);
     void syncPreviewAnnotationToOverlays();
     void syncSelectionChromeToOverlays();
     void syncStyleBarToState();
+    [[nodiscard]] bool isCursorOverFloatingUi() const noexcept;
+    void updateEraserVisuals(core::PhysicalPoint globalPos);
+    void clearEraserVisualsOnOverlays();
+    void applyEraserCapsuleStep(core::PhysicalPoint fromPt, core::PhysicalPoint toPt);
+    void cancelActiveErase();
     [[nodiscard]] core::AnnotationTool effectiveStyleTool() const noexcept;
     void updateActionBarPosition();
     void updateUndoRedoUi();
@@ -137,7 +145,8 @@ private:
     [[nodiscard]] bool switchToHistorySlot(std::uint64_t targetEntryId);
     void recordOrUpdateHistoryBeforeEndSession();
     void cancelPendingSubElementScan();
-    void requestSubElementsForHoveredWindowIfNeeded();
+    void refreshLiveHover();
+    void requestSubElementsForHoveredWindowIfNeeded(core::PhysicalPoint cursorPos);
     void refreshHoverCursors(core::PhysicalPoint globalPos);
     [[nodiscard]] int annotationHitMarginPhysical(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] int annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept;
@@ -192,6 +201,7 @@ private:
     void onPointerMoved(core::PhysicalPoint fallbackPos);
     void onPointerReleased(core::PhysicalPoint fallbackPos, Qt::MouseButton button);
     void onPointerDoubleClicked(core::PhysicalPoint fallbackPos, Qt::MouseButton button);
+    void onOverlayPointerLeft(CaptureOverlayWidget* sourceOverlay);
     void onFirstOverlayPainted();
 
     void commitCopy();
@@ -208,6 +218,11 @@ private:
                                  core::TranslationTargetLanguage targetLang);
     void handleCaptureTranslationFinished(std::uint64_t generation,
                                           platform::TranslationResult result);
+    void handleCaptureOverlayToggled(bool enabled, core::TranslationTargetLanguage targetLang);
+    void handleCaptureBatchTranslationFinished(std::uint64_t generation,
+                                               platform::BatchTranslationResult result);
+    void pushOverlayPatchesToOverlays();
+    void clearOverlayTranslation(bool clearCache);
     void cancelCaptureTranslation();
     void recordPerfSample(double captureMs, double windowSnapshotMs, double firstPaintMs) const;
 
@@ -235,10 +250,17 @@ private:
     int mosaicBlockSizePx_ = 12;
     int mosaicBrushWidthLogical_ = 28;
     core::MosaicShape mosaicShape_ = core::MosaicShape::Brush;
+    int eraserWidthLogical_ = core::kDefaultEraserDiameterPx;
 
     bool isDrawingAnnotation_ = false;
     core::PhysicalPoint annotationDragStart_{};
     std::optional<core::AnnotationItem> activePreviewItem_;
+
+    bool isErasing_ = false;
+    bool eraserModifiedAny_ = false;
+    core::PhysicalPoint lastEraserPos_{};
+    std::vector<core::AnnotationItem> eraserBeforeItems_;
+    core::PhysicalRect eraserGestureDirtyBounds_;
 
     std::optional<std::size_t> selectedAnnotationIndex_;
     std::optional<std::size_t> hiddenAnnotationIndex_;
@@ -261,6 +283,20 @@ private:
     bool captureOcrInFlight_ = false;
     std::uint64_t translationRequestGeneration_ = 0;
     bool captureTranslationInFlight_ = false;
+    std::uint64_t lastCompletedOcrGen_ = 0;
+    core::PhysicalRect lastOcrSelectionPhys_;
+    std::vector<core::OcrTextLineBox> lastOcrTextLines_;
+    std::vector<core::OverlayParagraphBlock> overlayPendingBlocks_;
+    core::TranslationTargetLanguage overlayPendingTargetLang_ =
+        core::TranslationTargetLanguage::AutoZhEn;
+    std::vector<OverlayTranslatedPatch> overlayTranslationPatches_;
+    bool overlayTranslationEnabled_ = false;
+    std::uint64_t overlayCacheOcrGen_ = 0;
+    core::TranslationTargetLanguage overlayCacheTargetLang_ =
+        core::TranslationTargetLanguage::AutoZhEn;
+    core::TranslationTargetLanguage overlayCacheResolvedTarget_ =
+        core::TranslationTargetLanguage::SimplifiedChinese;
+    QString overlayCacheCombinedText_;
 
     // Run-scoped disk-backed capture history (metadata & editable vector annotations only in RAM)
     core::CaptureHistoryStore historyStore_;
@@ -275,8 +311,7 @@ private:
 
     // Per-session Tier 2 async sub-element scan tracking
     std::uint64_t subElementSessionGen_ = 0;
-    std::uintptr_t inFlightSubElementWindow_ = 0;
-    core::PhysicalRect inFlightSubElementTargetRect_{};
+    bool subElementScanInFlight_ = false;
 
     bool trayDelayPending_ = false;
     bool appFilterInstalled_ = false;

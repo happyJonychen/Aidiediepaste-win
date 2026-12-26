@@ -3,8 +3,10 @@
 #include "core/capture/FloatingUiPlacement.h"
 #include "core/config/AppSettings.h"
 #include "core/i18n/TranslationCatalog.h"
+#include "platform/IClipboardService.h"
 #include "platform/ISecretProtector.h"
 #include "ui/ClipboardFileHelper.h"
+#include "ui/ImageSaveHelper.h"
 #include "ui/LocalizationManager.h"
 #include "ui/TranslationUiHelper.h"
 
@@ -19,12 +21,17 @@
 #include <QHideEvent>
 #include <QLabel>
 #include <QMetaObject>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QPalette>
+#include <QPen>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRectF>
 #include <QScreen>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QtLogging>
@@ -66,6 +73,65 @@ int countUnicodeCodePoints(const QString& text) noexcept {
     return count;
 }
 
+class OverlayImagePreviewWidget final : public QWidget {
+public:
+    explicit OverlayImagePreviewWidget(QWidget* parent = nullptr)
+        : QWidget(parent) {
+        setMinimumHeight(180);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+
+    void setImage(const QImage& image) {
+        image_ = image;
+        update();
+    }
+
+    void clearImage() {
+        if (image_.isNull()) {
+            return;
+        }
+        image_ = QImage();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool darkBg = palette().color(QPalette::Window).lightness() < 128;
+        const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(QPen(darkBg ? QColor(0x33, 0x41, 0x55) : QColor(0xCB, 0xD5, 0xE1), 1.0));
+        painter.setBrush(darkBg ? QColor(0x0F, 0x17, 0x2A) : QColor(0xF8, 0xFA, 0xFC));
+        painter.drawRoundedRect(frame, 6.0, 6.0);
+
+        if (image_.isNull() || image_.width() <= 0 || image_.height() <= 0) {
+            return;
+        }
+
+        const QRectF avail = frame.adjusted(6.0, 6.0, -6.0, -6.0);
+        if (avail.width() <= 2.0 || avail.height() <= 2.0) {
+            return;
+        }
+
+        const qreal scaleX = avail.width() / static_cast<qreal>(image_.width());
+        const qreal scaleY = avail.height() / static_cast<qreal>(image_.height());
+        const qreal scale = std::min(scaleX, scaleY);
+        const qreal drawW = static_cast<qreal>(image_.width()) * scale;
+        const qreal drawH = static_cast<qreal>(image_.height()) * scale;
+        const QRectF target(avail.center().x() - drawW * 0.5,
+                            avail.center().y() - drawH * 0.5,
+                            drawW,
+                            drawH);
+
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, scale < 1.0);
+        painter.drawImage(target, image_);
+    }
+
+private:
+    QImage image_;
+};
+
 } // namespace
 
 OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
@@ -73,6 +139,7 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
                                  platform::IOcrService& ocrService,
                                  platform::ISecretProtector& secretProtector,
                                  platform::ITranslationService& translationService,
+                                 platform::IClipboardService& clipboard,
                                  QWidget* parent)
     : QDialog(parent),
       settings_(settings),
@@ -80,6 +147,7 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
       ocrService_(ocrService),
       secretProtector_(secretProtector),
       translationService_(translationService),
+      clipboard_(clipboard),
       selectedLanguageTag_(settings.ocrLanguageTag()),
       targetLanguage_(settings.translationTargetLanguage()) {
     setWindowFlags((windowFlags() & ~Qt::WindowContextHelpButtonHint) | Qt::Window);
@@ -146,6 +214,15 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
     connect(translateButton_, &QPushButton::clicked, this, &OcrResultDialog::startTranslation);
     transBar->addWidget(translateButton_);
 
+    overlayButton_ = new QPushButton(this);
+    overlayButton_->setCheckable(true);
+    overlayButton_->setAutoDefault(false);
+    connect(overlayButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::onOverlayButtonClicked);
+    transBar->addWidget(overlayButton_);
+
     translationSettingsButton_ = new QPushButton(this);
     translationSettingsButton_->setAutoDefault(false);
     connect(translationSettingsButton_,
@@ -155,6 +232,54 @@ OcrResultDialog::OcrResultDialog(core::AppSettings& settings,
     transBar->addWidget(translationSettingsButton_);
 
     root->addLayout(transBar);
+
+    // Expandable Form B Translated Image Overlay Preview (hidden until Overlay is toggled ON)
+    overlayPreviewSection_ = new QWidget(this);
+    overlayPreviewSection_->setVisible(false);
+    auto* overlayLayout = new QVBoxLayout(overlayPreviewSection_);
+    overlayLayout->setContentsMargins(0, 2, 0, 0);
+    overlayLayout->setSpacing(6);
+
+    auto* overlayHeader = new QHBoxLayout();
+    overlayHeader->setContentsMargins(0, 0, 0, 0);
+    overlayHeader->setSpacing(6);
+
+    overlayTitleLabel_ = new QLabel(overlayPreviewSection_);
+    QFont overlayBoldFont = overlayTitleLabel_->font();
+    overlayBoldFont.setBold(true);
+    overlayTitleLabel_->setFont(overlayBoldFont);
+    overlayHeader->addWidget(overlayTitleLabel_, 1);
+
+    copyOverlayImageButton_ = new QPushButton(overlayPreviewSection_);
+    copyOverlayImageButton_->setAutoDefault(false);
+    connect(copyOverlayImageButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::copyOverlayImage);
+    overlayHeader->addWidget(copyOverlayImageButton_);
+
+    saveOverlayImageButton_ = new QPushButton(overlayPreviewSection_);
+    saveOverlayImageButton_->setAutoDefault(false);
+    connect(saveOverlayImageButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::saveOverlayImage);
+    overlayHeader->addWidget(saveOverlayImageButton_);
+
+    pinOverlayImageButton_ = new QPushButton(overlayPreviewSection_);
+    pinOverlayImageButton_->setAutoDefault(false);
+    connect(pinOverlayImageButton_,
+            &QPushButton::clicked,
+            this,
+            &OcrResultDialog::pinOverlayImage);
+    overlayHeader->addWidget(pinOverlayImageButton_);
+
+    overlayLayout->addLayout(overlayHeader);
+
+    overlayPreviewWidget_ = new OverlayImagePreviewWidget(overlayPreviewSection_);
+    overlayLayout->addWidget(overlayPreviewWidget_, 1);
+
+    root->addWidget(overlayPreviewSection_, 2);
 
     // Expandable Form A Translation Section (hidden until Translate is triggered)
     translationSection_ = new QWidget(this);
@@ -292,6 +417,7 @@ void OcrResultDialog::hideEvent(QHideEvent* event) {
 
 void OcrResultDialog::releaseResources() {
     cancelTranslation();
+    clearOverlayState(true);
     clearTranslation(true);
 
     requestGeneration_ = ocrService_.nextRequestGeneration();
@@ -299,6 +425,8 @@ void OcrResultDialog::releaseResources() {
         ocrInFlight_ = false;
         ocrService_.cancelPending(requestGeneration_);
     }
+    lastCompletedOcrGen_ = 0;
+    lastTextLines_.clear();
     isRecognizing_ = false;
     if (statusKind_ == StatusKind::Recognizing) {
         statusKind_ = StatusKind::Idle;
@@ -364,7 +492,10 @@ void OcrResultDialog::positionForAnchorOrScreen(const QRect& anchorLogicalRect,
 
 void OcrResultDialog::runOcrForCurrentImage() {
     cancelTranslation();
+    clearOverlayState(true);
     clearTranslation(true);
+    lastCompletedOcrGen_ = 0;
+    lastTextLines_.clear();
 
     const std::uint64_t gen = ocrService_.nextRequestGeneration();
     requestGeneration_ = gen;
@@ -425,6 +556,8 @@ void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
     }
 
     if (result.ok) {
+        lastCompletedOcrGen_ = generation;
+        lastTextLines_ = result.textLines;
         const QString text = QString::fromUtf8(
             result.recognizedText.data(),
             static_cast<qsizetype>(result.recognizedText.size()));
@@ -439,8 +572,12 @@ void OcrResultDialog::handleRecognitionFinished(std::uint64_t generation,
             textEdit_->setFocus(Qt::OtherFocusReason);
         }
     } else if (result.errorKind == platform::OcrErrorKind::Cancelled) {
+        lastCompletedOcrGen_ = 0;
+        lastTextLines_.clear();
         statusKind_ = StatusKind::Idle;
     } else {
+        lastCompletedOcrGen_ = 0;
+        lastTextLines_.clear();
         statusKind_ = StatusKind::Error;
         lastErrorKind_ = result.errorKind;
         lastErrorTag_ =
@@ -551,6 +688,9 @@ void OcrResultDialog::onTargetLanguageActivated(int index) {
     }
     targetLanguage_ = chosen;
     settings_.setTranslationTargetLanguage(targetLanguage_);
+    if (overlayActive_) {
+        onOverlayButtonClicked(true);
+    }
 }
 
 void OcrResultDialog::startTranslation() {
@@ -560,6 +700,10 @@ void OcrResultDialog::startTranslation() {
     }
 
     cancelTranslation();
+    if (!overlayActive_ && overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(false);
+    }
 
     const std::uint64_t gen = translationService_.nextRequestGeneration();
     bool configured = false;
@@ -642,13 +786,308 @@ void OcrResultDialog::handleTranslationFinished(std::uint64_t generation,
     updateActionButtons();
 }
 
+void OcrResultDialog::onOverlayButtonClicked(bool checked) {
+    if (!checked) {
+        if (isOverlayTranslating_) {
+            cancelTranslation();
+        }
+        overlayActive_ = false;
+        isOverlayTranslating_ = false;
+        if (overlayPreviewSection_ != nullptr) {
+            overlayPreviewSection_->setVisible(false);
+        }
+        if (translationStatusKind_ == TranslationStatusKind::OverlayReady ||
+            translationStatusKind_ == TranslationStatusKind::ImageCopied ||
+            translationStatusKind_ == TranslationStatusKind::Translating) {
+            translationStatusKind_ =
+                hasResolvedTarget_ ? TranslationStatusKind::Done : TranslationStatusKind::Idle;
+        }
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    if (sourceImage_.isNull() || lastCompletedOcrGen_ == 0 || lastTextLines_.empty()) {
+        overlayActive_ = false;
+        if (overlayButton_ != nullptr) {
+            const QSignalBlocker blocker(overlayButton_);
+            overlayButton_->setChecked(false);
+        }
+        translationSection_->setVisible(true);
+        translationStatusKind_ = TranslationStatusKind::NoOverlayRegions;
+        lastTranslationError_ = {};
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    // Instant A/B toggle cache hit while dialog stays open.
+    if (overlayCacheOcrGen_ == lastCompletedOcrGen_ &&
+        overlayCacheTargetLang_ == targetLanguage_ &&
+        !translatedPreviewImage_.isNull() &&
+        !overlayPatches_.empty()) {
+        cancelTranslation();
+        overlayActive_ = true;
+        hasResolvedTarget_ = true;
+        resolvedTargetLanguage_ = overlayCacheResolvedTarget_;
+        if (auto* preview = dynamic_cast<OverlayImagePreviewWidget*>(overlayPreviewWidget_)) {
+            preview->setImage(translatedPreviewImage_);
+        }
+        overlayPreviewSection_->setVisible(true);
+        translationSection_->setVisible(true);
+        translationEdit_->setPlainText(overlayCacheCombinedText_);
+        translationStatusKind_ = TranslationStatusKind::OverlayReady;
+        ensureExpandedHeight(680);
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    cancelTranslation();
+
+    std::vector<core::OverlayParagraphBlock> blocks =
+        core::groupOcrLinesForOverlay(lastTextLines_, sourceImage_.width(), sourceImage_.height());
+    if (blocks.empty()) {
+        overlayActive_ = false;
+        if (overlayButton_ != nullptr) {
+            const QSignalBlocker blocker(overlayButton_);
+            overlayButton_->setChecked(false);
+        }
+        translationSection_->setVisible(true);
+        translationStatusKind_ = TranslationStatusKind::NoOverlayRegions;
+        lastTranslationError_ = {};
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    std::vector<std::string> sourceBlocks;
+    sourceBlocks.reserve(blocks.size());
+    for (const auto& block : blocks) {
+        sourceBlocks.push_back(block.sourceText);
+    }
+
+    const std::uint64_t gen = translationService_.nextRequestGeneration();
+    bool configured = false;
+    platform::BatchTranslationRequest req = buildBatchTranslationRequestFromSettings(
+        settings_.translationSettings(),
+        secretProtector_,
+        std::move(sourceBlocks),
+        targetLanguage_,
+        gen,
+        configured);
+
+    translationSection_->setVisible(true);
+    ensureExpandedHeight(560);
+    lastTranslationError_ = {};
+
+    if (!configured) {
+        overlayActive_ = false;
+        isOverlayTranslating_ = false;
+        if (overlayButton_ != nullptr) {
+            const QSignalBlocker blocker(overlayButton_);
+            overlayButton_->setChecked(false);
+        }
+        translationStatusKind_ = TranslationStatusKind::Error;
+        lastTranslationError_.errorKind = platform::TranslationErrorKind::NotConfigured;
+        updateTranslationLabels();
+        updateActionButtons();
+        return;
+    }
+
+    overlayPendingBlocks_ = std::move(blocks);
+    overlayPendingTargetLang_ = targetLanguage_;
+    translationRequestGeneration_ = gen;
+    translationInFlight_ = true;
+    isOverlayTranslating_ = true;
+    overlayActive_ = true;
+    translationStatusKind_ = TranslationStatusKind::Translating;
+    updateTranslationLabels();
+    updateActionButtons();
+
+    QPointer<OcrResultDialog> self(this);
+    translationService_.translateBatchAsync(
+        std::move(req),
+        [self](std::uint64_t finishedGen, platform::BatchTranslationResult result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, finishedGen, res = std::move(result)]() mutable {
+                    if (self) {
+                        self->handleBatchTranslationFinished(finishedGen, std::move(res));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void OcrResultDialog::handleBatchTranslationFinished(std::uint64_t generation,
+                                                     platform::BatchTranslationResult result) {
+    if (generation == translationRequestGeneration_) {
+        translationInFlight_ = false;
+    }
+    if (generation != translationRequestGeneration_ || !isVisible()) {
+        return;
+    }
+
+    isOverlayTranslating_ = false;
+    auto pendingBlocks = std::move(overlayPendingBlocks_);
+    overlayPendingBlocks_.clear();
+
+    const auto failAndUncheck = [this](TranslationStatusKind kind,
+                                       const platform::TranslationResult& err) {
+        overlayActive_ = false;
+        if (overlayButton_ != nullptr) {
+            const QSignalBlocker blocker(overlayButton_);
+            overlayButton_->setChecked(false);
+        }
+        if (overlayPreviewSection_ != nullptr) {
+            overlayPreviewSection_->setVisible(false);
+        }
+        translationSection_->setVisible(true);
+        translationStatusKind_ = kind;
+        lastTranslationError_ = err;
+        updateTranslationLabels();
+        updateActionButtons();
+    };
+
+    if (!result.ok) {
+        if (result.errorKind == platform::TranslationErrorKind::Cancelled) {
+            failAndUncheck(TranslationStatusKind::Idle, {});
+        } else {
+            failAndUncheck(TranslationStatusKind::Error,
+                           adaptBatchErrorToTranslationResult(result));
+        }
+        return;
+    }
+
+    if (sourceImage_.isNull() || result.translatedBlocks.size() != pendingBlocks.size()) {
+        platform::TranslationResult err;
+        err.errorKind = platform::TranslationErrorKind::ParseError;
+        failAndUncheck(TranslationStatusKind::Error, err);
+        return;
+    }
+
+    std::vector<OverlayTranslatedPatch> patches =
+        buildOverlayTranslatedPatches(sourceImage_, pendingBlocks, result.translatedBlocks);
+    if (patches.empty()) {
+        failAndUncheck(TranslationStatusKind::NoOverlayRegions, {});
+        return;
+    }
+
+    QImage composed = OverlayTranslationRenderer::composeTranslatedImage(sourceImage_, patches);
+    if (composed.isNull()) {
+        platform::TranslationResult err;
+        err.errorKind = platform::TranslationErrorKind::ParseError;
+        failAndUncheck(TranslationStatusKind::Error, err);
+        return;
+    }
+
+    overlayPatches_ = std::move(patches);
+    translatedPreviewImage_ = std::move(composed);
+    overlayCacheOcrGen_ = lastCompletedOcrGen_;
+    overlayCacheTargetLang_ = overlayPendingTargetLang_;
+    overlayCacheResolvedTarget_ = result.resolvedTargetLanguage;
+    overlayCacheCombinedText_ = joinOverlayTranslatedBlocks(result.translatedBlocks);
+
+    overlayActive_ = true;
+    hasResolvedTarget_ = true;
+    resolvedTargetLanguage_ = result.resolvedTargetLanguage;
+    lastTranslationError_ = {};
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(true);
+    }
+    if (auto* preview = dynamic_cast<OverlayImagePreviewWidget*>(overlayPreviewWidget_)) {
+        preview->setImage(translatedPreviewImage_);
+    }
+    overlayPreviewSection_->setVisible(true);
+    translationSection_->setVisible(true);
+    translationEdit_->setPlainText(overlayCacheCombinedText_);
+    translationStatusKind_ = TranslationStatusKind::OverlayReady;
+    ensureExpandedHeight(680);
+    updateTranslationLabels();
+    updateActionButtons();
+}
+
+void OcrResultDialog::copyOverlayImage() {
+    if (translatedPreviewImage_.isNull()) {
+        return;
+    }
+
+    (void)ClipboardFileHelper::advanceClipboardGeneration();
+    const auto clipRes = clipboard_.copyImage(translatedPreviewImage_);
+    if (!clipRes.ok) {
+        emit statusNotification(
+            localization_.tr(core::TextKey::NotifyClipboardErrorTitle),
+            localization_.formatClipboardError(clipRes.errorKind, clipRes.errorMessage),
+            true);
+        return;
+    }
+
+    translationStatusKind_ = TranslationStatusKind::ImageCopied;
+    updateTranslationLabels();
+}
+
+void OcrResultDialog::saveOverlayImage() {
+    if (translatedPreviewImage_.isNull()) {
+        return;
+    }
+
+    ImageSaveHelper::promptAndSaveAsync(
+        translatedPreviewImage_,
+        settings_,
+        localization_,
+        this,
+        [this](const QString& title, const QString& msg) {
+            emit statusNotification(title, msg, true);
+        });
+}
+
+void OcrResultDialog::pinOverlayImage() {
+    if (translatedPreviewImage_.isNull()) {
+        return;
+    }
+
+    QScreen* screen = windowHandle() != nullptr && windowHandle()->screen() != nullptr
+                          ? windowHandle()->screen()
+                          : QGuiApplication::primaryScreen();
+    emit pinImageReady(translatedPreviewImage_, QRect(), screen);
+}
+
 void OcrResultDialog::cancelTranslation() {
     if (translationInFlight_ && translationRequestGeneration_ != 0) {
         translationService_.cancelPending(translationRequestGeneration_);
     }
     translationInFlight_ = false;
     isTranslating_ = false;
+    isOverlayTranslating_ = false;
     translationRequestGeneration_ = 0;
+    overlayPendingBlocks_.clear();
+}
+
+void OcrResultDialog::clearOverlayState(bool clearCache) {
+    overlayActive_ = false;
+    isOverlayTranslating_ = false;
+    overlayPendingBlocks_.clear();
+    if (overlayButton_ != nullptr) {
+        const QSignalBlocker blocker(overlayButton_);
+        overlayButton_->setChecked(false);
+    }
+    if (overlayPreviewSection_ != nullptr) {
+        overlayPreviewSection_->setVisible(false);
+    }
+    if (clearCache) {
+        overlayPatches_.clear();
+        translatedPreviewImage_ = QImage();
+        overlayCacheOcrGen_ = 0;
+        overlayCacheCombinedText_.clear();
+        if (auto* preview = dynamic_cast<OverlayImagePreviewWidget*>(overlayPreviewWidget_)) {
+            preview->clearImage();
+        }
+    }
 }
 
 void OcrResultDialog::clearTranslation(bool collapseSection) {
@@ -680,15 +1119,14 @@ void OcrResultDialog::copyTranslatedText() {
     updateTranslationLabels();
 }
 
-void OcrResultDialog::ensureExpandedHeight() {
-    constexpr int kMinExpandedHeight = 560;
-    if (height() >= kMinExpandedHeight) {
+void OcrResultDialog::ensureExpandedHeight(int minExpandedHeight) {
+    if (height() >= minExpandedHeight) {
         return;
     }
     QScreen* screen = windowHandle() != nullptr && windowHandle()->screen() != nullptr
                           ? windowHandle()->screen()
                           : QGuiApplication::primaryScreen();
-    int targetH = kMinExpandedHeight;
+    int targetH = minExpandedHeight;
     if (screen != nullptr) {
         const QRect avail = screen->availableGeometry();
         targetH = std::min(targetH, std::max(360, avail.height() - 48));
@@ -708,14 +1146,32 @@ void OcrResultDialog::updateActionButtons() {
     copyAndCloseButton_->setEnabled(canCopy);
 
     if (translateButton_ != nullptr) {
-        translateButton_->setEnabled(!isRecognizing_ && !isTranslating_ && hasSource);
+        translateButton_->setEnabled(
+            !isRecognizing_ && !isTranslating_ && !isOverlayTranslating_ && hasSource);
         translateButton_->setText(localization_.tr(
             isTranslating_ ? core::TextKey::TranslationButtonTranslating
                            : core::TextKey::TranslationButtonTranslate));
     }
+    if (overlayButton_ != nullptr) {
+        const bool hasBoxes = !sourceImage_.isNull() && !lastTextLines_.empty();
+        overlayButton_->setEnabled(!isRecognizing_ && !isTranslating_ && hasBoxes);
+        overlayButton_->setText(localization_.tr(
+            isOverlayTranslating_ ? core::TextKey::TranslationButtonTranslating
+                                  : core::TextKey::TranslationButtonOverlay));
+    }
+    const bool hasOverlayImg = !translatedPreviewImage_.isNull() && !isOverlayTranslating_;
+    if (copyOverlayImageButton_ != nullptr) {
+        copyOverlayImageButton_->setEnabled(hasOverlayImg);
+    }
+    if (saveOverlayImageButton_ != nullptr) {
+        saveOverlayImageButton_->setEnabled(hasOverlayImg);
+    }
+    if (pinOverlayImageButton_ != nullptr) {
+        pinOverlayImageButton_->setEnabled(hasOverlayImg);
+    }
     if (copyTranslationButton_ != nullptr) {
         const bool hasTranslated =
-            !isTranslating_ && translationEdit_ != nullptr &&
+            !isTranslating_ && !isOverlayTranslating_ && translationEdit_ != nullptr &&
             !translationEdit_->toPlainText().trimmed().isEmpty();
         copyTranslationButton_->setEnabled(hasTranslated);
     }
@@ -816,6 +1272,17 @@ void OcrResultDialog::updateStatusLabel() {
 }
 
 void OcrResultDialog::updateTranslationLabels() {
+    if (overlayTitleLabel_ != nullptr) {
+        if (hasResolvedTarget_) {
+            overlayTitleLabel_->setText(
+                localization_.tr(core::TextKey::TranslationOverlayPaneTitle)
+                    .arg(targetLanguageDisplayName(localization_, resolvedTargetLanguage_)));
+        } else {
+            overlayTitleLabel_->setText(
+                localization_.tr(core::TextKey::TranslationOverlayPaneTitlePlain));
+        }
+    }
+
     if (translationTitleLabel_ != nullptr) {
         if (hasResolvedTarget_) {
             translationTitleLabel_->setText(
@@ -849,10 +1316,29 @@ void OcrResultDialog::updateTranslationLabels() {
         translationStatusLabel_->setStyleSheet(QString());
         translationStatusLabel_->setVisible(true);
         return;
+    case TranslationStatusKind::OverlayReady:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusOverlayReady)
+                .arg(static_cast<qulonglong>(overlayPatches_.size())));
+        translationStatusLabel_->setStyleSheet(QStringLiteral("color: #16A34A; font-weight: 500;"));
+        translationStatusLabel_->setVisible(true);
+        return;
     case TranslationStatusKind::Copied:
         translationStatusLabel_->setText(
             localization_.tr(core::TextKey::TranslationStatusCopied));
         translationStatusLabel_->setStyleSheet(QStringLiteral("color: #16A34A; font-weight: 500;"));
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::ImageCopied:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationStatusImageCopied));
+        translationStatusLabel_->setStyleSheet(QStringLiteral("color: #16A34A; font-weight: 500;"));
+        translationStatusLabel_->setVisible(true);
+        return;
+    case TranslationStatusKind::NoOverlayRegions:
+        translationStatusLabel_->setText(
+            localization_.tr(core::TextKey::TranslationErrNoOverlayRegions));
+        translationStatusLabel_->setStyleSheet(QStringLiteral("color: #DC2626; font-weight: 500;"));
         translationStatusLabel_->setVisible(true);
         return;
     case TranslationStatusKind::Error:
@@ -872,6 +1358,22 @@ void OcrResultDialog::retranslateUi() {
 
     targetLangLabel_->setText(localization_.tr(core::TextKey::TranslationTargetLabel));
     populateTargetLanguageCombo(targetLangCombo_, localization_, targetLanguage_);
+    if (overlayButton_ != nullptr) {
+        overlayButton_->setToolTip(
+            localization_.tr(core::TextKey::TranslationButtonOverlayTooltip));
+    }
+    if (copyOverlayImageButton_ != nullptr) {
+        copyOverlayImageButton_->setText(
+            localization_.tr(core::TextKey::TranslationButtonCopyImage));
+    }
+    if (saveOverlayImageButton_ != nullptr) {
+        saveOverlayImageButton_->setText(
+            localization_.tr(core::TextKey::TranslationButtonSaveImage));
+    }
+    if (pinOverlayImageButton_ != nullptr) {
+        pinOverlayImageButton_->setText(
+            localization_.tr(core::TextKey::TranslationButtonPinImage));
+    }
     translationSettingsButton_->setText(
         localization_.tr(core::TextKey::TranslationButtonSettings));
     copyTranslationButton_->setText(localization_.tr(core::TextKey::TranslationButtonCopy));

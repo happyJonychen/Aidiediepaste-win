@@ -1,10 +1,9 @@
 #pragma once
 
-#include "core/capture/GeometryTypes.h"
+#include "core/capture/SubElementFilter.h"
 
 #include <cstdint>
 #include <functional>
-#include <vector>
 
 namespace aidiediepaste::platform {
 
@@ -14,14 +13,12 @@ struct SubElementRequest {
     core::PhysicalRect windowBounds;
     core::PhysicalPoint cursorPoint;
     bool hasCursorPoint = false;
+    bool initialProbe = false;
     bool includeChildHwnds = true;
     core::PhysicalRect probeTargetRect;
 };
 
-struct SubElementScanResult {
-    std::vector<core::PhysicalRect> subRects;
-    std::vector<core::PhysicalRect> resolvedRects;
-};
+using SubElementScanResult = core::SubElementScanResult;
 
 // Invoked on the background worker thread when a bounded scan completes for a still-active
 // session generation. Callers must marshal UI updates onto the GUI thread.

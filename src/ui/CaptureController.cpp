@@ -1,5 +1,6 @@
 #include "ui/CaptureController.h"
 
+#include "core/annotation/AnnotationEraser.h"
 #include "core/capture/CaptureKeyRouting.h"
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
@@ -108,6 +109,7 @@ void CaptureController::loadAnnotationPreferences() {
     mosaicShape_ = (settings_.annotationMosaicShape() == QStringLiteral("rect"))
                        ? core::MosaicShape::Rect
                        : core::MosaicShape::Brush;
+    eraserWidthLogical_ = settings_.annotationEraserWidth();
 }
 
 void CaptureController::loadCaptureShortcuts() {
@@ -179,6 +181,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     activeTool_ = core::AnnotationTool::None;
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
+    isErasing_ = false;
+    eraserModifiedAny_ = false;
+    eraserBeforeItems_.clear();
+    eraserGestureDirtyBounds_ = {};
     selectedAnnotationIndex_.reset();
     hiddenAnnotationIndex_.reset();
     reEditingTextIndex_.reset();
@@ -274,6 +280,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
                 this,
                 &CaptureController::onPointerDoubleClicked);
         connect(overlay,
+                &CaptureOverlayWidget::pointerLeft,
+                this,
+                &CaptureController::onOverlayPointerLeft);
+        connect(overlay,
                 &CaptureOverlayWidget::wheelScrolled,
                 this,
                 &CaptureController::onOverlayWheel);
@@ -338,6 +348,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
     styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
+    styleBar_->setSelectedEraserWidth(eraserWidthLogical_);
 
     connect(styleBar_, &AnnotationStyleBar::colorSelected, this, [this](const QColor& c) {
         annotationColor_ = c;
@@ -454,6 +465,13 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         mosaicBrushWidthLogical_ = brushPx;
         settings_.setAnnotationMosaicBrushWidth(brushPx);
     });
+    connect(styleBar_, &AnnotationStyleBar::eraserWidthSelected, this, [this](int eraserPx) {
+        eraserWidthLogical_ = core::clampEraserDiameter(eraserPx);
+        settings_.setAnnotationEraserWidth(eraserWidthLogical_);
+        if (session_.isActive() && activeTool_ == core::AnnotationTool::Eraser) {
+            updateEraserVisuals(capturer_.currentCursorPhysicalPos());
+        }
+    });
     styleBar_->hide();
 
     // Apply initial hovered-window visual before showing so frame 1 highlights immediately.
@@ -493,6 +511,10 @@ void CaptureController::endSession() {
 
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
+    isErasing_ = false;
+    eraserModifiedAny_ = false;
+    eraserBeforeItems_.clear();
+    eraserGestureDirtyBounds_ = {};
     selectedAnnotationIndex_.reset();
     hiddenAnnotationIndex_.reset();
     reEditingTextIndex_.reset();
@@ -510,6 +532,10 @@ void CaptureController::endSession() {
     }
 
     cancelCaptureTranslation();
+    clearOverlayTranslation(true);
+    lastCompletedOcrGen_ = 0;
+    lastOcrSelectionPhys_ = {};
+    lastOcrTextLines_.clear();
     if (ocrPanel_) {
         ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
         if (captureOcrInFlight_) {
@@ -782,6 +808,10 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             cancelActiveAnnotationEdit();
             return true;
         }
+        if (isErasing_) {
+            cancelActiveErase();
+            return true;
+        }
         if (isDrawingAnnotation_) {
             cancelActiveStroke();
             return true;
@@ -814,7 +844,8 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     if (!presetPopupOpen &&
         !session_.isDragging() &&
         !isDrawingAnnotation_ &&
-        !isEditingAnnotation_) {
+        !isEditingAnnotation_ &&
+        !isErasing_) {
         if (matchesCaptureShortcut(historyPrevShortcut_, key, cleanMods)) {
             navigateHistoryOlder();
             return true;
@@ -940,12 +971,16 @@ void CaptureController::setActiveTool(core::AnnotationTool tool) {
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
     }
+    if (isErasing_) {
+        cancelActiveErase();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
     selectedAnnotationIndex_.reset();
     resetWheelEditState();
     clearAllWheelIndicators();
+    clearEraserVisualsOnOverlays();
 
     activeTool_ = tool;
     if (actionBar_) {
@@ -1092,6 +1127,138 @@ void CaptureController::cancelActiveStroke() {
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
     syncPreviewAnnotationToOverlays();
+}
+
+void CaptureController::cancelActiveErase() {
+    if (!isErasing_) {
+        return;
+    }
+    isErasing_ = false;
+    const bool hadChanges = eraserModifiedAny_;
+    auto beforeItems = std::move(eraserBeforeItems_);
+    eraserBeforeItems_.clear();
+    eraserModifiedAny_ = false;
+    eraserGestureDirtyBounds_ = {};
+
+    if (hadChanges) {
+        annotationDoc_.replaceAll(std::move(beforeItems));
+        syncCommittedAnnotationsToOverlays();
+    }
+    updateEraserVisuals(capturer_.currentCursorPhysicalPos());
+}
+
+void CaptureController::applyEraserCapsuleStep(core::PhysicalPoint fromPt,
+                                               core::PhysicalPoint toPt) {
+    const double dpr = activeDprAt(toPt);
+    const double radiusPhys =
+        std::max(1.0, (static_cast<double>(eraserWidthLogical_) * dpr) * 0.5);
+    core::EraseSweepResult res =
+        core::eraseWithCapsule(annotationDoc_.items(), {fromPt, toPt, radiusPhys});
+    if (!res.modified) {
+        return;
+    }
+    eraserModifiedAny_ = true;
+    eraserGestureDirtyBounds_ = eraserGestureDirtyBounds_.united(res.dirtyBounds);
+    annotationDoc_.replaceAll(std::move(res.updatedItems));
+    syncCommittedAnnotationsToOverlays(
+        res.dirtyBounds.isEmpty() ? std::nullopt : std::optional<core::PhysicalRect>{res.dirtyBounds});
+}
+
+bool CaptureController::isCursorOverFloatingUi() const noexcept {
+    const QPoint globalCursorLogical = QCursor::pos();
+    const bool overOcr = ocrPanel_ && ocrPanel_->isVisible() &&
+                         ocrPanel_->frameGeometry().contains(globalCursorLogical);
+    const bool overActionBar = actionBar_ && actionBar_->isVisible() &&
+                               actionBar_->frameGeometry().contains(globalCursorLogical);
+    const bool overStyleBar = styleBar_ && styleBar_->isVisible() &&
+                              styleBar_->frameGeometry().contains(globalCursorLogical);
+    const bool hasStylePopup =
+        styleBar_ && (styleBar_->hasOpenPopup() || styleBar_->isNumericInputOpen());
+    return overOcr || overActionBar || overStyleBar || hasStylePopup;
+}
+
+void CaptureController::clearEraserVisualsOnOverlays() {
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->clearEraserCursorVisual();
+            overlay->clearEraserHoverTargets();
+        }
+    }
+}
+
+void CaptureController::updateEraserVisuals(core::PhysicalPoint globalPos) {
+    if (!session_.isActive() || session_.state() != core::CaptureState::Adjusting ||
+        !session_.hasSelection() || activeTool_ != core::AnnotationTool::Eraser) {
+        clearEraserVisualsOnOverlays();
+        return;
+    }
+
+    const core::PhysicalPoint ringPos = isErasing_ ? clampToSelection(globalPos) : globalPos;
+    CaptureOverlayWidget* activeOv = overlayContaining(ringPos);
+    if (activeOv == nullptr && isErasing_) {
+        activeOv = overlayContaining(globalPos);
+    }
+
+    const bool insideSel = isErasing_ ? true : session_.selection().contains(globalPos);
+    const bool overUi = !isErasing_ && isCursorOverFloatingUi();
+    const bool showRing = (activeOv != nullptr) && insideSel && !overUi;
+
+    // Multi-monitor guarantee: live Eraser ring is shown strictly on the monitor containing
+    // ringPos and cleared on every sibling monitor.
+    for (auto& overlay : overlays_) {
+        if (!overlay) {
+            continue;
+        }
+        if (showRing && overlay.data() == activeOv) {
+            overlay->setEraserCursorVisual(
+                true,
+                overlay->globalPhysicalToLocalLogicalPoint(ringPos),
+                static_cast<qreal>(eraserWidthLogical_));
+            overlay->setToolCursor(core::AnnotationTool::Eraser, true);
+        } else {
+            overlay->clearEraserCursorVisual();
+            overlay->setToolCursor(core::AnnotationTool::Eraser, false);
+        }
+    }
+
+    if (showRing && !isErasing_) {
+        const double dpr = activeDprAt(globalPos);
+        const double radiusPhys =
+            std::max(1.0, (static_cast<double>(eraserWidthLogical_) * dpr) * 0.5);
+        const std::vector<std::size_t> hitIndices =
+            core::findWholeObjectsHitByEraser(annotationDoc_, globalPos, radiusPhys);
+        std::vector<core::AnnotationItem> targets;
+        targets.reserve(hitIndices.size());
+        for (const std::size_t idx : hitIndices) {
+            if (const core::AnnotationItem* item = annotationDoc_.at(idx)) {
+                targets.push_back(*item);
+            }
+        }
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setEraserHoverTargets(targets);
+            }
+        }
+    } else {
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->clearEraserHoverTargets();
+            }
+        }
+    }
+}
+
+void CaptureController::onOverlayPointerLeft(CaptureOverlayWidget* sourceOverlay) {
+    if (!session_.isActive() || activeTool_ != core::AnnotationTool::Eraser || isErasing_) {
+        return;
+    }
+    if (sourceOverlay != nullptr) {
+        sourceOverlay->clearEraserCursorVisual();
+    }
+    const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
+    if (!session_.selection().contains(cursorPos) || isCursorOverFloatingUi()) {
+        clearEraserVisualsOnOverlays();
+    }
 }
 
 void CaptureController::cancelActiveAnnotationEdit() {
@@ -1273,6 +1440,9 @@ void CaptureController::performUndo() {
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
     }
+    if (isErasing_) {
+        cancelActiveErase();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
@@ -1292,6 +1462,9 @@ void CaptureController::performRedo() {
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
     }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
@@ -1352,6 +1525,7 @@ void CaptureController::flushPendingWheelSettings() {
     settings_.setAnnotationFontSize(fontSizeLogical_);
     settings_.setAnnotationMosaicBlockSize(mosaicBlockSizePx_);
     settings_.setAnnotationMosaicBrushWidth(mosaicBrushWidthLogical_);
+    settings_.setAnnotationEraserWidth(eraserWidthLogical_);
 }
 
 void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
@@ -1382,6 +1556,7 @@ void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
         .isDraggingSelection = session_.isDragging(),
         .isDrawingAnnotation = isDrawingAnnotation_,
         .isEditingAnnotation = isEditingAnnotation_,
+        .isErasing = isErasing_,
         .hasActiveInlineText = hasActiveInlineText(),
         .hasOpenStyleBarPopup = styleBar_ && styleBar_->hasOpenPopup(),
         .hasOpenStyleBarNumericInput = styleBar_ && styleBar_->isNumericInputOpen(),
@@ -1519,6 +1694,25 @@ void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
 
         indicator.kind = CaptureOverlayWidget::WheelThicknessIndicator::Kind::TextSize;
         indicator.labelText = QStringLiteral("Aa %1 px").arg(nextFont);
+    } else if (targetTool == core::AnnotationTool::Eraser) {
+        const int nextEraser = core::stepEraserDiameter(eraserWidthLogical_, notches);
+        eraserWidthLogical_ = nextEraser;
+        scheduleWheelSettingsSave();
+        if (styleBar_) {
+            const QSignalBlocker blocker(styleBar_);
+            styleBar_->setSelectedEraserWidth(nextEraser);
+        }
+
+        const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
+        updateEraserVisuals(cursorPos);
+
+        const bool insideSelection = session_.selection().contains(cursorPos);
+        indicator.kind = insideSelection
+                             ? CaptureOverlayWidget::WheelThicknessIndicator::Kind::EraserSize
+                             : CaptureOverlayWidget::WheelThicknessIndicator::Kind::StrokeRing;
+        indicator.visualExtentLogical = static_cast<qreal>(nextEraser);
+        indicator.accentColor = toolbar_theme::textPrimary();
+        indicator.labelText = QStringLiteral("%1 px").arg(nextEraser);
     }
 
     // Multi-monitor hygiene: clear any active indicator on sibling monitors before showing here.
@@ -1649,6 +1843,11 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
     clearAllWheelIndicators();
     if (ocrPanel_ && ocrPanel_->isVisible()) {
         closeOcrPanel(false);
+    } else {
+        clearOverlayTranslation(true);
+        lastCompletedOcrGen_ = 0;
+        lastOcrSelectionPhys_ = {};
+        lastOcrTextLines_.clear();
     }
     if (styleBar_) {
         styleBar_->closePresetPopup();
@@ -1656,6 +1855,10 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
 
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
+    isErasing_ = false;
+    eraserModifiedAny_ = false;
+    eraserBeforeItems_.clear();
+    eraserGestureDirtyBounds_ = {};
     selectedAnnotationIndex_.reset();
     hiddenAnnotationIndex_.reset();
     reEditingTextIndex_.reset();
@@ -1712,7 +1915,7 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
             }
         }
         session_.updateHoverWindow(cursorPos);
-        requestSubElementsForHoveredWindowIfNeeded();
+        requestSubElementsForHoveredWindowIfNeeded(cursorPos);
     }
 
     syncOverlays();
@@ -1802,13 +2005,25 @@ void CaptureController::recordOrUpdateHistoryBeforeEndSession() {
 
 void CaptureController::cancelPendingSubElementScan() {
     ++subElementSessionGen_;
-    inFlightSubElementWindow_ = 0;
-    inFlightSubElementTargetRect_ = {};
+    subElementScanInFlight_ = false;
     subElementDetector_.cancelPending(subElementSessionGen_);
 }
 
-void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
-    if (!session_.isActive() ||
+void CaptureController::refreshLiveHover() {
+    if (session_.state() != core::CaptureState::Selecting || session_.isDragging() ||
+        historyNav_.isViewingHistory()) {
+        return;
+    }
+    const auto cursorPos = capturer_.currentCursorPhysicalPos();
+    if (session_.updateHoverWindow(cursorPos)) {
+        syncSelectionAndHoverToOverlays();
+    }
+    // A partial result may need another pass even when the pointer stayed still.
+    requestSubElementsForHoveredWindowIfNeeded(cursorPos);
+}
+
+void CaptureController::requestSubElementsForHoveredWindowIfNeeded(core::PhysicalPoint cursorPos) {
+    if (!firstPaintLogged_ || subElementScanInFlight_ ||
         session_.state() != core::CaptureState::Selecting ||
         session_.isDragging() ||
         historyNav_.isViewingHistory()) {
@@ -1822,7 +2037,6 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
     }
 
     const std::uintptr_t hwnd = hoveredWin->nativeHandle;
-    const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
     if (!session_.needsSubElementProbe(hwnd, cursorPos)) {
         return;
     }
@@ -1831,13 +2045,10 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
     if (targetRect.isEmpty()) {
         return;
     }
-    if (inFlightSubElementWindow_ == hwnd && inFlightSubElementTargetRect_ == targetRect) {
-        return;
-    }
-
-    const bool includeChildHwnds = !session_.hasSubElementsForWindow(hwnd);
-    inFlightSubElementWindow_ = hwnd;
-    inFlightSubElementTargetRect_ = targetRect;
+    // One outstanding request per generation. Hover keeps updating from memory
+    // while it runs, and completion re-samples the latest point (including A-B-A).
+    const bool initialProbe = !session_.hasSubElementsForWindow(hwnd);
+    subElementScanInFlight_ = true;
     const std::uint64_t gen = subElementSessionGen_;
     const QPointer<CaptureController> self(this);
 
@@ -1848,10 +2059,11 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
             .windowBounds = hoveredWin->bounds,
             .cursorPoint = cursorPos,
             .hasCursorPoint = true,
-            .includeChildHwnds = includeChildHwnds,
+            .initialProbe = initialProbe,
+            .includeChildHwnds = initialProbe,
             .probeTargetRect = targetRect,
         },
-        [self, targetRect](std::uint64_t completedGen,
+        [self, cursorPos](std::uint64_t completedGen,
                            std::uintptr_t completedHwnd,
                            platform::SubElementScanResult scanResult) {
             if (QCoreApplication::instance() == nullptr) {
@@ -1862,7 +2074,7 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
                 [self,
                  completedGen,
                  completedHwnd,
-                 targetRect,
+                 cursorPos,
                  result = std::move(scanResult)]() mutable {
                     if (!self) {
                         return;
@@ -1871,29 +2083,9 @@ void CaptureController::requestSubElementsForHoveredWindowIfNeeded() {
                         return;
                     }
 
-                    // Retain completed scans across fast window/pane switches whenever
-                    // generation still matches; only clear in-flight markers if they match.
-                    if (self->inFlightSubElementWindow_ == completedHwnd &&
-                        self->inFlightSubElementTargetRect_ == targetRect) {
-                        self->inFlightSubElementWindow_ = 0;
-                        self->inFlightSubElementTargetRect_ = {};
-                    }
-                    self->session_.mergeSubElementsForWindow(completedHwnd,
-                                                             std::move(result.subRects),
-                                                             std::move(result.resolvedRects));
-
-                    if (self->session_.isActive() &&
-                        self->session_.state() == core::CaptureState::Selecting &&
-                        !self->session_.isDragging() &&
-                        !self->historyNav_.isViewingHistory()) {
-                        const core::PhysicalPoint latestCursorPos =
-                            self->capturer_.currentCursorPhysicalPos();
-                        if (self->session_.updateHoverWindow(latestCursorPos)) {
-                            self->syncSelectionAndHoverToOverlays();
-                        }
-                        // Chain immediately if cursor already moved into another unprobed pane.
-                        self->requestSubElementsForHoveredWindowIfNeeded();
-                    }
+                    self->subElementScanInFlight_ = false;
+                    self->session_.mergeSubElementScan(completedHwnd, cursorPos, std::move(result));
+                    self->refreshLiveHover();
                 },
                 Qt::QueuedConnection);
         });
@@ -1953,10 +2145,12 @@ void CaptureController::syncOverlays() {
     syncSelectionChromeToOverlays();
 }
 
-void CaptureController::syncCommittedAnnotationsToOverlays() {
+void CaptureController::syncCommittedAnnotationsToOverlays(
+    std::optional<core::PhysicalRect> dirtyGlobalPhys) {
     for (auto& overlay : overlays_) {
         if (overlay) {
-            overlay->syncCommittedAnnotations(annotationDoc_, hiddenAnnotationIndex_);
+            overlay->syncCommittedAnnotations(
+                annotationDoc_, hiddenAnnotationIndex_, dirtyGlobalPhys);
         }
     }
 }
@@ -2084,11 +2278,17 @@ void CaptureController::syncStyleBarToState() {
     styleBar_->setSelectedMosaicShape(mosaicShape_);
     styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
     styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
+    styleBar_->setSelectedEraserWidth(eraserWidthLogical_);
 }
 
 void CaptureController::refreshHoverCursors(core::PhysicalPoint globalPos) {
     if (session_.state() != core::CaptureState::Adjusting || session_.isDragging() ||
-        isDrawingAnnotation_ || isEditingAnnotation_ || hasActiveInlineText()) {
+        isDrawingAnnotation_ || isEditingAnnotation_ || isErasing_ || hasActiveInlineText()) {
+        return;
+    }
+
+    if (activeTool_ == core::AnnotationTool::Eraser) {
+        updateEraserVisuals(globalPos);
         return;
     }
 
@@ -2301,7 +2501,9 @@ QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const
         }
     }
 
-    if (!includeAnnotations || annotationDoc_.empty()) {
+    const bool hasOverlayPatches =
+        includeAnnotations && overlayTranslationEnabled_ && !overlayTranslationPatches_.empty();
+    if (!includeAnnotations || (annotationDoc_.empty() && !hasOverlayPatches)) {
         return baseImage;
     }
 
@@ -2311,8 +2513,20 @@ QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const
     {
         QPainter painter(&composited);
         painter.setClipRect(composited.rect());
-        AnnotationRenderer::renderDocument(
-            painter, annotationDoc_, sel.topLeft(), exportMosaicCache, baseImage);
+        if (hasOverlayPatches) {
+            OverlayTranslationRenderer::renderOverlayPatches(
+                painter,
+                QPointF(0.0, 0.0),
+                1.0,
+                1.0,
+                overlayTranslationPatches_,
+                composited.width(),
+                composited.height());
+        }
+        if (!annotationDoc_.empty()) {
+            AnnotationRenderer::renderDocument(
+                painter, annotationDoc_, sel.topLeft(), exportMosaicCache, baseImage);
+        }
     }
     return composited;
 }
@@ -2343,6 +2557,10 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             cancelActiveAnnotationEdit();
             return;
         }
+        if (isErasing_) {
+            cancelActiveErase();
+            return;
+        }
         if (isDrawingAnnotation_) {
             cancelActiveStroke();
             return;
@@ -2369,9 +2587,10 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             // without ending the whole session or allowing stale release completion.
             session_.cancelDrag();
             if (session_.state() == core::CaptureState::Selecting) {
-                session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
+                const auto cursorPos = capturer_.currentCursorPhysicalPos();
+                session_.updateHoverWindow(cursorPos);
                 syncSelectionAndHoverToOverlays();
-                requestSubElementsForHoveredWindowIfNeeded();
+                requestSubElementsForHoveredWindowIfNeeded(cursorPos);
             } else {
                 syncOverlays();
                 updateActionBarPosition();
@@ -2391,6 +2610,10 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
 
             annotationDoc_.clear();
             commandStack_.clear();
+            clearOverlayTranslation(true);
+            lastCompletedOcrGen_ = 0;
+            lastOcrSelectionPhys_ = {};
+            lastOcrTextLines_.clear();
             updateUndoRedoUi();
             session_.clearSelection();
             if (actionBar_) {
@@ -2399,10 +2622,11 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             if (styleBar_) {
                 styleBar_->hide();
             }
-            session_.updateHoverWindow(capturer_.currentCursorPhysicalPos());
+            const auto cursorPos = capturer_.currentCursorPhysicalPos();
+            session_.updateHoverWindow(cursorPos);
             syncOverlays();
             updateHistoryBadgeToOverlays();
-            requestSubElementsForHoveredWindowIfNeeded();
+            requestSubElementsForHoveredWindowIfNeeded(cursorPos);
             for (auto& overlay : overlays_) {
                 if (overlay) {
                     overlay->setHoverHandle(core::ResizeHandle::None);
@@ -2433,10 +2657,11 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
 
     const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
 
-    // Post-draw annotation selection / edit check (works in None, Box, Arrow, Text modes;
-    // Mosaic paints freely without hijacking clicks).
+    // Post-draw annotation selection / edit check (works in None, Box, Arrow, Brush, Text modes;
+    // Mosaic and Eraser act directly without hijacking clicks).
     if (session_.state() == core::CaptureState::Adjusting && session_.hasSelection() &&
-        activeTool_ != core::AnnotationTool::Mosaic) {
+        activeTool_ != core::AnnotationTool::Mosaic &&
+        activeTool_ != core::AnnotationTool::Eraser) {
         bool allowAnnotationHit = true;
         if (activeTool_ == core::AnnotationTool::None) {
             const auto outerHit = session_.hitTest(globalPos, handleRadiusPx);
@@ -2496,6 +2721,18 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
         }
 
         const core::PhysicalPoint clamped = clampToSelection(globalPos);
+
+        if (activeTool_ == core::AnnotationTool::Eraser) {
+            isErasing_ = true;
+            eraserModifiedAny_ = false;
+            eraserBeforeItems_ = annotationDoc_.items();
+            eraserGestureDirtyBounds_ = {};
+            lastEraserPos_ = clamped;
+            updateEraserVisuals(globalPos);
+            applyEraserCapsuleStep(clamped, clamped);
+            return;
+        }
+
         const double dpr = activeDprAt(clamped);
         const int strokePx = std::max(1, static_cast<int>(std::lround(strokeWidthLogical_ * dpr)));
         const int brushPx =
@@ -2550,6 +2787,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             }
             break;
         case core::AnnotationTool::Text:
+        case core::AnnotationTool::Eraser:
         case core::AnnotationTool::None:
             break;
         }
@@ -2561,6 +2799,17 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
     // Standard selection / move / resize drag (or Snipaste-style click-vs-drag on hovered window)
     if (session_.state() == core::CaptureState::Selecting) {
         cancelPendingSubElementScan();
+    }
+    if (overlayTranslationEnabled_ || !overlayTranslationPatches_.empty() ||
+        !overlayPendingBlocks_.empty()) {
+        cancelCaptureTranslation();
+        clearOverlayTranslation(true);
+        lastCompletedOcrGen_ = 0;
+        lastOcrSelectionPhys_ = {};
+        lastOcrTextLines_.clear();
+        if (ocrPanel_) {
+            ocrPanel_->setOverlayAvailable(false);
+        }
     }
     const double dpr = activeDprAt(globalPos);
     const int clickDragThresholdPx = std::max(4, static_cast<int>(std::lround(5.0 * dpr)));
@@ -2628,6 +2877,16 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
         return;
     }
 
+    if (isErasing_) {
+        const core::PhysicalPoint clamped = clampToSelection(globalPos);
+        updateEraserVisuals(globalPos);
+        if (clamped != lastEraserPos_) {
+            applyEraserCapsuleStep(lastEraserPos_, clamped);
+            lastEraserPos_ = clamped;
+        }
+        return;
+    }
+
     if (isDrawingAnnotation_ && activePreviewItem_.has_value()) {
         const core::PhysicalPoint clamped = clampToSelection(globalPos);
 
@@ -2681,7 +2940,7 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
         if (session_.updateHoverWindow(globalPos)) {
             syncSelectionAndHoverToOverlays();
         }
-        requestSubElementsForHoveredWindowIfNeeded();
+        requestSubElementsForHoveredWindowIfNeeded(globalPos);
         return;
     }
 
@@ -2724,6 +2983,27 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
         return;
     }
 
+    if (isErasing_) {
+        isErasing_ = false;
+        auto beforeItems = std::move(eraserBeforeItems_);
+        eraserBeforeItems_.clear();
+        const bool modified = eraserModifiedAny_;
+        eraserModifiedAny_ = false;
+        const core::PhysicalRect gestureDirty = eraserGestureDirtyBounds_;
+        eraserGestureDirtyBounds_ = {};
+
+        if (modified && beforeItems != annotationDoc_.items()) {
+            commandStack_.execute(std::make_unique<core::ReplaceAnnotationsCommand>(
+                annotationDoc_, std::move(beforeItems), annotationDoc_.items()));
+            syncCommittedAnnotationsToOverlays(
+                gestureDirty.isEmpty() ? std::nullopt
+                                       : std::optional<core::PhysicalRect>{gestureDirty});
+            updateUndoRedoUi();
+        }
+        updateEraserVisuals(capturer_.currentCursorPhysicalPos());
+        return;
+    }
+
     if (isDrawingAnnotation_) {
         isDrawingAnnotation_ = false;
         auto item = std::move(activePreviewItem_);
@@ -2750,7 +3030,7 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
     session_.endDrag();
     if (session_.state() == core::CaptureState::Selecting) {
         session_.updateHoverWindow(globalPos);
-        requestSubElementsForHoveredWindowIfNeeded();
+        requestSubElementsForHoveredWindowIfNeeded(globalPos);
     } else {
         cancelPendingSubElementScan();
     }
@@ -2775,7 +3055,8 @@ void CaptureController::onPointerDoubleClicked(core::PhysicalPoint fallbackPos,
 
     // Double-click committed Text -> open InlineTextEditor re-edit; double-click Box/Arrow ->
     // absorb cleanly so it never falls through to double-click-to-Copy (Safeguard 2).
-    if (activeTool_ != core::AnnotationTool::Mosaic) {
+    if (activeTool_ != core::AnnotationTool::Mosaic &&
+        activeTool_ != core::AnnotationTool::Eraser) {
         const int handleRadius = annotationHandleRadiusPhysical(globalPos);
         const int hitMargin = annotationHitMarginPhysical(globalPos);
         const core::AnnotationHitResult annHit = core::hitTestDocument(
@@ -2813,8 +3094,13 @@ void CaptureController::onFirstOverlayPainted() {
         std::chrono::duration<double, std::milli>(now - triggerTime_).count();
     recordPerfSample(lastCaptureDurationMs_, lastWindowSnapshotDurationMs_, firstPaintMs);
 
-    // Defer initial Tier 2 UIA scan until after frame 1 finishes painting (0.00 ms firstPaintMs impact).
-    requestSubElementsForHoveredWindowIfNeeded();
+    // The signal is emitted inside paintEvent. Even starting the lazy worker
+    // should wait until that event has returned.
+    QMetaObject::invokeMethod(this, [this, generation = subElementSessionGen_]() {
+        if (generation == subElementSessionGen_) {
+            refreshLiveHover();
+        }
+    }, Qt::QueuedConnection);
 }
 
 void CaptureController::recordPerfSample(double captureMs,
@@ -2847,6 +3133,9 @@ void CaptureController::commitCopy() {
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
     }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
@@ -2884,6 +3173,9 @@ void CaptureController::commitCopyAsFile() {
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
     }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
@@ -2938,6 +3230,9 @@ void CaptureController::commitSave() {
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
     }
+    if (isErasing_) {
+        cancelActiveErase();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
@@ -2973,6 +3268,9 @@ void CaptureController::commitPin() {
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
     }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
@@ -3019,6 +3317,9 @@ void CaptureController::commitOcr() {
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
     }
+    if (isErasing_) {
+        cancelActiveErase();
+    }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();
     }
@@ -3058,11 +3359,18 @@ void CaptureController::commitOcr() {
                 this,
                 [this](core::TranslationTargetLanguage language) {
                     settings_.setTranslationTargetLanguage(language);
+                    if (overlayTranslationEnabled_) {
+                        handleCaptureOverlayToggled(true, language);
+                    }
                 });
         connect(ocrPanel_,
                 &CaptureOcrPanel::translateRequested,
                 this,
                 &CaptureController::startCaptureTranslation);
+        connect(ocrPanel_,
+                &CaptureOcrPanel::overlayToggled,
+                this,
+                &CaptureController::handleCaptureOverlayToggled);
         connect(ocrPanel_,
                 &CaptureOcrPanel::panelSizeChanged,
                 this,
@@ -3070,6 +3378,10 @@ void CaptureController::commitOcr() {
     }
 
     cancelCaptureTranslation();
+    clearOverlayTranslation(true);
+    lastCompletedOcrGen_ = 0;
+    lastOcrSelectionPhys_ = session_.selection();
+    lastOcrTextLines_.clear();
     ocrPanel_->setTargetLanguage(settings_.translationTargetLanguage());
     ocrPanel_->setRecognizing(ocrService_.isRapidOcrAvailable());
     repositionOcrPanel();
@@ -3137,6 +3449,10 @@ void CaptureController::repositionOcrPanel() {
 
 void CaptureController::closeOcrPanel(bool restoreOverlayFocus) {
     cancelCaptureTranslation();
+    clearOverlayTranslation(true);
+    lastCompletedOcrGen_ = 0;
+    lastOcrSelectionPhys_ = {};
+    lastOcrTextLines_.clear();
     ocrRequestGeneration_ = ocrService_.nextRequestGeneration();
     if (captureOcrInFlight_) {
         captureOcrInFlight_ = false;
@@ -3205,6 +3521,14 @@ void CaptureController::handleOcrRecognitionFinished(std::uint64_t generation,
                                                   static_cast<qsizetype>(result.detail.size()));
     }
 
+    if (result.ok) {
+        lastCompletedOcrGen_ = generation;
+        lastOcrTextLines_ = result.textLines;
+    } else {
+        lastCompletedOcrGen_ = 0;
+        lastOcrTextLines_.clear();
+    }
+
     ocrPanel_->setRecognitionResult(result);
     if (result.ok && !result.recognizedText.empty()) {
         ocrPanel_->focusEditor();
@@ -3218,6 +3542,9 @@ void CaptureController::startCaptureTranslation(const QString& sourceText,
     }
 
     cancelCaptureTranslation();
+    if (!overlayTranslationEnabled_) {
+        ocrPanel_->setOverlayActive(false);
+    }
 
     const std::string sourceUtf8 = sourceText.trimmed().toStdString();
     if (sourceUtf8.empty()) {
@@ -3280,12 +3607,201 @@ void CaptureController::handleCaptureTranslationFinished(std::uint64_t generatio
     ocrPanel_->setTranslationResult(result);
 }
 
+void CaptureController::handleCaptureOverlayToggled(bool enabled,
+                                                    core::TranslationTargetLanguage targetLang) {
+    if (!session_.isActive() || !ocrPanel_ || !ocrPanel_->isVisible()) {
+        return;
+    }
+
+    if (!enabled) {
+        if (!overlayPendingBlocks_.empty()) {
+            cancelCaptureTranslation();
+        }
+        overlayTranslationEnabled_ = false;
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setOverlayTranslationEnabled(false);
+            }
+        }
+        ocrPanel_->setOverlayActive(false);
+        return;
+    }
+
+    const core::PhysicalRect sel = session_.selection();
+    if (sel.isEmpty() || lastCompletedOcrGen_ == 0 || lastOcrTextLines_.empty() ||
+        lastOcrSelectionPhys_ != sel) {
+        overlayTranslationEnabled_ = false;
+        ocrPanel_->setOverlayNoRegions();
+        return;
+    }
+
+    // Instant A/B toggle cache hit when (ocrGen, targetLang) matches.
+    if (overlayCacheOcrGen_ == lastCompletedOcrGen_ &&
+        overlayCacheTargetLang_ == targetLang &&
+        !overlayTranslationPatches_.empty()) {
+        cancelCaptureTranslation();
+        overlayTranslationEnabled_ = true;
+        pushOverlayPatchesToOverlays();
+        ocrPanel_->setOverlayResult(overlayCacheCombinedText_,
+                                    overlayCacheResolvedTarget_,
+                                    overlayTranslationPatches_.size());
+        return;
+    }
+
+    cancelCaptureTranslation();
+
+    std::vector<core::OverlayParagraphBlock> blocks =
+        core::groupOcrLinesForOverlay(lastOcrTextLines_, sel.width, sel.height);
+    if (blocks.empty()) {
+        overlayTranslationEnabled_ = false;
+        ocrPanel_->setOverlayNoRegions();
+        return;
+    }
+
+    std::vector<std::string> sourceBlocks;
+    sourceBlocks.reserve(blocks.size());
+    for (const auto& block : blocks) {
+        sourceBlocks.push_back(block.sourceText);
+    }
+
+    const std::uint64_t gen = translationService_.nextRequestGeneration();
+    bool configured = false;
+    platform::BatchTranslationRequest req = buildBatchTranslationRequestFromSettings(
+        settings_.translationSettings(),
+        secretProtector_,
+        std::move(sourceBlocks),
+        targetLang,
+        gen,
+        configured);
+
+    if (!configured) {
+        overlayTranslationEnabled_ = false;
+        platform::TranslationResult unconf;
+        unconf.errorKind = platform::TranslationErrorKind::NotConfigured;
+        ocrPanel_->setOverlayError(unconf);
+        return;
+    }
+
+    overlayPendingBlocks_ = std::move(blocks);
+    overlayPendingTargetLang_ = targetLang;
+    translationRequestGeneration_ = gen;
+    captureTranslationInFlight_ = true;
+    ocrPanel_->setOverlayTranslating();
+
+    QPointer<CaptureController> self(this);
+    translationService_.translateBatchAsync(
+        std::move(req),
+        [self](std::uint64_t finishedGen, platform::BatchTranslationResult result) {
+            if (QCoreApplication::instance() == nullptr) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, finishedGen, res = std::move(result)]() mutable {
+                    if (self) {
+                        self->handleCaptureBatchTranslationFinished(finishedGen, std::move(res));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void CaptureController::handleCaptureBatchTranslationFinished(
+    std::uint64_t generation,
+    platform::BatchTranslationResult result) {
+    if (generation == translationRequestGeneration_) {
+        captureTranslationInFlight_ = false;
+    }
+    if (!session_.isActive() || generation != translationRequestGeneration_ ||
+        !ocrPanel_ || !ocrPanel_->isVisible()) {
+        return;
+    }
+
+    auto pendingBlocks = std::move(overlayPendingBlocks_);
+    overlayPendingBlocks_.clear();
+
+    if (!result.ok) {
+        overlayTranslationEnabled_ = false;
+        for (auto& overlay : overlays_) {
+            if (overlay) {
+                overlay->setOverlayTranslationEnabled(false);
+            }
+        }
+        if (result.errorKind == platform::TranslationErrorKind::Cancelled) {
+            ocrPanel_->setOverlayActive(false);
+        } else {
+            ocrPanel_->setOverlayError(adaptBatchErrorToTranslationResult(result));
+        }
+        return;
+    }
+
+    if (result.translatedBlocks.size() != pendingBlocks.size() ||
+        lastOcrSelectionPhys_ != session_.selection()) {
+        overlayTranslationEnabled_ = false;
+        platform::TranslationResult err;
+        err.errorKind = platform::TranslationErrorKind::ParseError;
+        ocrPanel_->setOverlayError(err);
+        return;
+    }
+
+    const QImage baseCrop = composeCroppedSelection(false);
+    std::vector<OverlayTranslatedPatch> patches =
+        buildOverlayTranslatedPatches(baseCrop, pendingBlocks, result.translatedBlocks);
+    if (patches.empty()) {
+        overlayTranslationEnabled_ = false;
+        ocrPanel_->setOverlayNoRegions();
+        return;
+    }
+
+    overlayTranslationPatches_ = std::move(patches);
+    overlayTranslationEnabled_ = true;
+    overlayCacheOcrGen_ = lastCompletedOcrGen_;
+    overlayCacheTargetLang_ = overlayPendingTargetLang_;
+    overlayCacheResolvedTarget_ = result.resolvedTargetLanguage;
+    overlayCacheCombinedText_ = joinOverlayTranslatedBlocks(result.translatedBlocks);
+
+    pushOverlayPatchesToOverlays();
+    ocrPanel_->setOverlayResult(overlayCacheCombinedText_,
+                                overlayCacheResolvedTarget_,
+                                overlayTranslationPatches_.size());
+}
+
+void CaptureController::pushOverlayPatchesToOverlays() {
+    const core::PhysicalRect sel = session_.selection();
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->setOverlayTranslationPatches(
+                sel, overlayTranslationPatches_, overlayTranslationEnabled_);
+        }
+    }
+}
+
+void CaptureController::clearOverlayTranslation(bool clearCache) {
+    overlayTranslationEnabled_ = false;
+    overlayPendingBlocks_.clear();
+    if (clearCache) {
+        overlayTranslationPatches_.clear();
+        overlayCacheOcrGen_ = 0;
+        overlayCacheCombinedText_.clear();
+    }
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            if (clearCache) {
+                overlay->clearOverlayTranslation();
+            } else {
+                overlay->setOverlayTranslationEnabled(false);
+            }
+        }
+    }
+}
+
 void CaptureController::cancelCaptureTranslation() {
     if (captureTranslationInFlight_ && translationRequestGeneration_ != 0) {
         translationService_.cancelPending(translationRequestGeneration_);
     }
     captureTranslationInFlight_ = false;
     translationRequestGeneration_ = 0;
+    overlayPendingBlocks_.clear();
 }
 
 void CaptureController::commitScrollCapture() {
@@ -3296,6 +3812,9 @@ void CaptureController::commitScrollCapture() {
     commitActiveInlineText();
     if (isEditingAnnotation_) {
         cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
     }
     if (isDrawingAnnotation_) {
         cancelActiveStroke();

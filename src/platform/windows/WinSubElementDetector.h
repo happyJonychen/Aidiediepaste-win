@@ -12,8 +12,8 @@
 namespace aidiediepaste::platform {
 
 // Dedicated lazily-started background MTA COM worker for Tier 2 sub-element auto-detection.
-// Never invokes UIA/COM on the GUI thread, enforces strict BFS depth/node/time caps,
-// coalesces rapid hover targets, and degrades gracefully on UIPI-protected elevated windows.
+// UIA traversal gets 300 ms on the first probe per window and 100 ms on follow-ups.
+// Deadlines and cancellation are cooperative between calls on the worker.
 class WinSubElementDetector final : public ISubElementDetector {
 public:
     WinSubElementDetector() = default;

@@ -47,6 +47,7 @@ enum class AnnotationTool {
     Brush,
     Text,
     Mosaic,
+    Eraser,
 };
 
 enum class MosaicShape {
@@ -187,6 +188,10 @@ inline constexpr int kMinMosaicBrushWidthPx = 8;
 inline constexpr int kMaxMosaicBrushWidthPx = 64;
 inline constexpr int kDefaultMosaicBrushWidthPx = 28;
 
+inline constexpr int kMinEraserDiameterPx = 8;
+inline constexpr int kMaxEraserDiameterPx = 64;
+inline constexpr int kDefaultEraserDiameterPx = 20;
+
 inline constexpr int kBrushPointDecimationMinDistPx = 2;
 
 [[nodiscard]] constexpr int clampAnnotationStrokeWidth(int widthPx) noexcept {
@@ -199,6 +204,10 @@ inline constexpr int kBrushPointDecimationMinDistPx = 2;
 
 [[nodiscard]] constexpr int clampMosaicBrushWidth(int brushWidthPx) noexcept {
     return std::clamp(brushWidthPx, kMinMosaicBrushWidthPx, kMaxMosaicBrushWidthPx);
+}
+
+[[nodiscard]] constexpr int clampEraserDiameter(int diameterPx) noexcept {
+    return std::clamp(diameterPx, kMinEraserDiameterPx, kMaxEraserDiameterPx);
 }
 
 struct BoxAnnotation {
