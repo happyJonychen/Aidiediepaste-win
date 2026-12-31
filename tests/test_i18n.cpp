@@ -5,6 +5,7 @@
 #include "core/i18n/TranslationCatalog.h"
 
 #include <QCoreApplication>
+#include <QString>
 
 #include <array>
 #include <chrono>
@@ -542,6 +543,94 @@ bool testTranslationCatalogCompletenessAndParity() {
                      "GuidePage4BodyHtml must mention Form B Overlay translation in EN and ZH-CN");
     }
 
+    // V0.10.0 P1 Tray Hotkey Tooltip catalog spot check
+    {
+        const auto tipEn = lookupText(TextKey::TrayTooltipFormat, ResolvedLanguage::English);
+        const auto tipZh =
+            lookupText(TextKey::TrayTooltipFormat, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(tipEn.find("Aidiediepaste") != std::string_view::npos &&
+                         tipZh.find("Aidiediepaste") != std::string_view::npos &&
+                         containsNonAscii(tipZh),
+                     "TrayTooltipFormat must have Aidiediepaste header and localized EN/ZH labels");
+    }
+
+    // V0.10.0 P2 Custom HSV Color Palette catalog spot checks
+    for (const TextKey key : {
+             TextKey::StyleCustomColorTooltip,
+             TextKey::StyleCustomColorActiveTooltip,
+             TextKey::StyleCustomColorHexTooltip,
+             TextKey::StyleCustomColorRecentLabel,
+         }) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "V0.10.0 P2 Custom Color Palette keys must have non-empty EN and ZH-CN strings");
+    }
+    checkToken(TextKey::StyleCustomColorHexTooltip, "#FF6B4A");
+
+    return ok;
+}
+
+bool testTrayTooltipFormatting() {
+    bool ok = true;
+
+    const auto utf16Len = [](const std::string& utf8) -> qsizetype {
+        return QString::fromUtf8(utf8.data(), static_cast<qsizetype>(utf8.size())).size();
+    };
+
+    // Bound hotkeys (EN & ZH-CN)
+    const std::string enBound = formatTrayTooltip("F1", "F3", ResolvedLanguage::English);
+    ok &= expect(enBound == "Aidiediepaste\nCapture: F1\nPin: F3",
+                 "English tray tooltip with bound hotkeys must match exact format");
+    ok &= expect(utf16Len(enBound) < 128, "English bound tray tooltip must be < 128 UTF-16 units");
+
+    const std::string zhBound = formatTrayTooltip("F1", "F3", ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(isValidUtf8(zhBound) && containsNonAscii(zhBound) &&
+                     zhBound.find("Aidiediepaste\n") == 0U &&
+                     zhBound.find("F1") != std::string::npos &&
+                     zhBound.find("F3") != std::string::npos,
+                 "Chinese tray tooltip with bound hotkeys must be valid UTF-8 containing F1 & F3");
+    ok &= expect(utf16Len(zhBound) < 128, "Chinese bound tray tooltip must be < 128 UTF-16 units");
+
+    // Unbound / whitespace hotkeys -> localized placeholder ("Not set" / localized Chinese)
+    const std::string enUnbound = formatTrayTooltip("", "   ", ResolvedLanguage::English);
+    ok &= expect(enUnbound == "Aidiediepaste\nCapture: Not set\nPin: Not set",
+                 "English unbound tray tooltip must substitute 'Not set'");
+    ok &= expect(utf16Len(enUnbound) < 128,
+                 "English unbound tray tooltip must be < 128 UTF-16 units");
+
+    const std::string zhUnbound = formatTrayTooltip("", " \t ", ResolvedLanguage::SimplifiedChinese);
+    const std::string_view zhPlaceholder =
+        lookupText(TextKey::HotkeyInputPlaceholder, ResolvedLanguage::SimplifiedChinese);
+    const std::size_t firstPh = zhUnbound.find(zhPlaceholder);
+    const std::size_t secondPh =
+        (firstPh == std::string::npos) ? std::string::npos
+                                       : zhUnbound.find(zhPlaceholder, firstPh + zhPlaceholder.size());
+    ok &= expect(isValidUtf8(zhUnbound) && firstPh != std::string::npos &&
+                     secondPh != std::string::npos,
+                 "Chinese unbound tray tooltip must substitute localized placeholder for both slots");
+    ok &= expect(utf16Len(zhUnbound) < 128,
+                 "Chinese unbound tray tooltip must be < 128 UTF-16 units");
+
+    // Partially bound + trimmed whitespace
+    const std::string enPartial =
+        formatTrayTooltip("  Ctrl+Shift+A  ", "", ResolvedLanguage::English);
+    ok &= expect(enPartial == "Aidiediepaste\nCapture: Ctrl+Shift+A\nPin: Not set",
+                 "Partially bound tray tooltip must trim bound hotkey and show Not set for unbound");
+
+    // Worst-case longest canonical hotkeys still stay strictly < 128 UTF-16 code units
+    // (Win32 NOTIFYICONDATAW::szTip limit)
+    const std::string enWorst = formatTrayTooltip(
+        "Ctrl+Alt+Shift+Win+PrintScreen",
+        "Ctrl+Alt+Shift+Win+PrintScreen",
+        ResolvedLanguage::English);
+    const std::string zhWorst = formatTrayTooltip(
+        "Ctrl+Alt+Shift+Win+PrintScreen",
+        "Ctrl+Alt+Shift+Win+PrintScreen",
+        ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(utf16Len(enWorst) < 128 && utf16Len(zhWorst) < 128,
+                 "Worst-case tray tooltips must remain strictly < 128 UTF-16 code units");
+
     return ok;
 }
 
@@ -667,6 +756,7 @@ int main(int argc, char* argv[]) {
     ok &= testLanguageResolution();
     ok &= testLanguageKeyRoundTrip();
     ok &= testTranslationCatalogCompletenessAndParity();
+    ok &= testTrayTooltipFormatting();
     ok &= testFormatTextSinglePassAndLocalizedValidators();
     ok &= testAppSettingsLanguagePersistence();
 

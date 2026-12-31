@@ -87,6 +87,7 @@ signals:
 
 private:
     void updateActionLabels();
+    void updateTrayTooltip();
     void updateDelayedCancelActions();
     void retranslateUi();
 
@@ -94,6 +95,7 @@ private:
     void openSettingsAtTab(int tabIndex);
     void onAboutTriggered();
     void onExitTriggered();
+    void onTrayIconActivated(QSystemTrayIcon::ActivationReason reason);
     void onTrayMessageClicked();
     void notifyFallbackIfNeeded();
     UpdateDialog* ensureUpdateDialog();

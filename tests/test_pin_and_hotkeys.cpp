@@ -1,9 +1,11 @@
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
 #include "core/hotkeys/HotkeyBinding.h"
+#include "core/i18n/TranslationCatalog.h"
 #include "core/pin/PinTransform.h"
 
 #include <QCoreApplication>
+#include <QString>
 
 #include <algorithm>
 #include <array>
@@ -894,6 +896,39 @@ bool testCaptureDelayConfigAndDelayedHotkeyPersistence() {
     return ok;
 }
 
+bool testTrayTooltipWithHotkeyBindingSet() {
+    bool ok = true;
+
+    const HotkeyBindingSet defaults{
+        .capture = "F1",
+        .pinClipboard = "F3",
+        .togglePins = "Shift+F3",
+        .delayedCapture = "",
+    };
+    const std::string enDefault =
+        formatTrayTooltip(defaults.capture, defaults.pinClipboard, ResolvedLanguage::English);
+    ok &= expect(enDefault == "Aidiediepaste\nCapture: F1\nPin: F3",
+                 "Default HotkeyBindingSet must format EN tray tooltip cleanly");
+
+    const HotkeyBindingSet cleared{
+        .capture = "",
+        .pinClipboard = "",
+        .togglePins = "",
+        .delayedCapture = "",
+    };
+    const std::string zhCleared = formatTrayTooltip(
+        cleared.capture, cleared.pinClipboard, ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(QString::fromUtf8(zhCleared.data(), static_cast<qsizetype>(zhCleared.size())).size() <
+                     128,
+                 "Cleared HotkeyBindingSet ZH tray tooltip must be < 128 UTF-16 code units");
+    ok &= expect(zhCleared.find(lookupText(TextKey::HotkeyInputPlaceholder,
+                                           ResolvedLanguage::SimplifiedChinese)) !=
+                     std::string::npos,
+                 "Cleared HotkeyBindingSet ZH tray tooltip must show localized placeholder");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -910,6 +945,7 @@ int main(int argc, char* argv[]) {
     ok &= testCaptureShortcutParsingAndValidation();
     ok &= testAppSettingsCaptureShortcutPersistence();
     ok &= testCaptureDelayConfigAndDelayedHotkeyPersistence();
+    ok &= testTrayTooltipWithHotkeyBindingSet();
 
     if (!ok) {
         return EXIT_FAILURE;

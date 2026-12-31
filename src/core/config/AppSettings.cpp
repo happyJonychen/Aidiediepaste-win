@@ -26,6 +26,7 @@ constexpr auto kLastSaveDirKey = "Capture/last_save_dir";
 constexpr auto kLastSaveFormatKey = "Capture/last_save_format";
 
 constexpr auto kAnnotationColorKey = "Annotation/color";
+constexpr auto kAnnotationRecentCustomColorsKey = "Annotation/recent_custom_colors";
 constexpr auto kAnnotationStrokeWidthKey = "Annotation/stroke_width";
 constexpr auto kAnnotationFontSizeKey = "Annotation/font_size";
 constexpr auto kAnnotationMosaicBlockSizeKey = "Annotation/mosaic_block_size";
@@ -341,16 +342,52 @@ void AppSettings::setLastSaveFormat(const QString& format) {
 }
 
 QString AppSettings::annotationColor() const {
-    const QString color =
+    const QString raw =
         settings_.value(QString::fromLatin1(kAnnotationColorKey),
                         QString::fromLatin1(kDefaultAnnotationColor))
             .toString()
             .trimmed();
-    return color.isEmpty() ? QString::fromLatin1(kDefaultAnnotationColor) : color;
+    if (const auto parsed = parseHexColor(raw.toStdString())) {
+        const std::string canonical = formatHexColor(*parsed);
+        return QString::fromLatin1(canonical.data(), static_cast<qsizetype>(canonical.size()));
+    }
+    return QString::fromLatin1(kDefaultAnnotationColor);
 }
 
 void AppSettings::setAnnotationColor(const QString& hexColor) {
-    settings_.setValue(QString::fromLatin1(kAnnotationColorKey), hexColor.trimmed());
+    const QString trimmed = hexColor.trimmed();
+    if (const auto parsed = parseHexColor(trimmed.toStdString())) {
+        const std::string canonical = formatHexColor(*parsed);
+        settings_.setValue(
+            QString::fromLatin1(kAnnotationColorKey),
+            QString::fromLatin1(canonical.data(), static_cast<qsizetype>(canonical.size())));
+    } else if (!trimmed.isEmpty()) {
+        settings_.setValue(QString::fromLatin1(kAnnotationColorKey), trimmed);
+    }
+    settings_.sync();
+}
+
+std::vector<RgbaColor> AppSettings::recentCustomAnnotationColors() const {
+    const QString key = QString::fromLatin1(kAnnotationRecentCustomColorsKey);
+    if (!settings_.contains(key)) {
+        return {};
+    }
+    const QString raw = readIniStringPreservingComma(settings_, key);
+    return parseRecentCustomColors(raw.toStdString(), kAnnotationPresetColors);
+}
+
+void AppSettings::setRecentCustomAnnotationColors(std::span<const RgbaColor> colors) {
+    std::vector<RgbaColor> filtered;
+    filtered.reserve(kMaxRecentCustomColors);
+    for (const RgbaColor& c : colors) {
+        if (!isPresetAnnotationColor(c, kAnnotationPresetColors)) {
+            filtered.push_back(c);
+        }
+    }
+    const std::string encoded = serializeRecentCustomColors(filtered);
+    settings_.setValue(
+        QString::fromLatin1(kAnnotationRecentCustomColorsKey),
+        QString::fromLatin1(encoded.data(), static_cast<qsizetype>(encoded.size())));
     settings_.sync();
 }
 

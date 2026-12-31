@@ -7,6 +7,7 @@ enum class CaptureKeyEventTarget {
     InlineTextHostWindow,  // Backing QWindow (QWidgetWindow) of the overlay hosting InlineTextEditor
     InlineTextHostOverlay, // Hosting CaptureOverlayWidget (e.g. propagated ignored key)
     StyleBarNumericInput,  // Custom font-size QLineEdit or its backing QWidgetWindow*
+    StyleBarHexInput,      // Custom hex-color QLineEdit or its backing QWidgetWindow*
     OcrPanelWidget,        // CaptureOcrPanel QWidgetWindow* (Pass 1) or panel/editor QWidget* (Pass 2)
     OtherCaptureObject,    // Secondary monitor overlay/window, toolbar, or other object
 };
@@ -20,6 +21,8 @@ enum class CaptureKeyRouteDecision {
     RestoreFocusAndForwardToEditor, // Restore focus to editor and forward once (Pass 1 only)
     CommitStyleBarNumericInput,     // Commit active custom font-size input only (stay in capture)
     CancelStyleBarNumericInput,     // Cancel active custom font-size input only (stay in capture)
+    CommitStyleBarHexInput,         // Commit active custom hex-color input only (stay in capture)
+    CancelStyleBarHexInput,         // Cancel active custom hex-color input only (stay in capture)
     CloseOcrPanel,                  // Close CaptureOcrPanel only (keep capture session open)
     HandleCaptureShortcuts,         // No modal input active -> capture shortcuts
 };
@@ -32,15 +35,29 @@ struct InlineTextKeyRoutingInput {
     bool isReturnOrEnter = false;
     bool isCtrlOnly = false;
     bool hasActiveStyleBarNumericInput = false;
+    bool hasActiveStyleBarHexInput = false;
     bool hasActiveOcrPanel = false;
     bool hasActiveOcrPanelPopup = false;
 };
 
 // Pure key-routing policy for CaptureController::eventFilter(QEvent::KeyPress).
-// Hard invariant: NEVER returns HandleCaptureShortcuts while hasActiveStyleBarNumericInput
-// or hasActiveInlineText is true, or when keys target an open CaptureOcrPanel.
+// Hard invariant: NEVER returns HandleCaptureShortcuts while hasActiveStyleBarNumericInput,
+// hasActiveStyleBarHexInput, or hasActiveInlineText is true, or when keys target CaptureOcrPanel.
 [[nodiscard]] constexpr CaptureKeyRouteDecision routeCaptureKeyPress(
     const InlineTextKeyRoutingInput& in) noexcept {
+    if (in.hasActiveStyleBarHexInput) {
+        if (in.target == CaptureKeyEventTarget::StyleBarHexInput) {
+            return CaptureKeyRouteDecision::PassToWidget;
+        }
+        if (in.isEscape) {
+            return CaptureKeyRouteDecision::CancelStyleBarHexInput;
+        }
+        if (in.isReturnOrEnter) {
+            return CaptureKeyRouteDecision::CommitStyleBarHexInput;
+        }
+        return CaptureKeyRouteDecision::ConsumeWithoutAction;
+    }
+
     if (in.hasActiveStyleBarNumericInput) {
         if (in.target == CaptureKeyEventTarget::StyleBarNumericInput) {
             return CaptureKeyRouteDecision::PassToWidget;
@@ -78,6 +95,7 @@ struct InlineTextKeyRoutingInput {
     case CaptureKeyEventTarget::InlineTextHostOverlay:
         return CaptureKeyRouteDecision::ConsumeWithoutAction;
     case CaptureKeyEventTarget::StyleBarNumericInput:
+    case CaptureKeyEventTarget::StyleBarHexInput:
     case CaptureKeyEventTarget::OcrPanelWidget:
     case CaptureKeyEventTarget::OtherCaptureObject:
         if (in.isEscape) {

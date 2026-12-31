@@ -69,9 +69,11 @@ public:
     std::uintptr_t lastTransitionWinId = 0;
     std::uintptr_t lastExcludedWinId = 0;
 
-    bool moveCursorPhysical(PhysicalPoint /*pt*/) override { return true; }
-    std::optional<PhysicalPoint> cursorPhysicalPosition() const override { return std::nullopt; }
-    bool sendMouseWheel(int /*wheelDelta*/) override { return true; }
+    ScrollPostStatus postMouseWheelAtPhysicalPoint(PhysicalPoint /*pt*/,
+                                                   int /*wheelDelta*/,
+                                                   bool /*preferParent*/) override {
+        return ScrollPostStatus::Posted;
+    }
     void applyClickThroughBorderStyles(std::uintptr_t /*nativeWinId*/) override {}
     void applyNonActivatingHudStyles(std::uintptr_t /*nativeWinId*/) override {}
     bool setWindowPhysicalRect(std::uintptr_t /*nativeWinId*/, PhysicalRect /*rect*/) override {

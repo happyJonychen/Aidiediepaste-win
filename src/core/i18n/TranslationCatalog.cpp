@@ -32,6 +32,9 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::ActionUnknown, "Unknown Action", "未知操作"},
 
     // Tray menu & startup notifications
+    {TextKey::TrayTooltipFormat,
+     "Aidiediepaste\nCapture: %1\nPin: %2",
+     "Aidiediepaste\n截屏：%1\n贴图：%2"},
     {TextKey::TrayDelayedCapture, "Delayed Capture", "延迟截图"},
     {TextKey::TrayDelayedSeconds, "%1 seconds", "%1 秒"},
     {TextKey::TrayDelayedDefaultSeconds, "Default (%1 s)", "默认 (%1 秒)"},
@@ -495,6 +498,12 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::ColorBlue, "Blue", "蓝色"},
     {TextKey::ColorWhite, "White", "白色"},
     {TextKey::ColorBlack, "Black", "黑色"},
+    {TextKey::StyleCustomColorTooltip, "Custom Color...", "自定义颜色..."},
+    {TextKey::StyleCustomColorActiveTooltip, "Custom Color (%1)", "自定义颜色 (%1)"},
+    {TextKey::StyleCustomColorHexTooltip,
+     "Click to edit Hex color (e.g. #FF6B4A)",
+     "点击编辑十六进制色值（如 #FF6B4A）"},
+    {TextKey::StyleCustomColorRecentLabel, "Recent", "最近使用"},
 
     // Capture / Save / Clipboard / Pin notifications & menus
     {TextKey::NotifyCaptureFailedTitle,
@@ -901,6 +910,31 @@ std::string formatText(std::string_view tmpl, std::initializer_list<std::string_
         out.push_back(tmpl[i]);
     }
     return out;
+}
+
+std::string formatTrayTooltip(std::string_view captureHotkey,
+                              std::string_view pinClipboardHotkey,
+                              ResolvedLanguage lang) {
+    const auto trimWs = [](std::string_view sv) noexcept -> std::string_view {
+        const auto isWs = [](char ch) noexcept {
+            return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+        };
+        while (!sv.empty() && isWs(sv.front())) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty() && isWs(sv.back())) {
+            sv.remove_suffix(1);
+        }
+        return sv;
+    };
+
+    const std::string_view trimmedCapture = trimWs(captureHotkey);
+    const std::string_view trimmedPin = trimWs(pinClipboardHotkey);
+    const std::string_view placeholder = lookupText(TextKey::HotkeyInputPlaceholder, lang);
+    const std::string_view captureDisplay = trimmedCapture.empty() ? placeholder : trimmedCapture;
+    const std::string_view pinDisplay = trimmedPin.empty() ? placeholder : trimmedPin;
+
+    return formatText(lookupText(TextKey::TrayTooltipFormat, lang), {captureDisplay, pinDisplay});
 }
 
 } // namespace aidiediepaste::core

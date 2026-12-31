@@ -34,13 +34,15 @@ public:
                            core::PhysicalPoint surfaceOriginPhys,
                            const QImage* pixelatedSource = nullptr);
 
-    static void renderDocument(QPainter& painter,
-                               const core::AnnotationDocument& document,
-                               core::PhysicalPoint surfaceOriginPhys,
-                               MosaicCache& mosaicCache,
-                               const QImage& untouchedBaseImage,
-                               std::optional<std::size_t> skipIndex = std::nullopt,
-                               std::optional<core::PhysicalRect> cullGlobalRect = std::nullopt);
+    static void renderDocument(
+        QPainter& painter,
+        const core::AnnotationDocument& document,
+        core::PhysicalPoint surfaceOriginPhys,
+        MosaicCache& mosaicCache,
+        const QImage& untouchedBaseImage,
+        std::optional<std::size_t> skipIndex = std::nullopt,
+        std::optional<core::PhysicalRect> cullGlobalRect = std::nullopt,
+        core::AnnotationRenderFilter filter = core::AnnotationRenderFilter::All);
 };
 
 } // namespace aidiediepaste::ui

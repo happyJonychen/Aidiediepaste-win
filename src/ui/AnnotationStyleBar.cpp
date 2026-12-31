@@ -1,11 +1,13 @@
 #include "ui/AnnotationStyleBar.h"
 
+#include "core/annotation/ColorUtils.h"
 #include "core/capture/FloatingUiPlacement.h"
 #include "ui/ActionTooltip.h"
 #include "ui/CaptureToolbarTheme.h"
 #include "ui/LocalizationManager.h"
 
 #include <QAbstractButton>
+#include <QConicalGradient>
 #include <QEnterEvent>
 #include <QEvent>
 #include <QFocusEvent>
@@ -14,6 +16,7 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QHoverEvent>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -32,6 +35,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 
 namespace aidiediepaste::ui {
@@ -53,6 +58,48 @@ constexpr int kFontDisplayWidth = 38;
 constexpr int kFontChevronWidth = 20;
 constexpr int kFormatTriggerWidth = 46;
 constexpr int kPopupGap = 4;
+
+constexpr int kColorPopupPad = 10;
+constexpr int kColorSvWidth = 196;
+constexpr int kColorSvHeight = 132;
+constexpr int kColorHueHeight = 14;
+constexpr int kColorHexRowHeight = 24;
+constexpr int kColorSectionGap = 9;
+constexpr int kColorHexPillWidth = 86;
+constexpr int kColorRecentDividerGapTop = 8;
+constexpr int kColorRecentDividerGapBottom = 6;
+constexpr int kColorRecentLabelHeight = 14;
+constexpr int kColorRecentSwatchGapTop = 4;
+constexpr int kColorRecentSwatchSize = 20;
+constexpr int kColorRecentSwatchSpacing = 6;
+
+[[nodiscard]] core::RgbaColor qColorToOpaqueRgba(const QColor& c) noexcept {
+    return {
+        static_cast<std::uint8_t>(std::clamp(c.red(), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(c.green(), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(c.blue(), 0, 255)),
+        255U,
+    };
+}
+
+[[nodiscard]] QColor rgbaToQColor(core::RgbaColor c) noexcept {
+    return QColor(c.r, c.g, c.b, c.a);
+}
+
+[[nodiscard]] QString canonicalHexQString(const QColor& c) {
+    const std::string hex = core::formatHexColor(qColorToOpaqueRgba(c));
+    return QString::fromLatin1(hex.data(), static_cast<qsizetype>(hex.size()));
+}
+
+[[nodiscard]] QString customColorTriggerTooltip(const QColor& selectedColor,
+                                                bool isCustomActive,
+                                                const LocalizationManager& loc) {
+    if (isCustomActive) {
+        return loc.tr(core::TextKey::StyleCustomColorActiveTooltip)
+            .arg(canonicalHexQString(selectedColor));
+    }
+    return loc.tr(core::TextKey::StyleCustomColorTooltip);
+}
 
 constexpr std::array<int, 11> kFontSizePresets = {
     12, 14, 16, 18, 20, 24, 28, 36, 48, 64, 72,
@@ -1301,6 +1348,749 @@ private:
     bool hovered_ = false;
 };
 
+// Pure-QPainter rainbow conic-ring custom color palette trigger (20x20 hit area, zero Qt6Svg).
+class CustomColorTriggerButton final : public QAbstractButton {
+public:
+    explicit CustomColorTriggerButton(const QString& accessibleName, QWidget* parent = nullptr)
+        : QAbstractButton(parent) {
+        setAccessibleName(accessibleName);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFixedSize(kSwatchWidgetSize, kSwatchWidgetSize);
+    }
+
+    void setColorState(const QColor& color, bool isCustomActive) {
+        if (color_.rgb() != color.rgb() || isCustomActive_ != isCustomActive) {
+            color_ = QColor(color.red(), color.green(), color.blue());
+            isCustomActive_ = isCustomActive;
+            update();
+        }
+    }
+
+    void setPopupOpen(bool open) {
+        if (popupOpen_ != open) {
+            popupOpen_ = open;
+            update();
+        }
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        return {kSwatchWidgetSize, kSwatchWidgetSize};
+    }
+
+protected:
+    void enterEvent(QEnterEvent* event) override {
+        hovered_ = true;
+        update();
+        QAbstractButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hovered_ = false;
+        update();
+        QAbstractButton::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        hovered_ = false;
+        QAbstractButton::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF full = QRectF(rect());
+        const bool active = isCustomActive_ || popupOpen_;
+        if (hovered_ && !active) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(toolbar_theme::hoverBg());
+            painter.drawEllipse(full.adjusted(0.5, 0.5, -0.5, -0.5));
+        }
+
+        // Crisp conic rainbow ring
+        QConicalGradient rainbow(full.center(), 90.0);
+        rainbow.setColorAt(0.0 / 6.0, QColor(0xEF, 0x44, 0x44));
+        rainbow.setColorAt(1.0 / 6.0, QColor(0xF5, 0x9E, 0x0B));
+        rainbow.setColorAt(2.0 / 6.0, QColor(0x22, 0xC5, 0x5E));
+        rainbow.setColorAt(3.0 / 6.0, QColor(0x06, 0xB6, 0xD4));
+        rainbow.setColorAt(4.0 / 6.0, QColor(0x3B, 0x82, 0xF6));
+        rainbow.setColorAt(5.0 / 6.0, QColor(0xA8, 0x55, 0xF7));
+        rainbow.setColorAt(1.0, QColor(0xEF, 0x44, 0x44));
+
+        const QRectF ringRect = full.adjusted(3.6, 3.6, -3.6, -3.6);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QBrush(rainbow), 2.4, Qt::SolidLine, Qt::FlatCap));
+        painter.drawEllipse(ringRect);
+
+        // Inner center fill displaying active color
+        const QRectF innerRect = full.adjusted(5.4, 5.4, -5.4, -5.4);
+        const QColor innerOutline = toolbar_theme::isVeryLightColor(color_)
+                                        ? toolbar_theme::swatchBorderLight()
+                                        : QColor(0x1E, 0x1B, 0x4B, 34);
+        painter.setBrush(color_);
+        painter.setPen(QPen(innerOutline, 0.8));
+        painter.drawEllipse(innerRect);
+
+        if (active) {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(toolbar_theme::swatchSelectedRing(), 1.8));
+            painter.drawEllipse(full.adjusted(1.2, 1.2, -1.2, -1.2));
+        }
+    }
+
+private:
+    QColor color_{0xEF, 0x44, 0x44};
+    bool isCustomActive_ = false;
+    bool popupOpen_ = false;
+    bool hovered_ = false;
+};
+
+// Focusable fixed-light top-level QLineEdit overlay opened strictly when clicking the Hex pill
+// inside ColorPalettePopup, keeping ColorPalettePopup WS_EX_NOACTIVATE (CJK IME safe).
+class CustomHexColorEditor final : public QLineEdit {
+public:
+    using CommitCallback = std::function<void(const QString&, bool restoreFocus)>;
+    using CancelCallback = std::function<void(bool restoreFocus)>;
+
+    CustomHexColorEditor(CommitCallback onCommit, CancelCallback onCancel)
+        : QLineEdit(nullptr),
+          onCommit_(std::move(onCommit)),
+          onCancel_(std::move(onCancel)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+        setAlignment(Qt::AlignCenter);
+        setFont(toolbar_theme::uiFont(11, QFont::DemiBold));
+        setMaxLength(16);
+
+        QPalette pal = palette();
+        pal.setColor(QPalette::Base, toolbar_theme::surfaceBg());
+        pal.setColor(QPalette::Window, toolbar_theme::surfaceBg());
+        pal.setColor(QPalette::Text, toolbar_theme::textPrimary());
+        pal.setColor(QPalette::Highlight, toolbar_theme::checkedBorder());
+        pal.setColor(QPalette::HighlightedText, Qt::white);
+        setPalette(pal);
+
+        setStyleSheet(QStringLiteral(
+            "QLineEdit { background-color: #FFFFFF; color: #252348; "
+            "border: 1.5px solid #4C45B8; border-radius: 6px; padding: 0px 4px; "
+            "selection-background-color: #4C45B8; selection-color: #FFFFFF; }"));
+    }
+
+    void commitAndClose(bool restoreFocus) {
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        const QString raw = text();
+        hide();
+        closing_ = false;
+        if (onCommit_) {
+            onCommit_(raw, restoreFocus);
+        }
+    }
+
+    void cancelAndClose(bool restoreFocus) {
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        hide();
+        closing_ = false;
+        if (onCancel_) {
+            onCancel_(restoreFocus);
+        }
+    }
+
+    void closeSilently() {
+        if (closing_ || !isVisible()) {
+            return;
+        }
+        closing_ = true;
+        hide();
+        closing_ = false;
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        const int key = event->key();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            event->accept();
+            commitAndClose(true);
+            return;
+        }
+        if (key == Qt::Key_Escape) {
+            event->accept();
+            cancelAndClose(true);
+            return;
+        }
+        QLineEdit::keyPressEvent(event);
+    }
+
+    void focusOutEvent(QFocusEvent* event) override {
+        QLineEdit::focusOutEvent(event);
+        if (!closing_ && isVisible()) {
+            commitAndClose(false);
+        }
+    }
+
+private:
+    CommitCallback onCommit_;
+    CancelCallback onCancel_;
+    bool closing_ = false;
+};
+
+// Theme-independent, WS_EX_NOACTIVATE custom HSV color palette popup:
+// - 2D Saturation x Value square with Hue-keyed QImage cache (0 pixel rebuilds during S/V drag)
+// - Horizontal Hue spectrum bar preserving hue at S==0 or V==0
+// - Live preview swatch + clickable Hex display pill (#RRGGBB) + clean trailing slot for P3 Eyedropper
+// - Up to 6 persisted recent custom color swatches (hidden cleanly when empty)
+class ColorPalettePopup final : public QWidget {
+public:
+    using ColorCallback = std::function<void(const QColor&)>;
+    using HexEditRequestCallback = std::function<void(const QRect&)>;
+
+    ColorPalettePopup(const LocalizationManager& localization,
+                      ActionTooltip* tooltip,
+                      ColorCallback onPreview,
+                      ColorCallback onCommit,
+                      HexEditRequestCallback onRequestHexEdit)
+        : QWidget(nullptr),
+          localization_(localization),
+          tooltip_(tooltip),
+          onPreview_(std::move(onPreview)),
+          onCommit_(std::move(onCommit)),
+          onRequestHexEdit_(std::move(onRequestHexEdit)) {
+        setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
+                       Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_Hover, true);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+
+        hexTooltipAnchor_ = new QWidget(this);
+        hexTooltipAnchor_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        hexTooltipAnchor_->setFocusPolicy(Qt::NoFocus);
+
+        buildHueBarCache();
+        syncAnchorGeometry();
+        resize(sizeHint());
+    }
+
+    void setActionTooltip(ActionTooltip* tooltip) noexcept { tooltip_ = tooltip; }
+
+    void setColor(const QColor& color) {
+        const core::RgbaColor rgb = qColorToOpaqueRgba(color);
+        currentColor_ = rgbaToQColor(rgb);
+        // Preserve floating-point (H, S, V) whenever it already maps to the same RGB so
+        // dragging along white/gray/black edges never snaps Hue back to 0 degrees red.
+        if (!core::sameRgb(core::hsvToRgb(hsv_), rgb)) {
+            hsv_ = core::rgbToHsvPreservingHue(rgb, hsv_.hue);
+        }
+        update();
+    }
+
+    void setRecentColors(const std::vector<core::RgbaColor>& colors) {
+        if (recentColors_ == colors) {
+            return;
+        }
+        recentColors_ = colors;
+        hoveredRecentIndex_ = -1;
+        pressedRecentIndex_ = -1;
+        updateGeometry();
+        update();
+    }
+
+    void setHexEditingActive(bool active) {
+        if (hexEditing_ != active) {
+            hexEditing_ = active;
+            if (hexEditing_ && tooltip_) {
+                tooltip_->dismissImmediately();
+            }
+            update();
+        }
+    }
+
+    [[nodiscard]] QRect hexPillGlobalRect() const {
+        const QRect r = hexPillRect();
+        return QRect(mapToGlobal(r.topLeft()), r.size());
+    }
+
+    [[nodiscard]] QSize sizeHint() const override {
+        const int w = kColorPopupPad * 2 + kColorSvWidth;
+        int h = kColorPopupPad + kColorSvHeight + kColorSectionGap + kColorHueHeight +
+                kColorSectionGap + kColorHexRowHeight + kColorPopupPad;
+        if (!recentColors_.empty()) {
+            h += kColorRecentDividerGapTop + 1 + kColorRecentDividerGapBottom +
+                 kColorRecentLabelHeight + kColorRecentSwatchGapTop + kColorRecentSwatchSize;
+        }
+        return {w, h};
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override {
+        QPainter painter(this);
+        toolbar_theme::paintRoundedSurface(painter, rect());
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+        // 1. 2D Saturation x Value square
+        rebuildSvCacheIfNeeded();
+        const QRect sv = svRect();
+        {
+            painter.save();
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(sv), 6.0, 6.0);
+            painter.setClipPath(clip);
+            painter.drawImage(sv.topLeft(), svCache_);
+            painter.restore();
+
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(toolbar_theme::surfaceBorder(), 1.0));
+            painter.drawRoundedRect(QRectF(sv).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+
+            // Dual-contrast circular selector reticle (legible over both pure white and pure black)
+            const qreal selX =
+                static_cast<qreal>(sv.left()) + hsv_.saturation * static_cast<qreal>(sv.width() - 1);
+            const qreal selY = static_cast<qreal>(sv.top()) +
+                               (1.0 - hsv_.value) * static_cast<qreal>(sv.height() - 1);
+            const QPointF selPt(selX, selY);
+            painter.save();
+            painter.setClipRect(QRectF(sv).adjusted(-2.0, -2.0, 2.0, 2.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(0x1E, 0x1B, 0x4B, 210), 2.2));
+            painter.drawEllipse(selPt, 6.0, 6.0);
+            painter.setPen(QPen(Qt::white, 1.5));
+            painter.drawEllipse(selPt, 4.7, 4.7);
+            painter.restore();
+        }
+
+        // 2. Horizontal Hue spectrum bar
+        const QRect hueR = hueRect();
+        {
+            const qreal barRadius = static_cast<qreal>(hueR.height()) * 0.5;
+            painter.save();
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(hueR), barRadius, barRadius);
+            painter.setClipPath(clip);
+            painter.drawImage(hueR.topLeft(), hueBarCache_);
+            painter.restore();
+
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(0x1E, 0x1B, 0x4B, 32), 1.0));
+            painter.drawRoundedRect(
+                QRectF(hueR).adjusted(0.5, 0.5, -0.5, -0.5), barRadius, barRadius);
+
+            const qreal normH = std::clamp(hsv_.hue / 360.0, 0.0, 1.0);
+            const qreal thumbX =
+                static_cast<qreal>(hueR.left()) + normH * static_cast<qreal>(hueR.width() - 1);
+            const QPointF thumbCenter(thumbX, static_cast<qreal>(hueR.center().y()) + 0.5);
+            const QColor pureHue = rgbaToQColor(core::hsvToRgb({hsv_.hue, 1.0, 1.0}));
+
+            painter.setBrush(Qt::white);
+            painter.setPen(QPen(QColor(0x1E, 0x1B, 0x4B, 170), 1.3));
+            painter.drawEllipse(thumbCenter, 7.0, 7.0);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(pureHue);
+            painter.drawEllipse(thumbCenter, 4.0, 4.0);
+        }
+
+        // 3. Preview swatch + Clickable Hex pill (+ reserved trailing space for P3 Eyedropper)
+        const QRect prevR = previewSwatchRect();
+        {
+            const QColor prevOutline = toolbar_theme::isVeryLightColor(currentColor_)
+                                           ? toolbar_theme::swatchBorderLight()
+                                           : toolbar_theme::surfaceBorder();
+            painter.setBrush(currentColor_);
+            painter.setPen(QPen(prevOutline, 1.0));
+            painter.drawRoundedRect(QRectF(prevR).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+        }
+
+        const QRect hexR = hexPillRect();
+        {
+            const QColor bg = hexEditing_
+                                  ? toolbar_theme::surfaceBg()
+                                  : (hexPillHovered_ ? toolbar_theme::hoverBg()
+                                                     : toolbar_theme::subtleBg());
+            const QColor border = hexEditing_
+                                      ? toolbar_theme::checkedBorder()
+                                      : (hexPillHovered_ ? toolbar_theme::surfaceBorder()
+                                                         : toolbar_theme::dividerColor());
+            painter.setBrush(bg);
+            painter.setPen(QPen(border, hexEditing_ ? 1.5 : 1.0));
+            painter.drawRoundedRect(QRectF(hexR).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+
+            painter.setFont(toolbar_theme::uiFont(11, QFont::DemiBold));
+            painter.setPen(toolbar_theme::textPrimary());
+            painter.drawText(hexR, Qt::AlignCenter, canonicalHexQString(currentColor_));
+        }
+
+        // 4. Recent Custom Colors row (hidden cleanly when empty)
+        if (!recentColors_.empty()) {
+            const int divY = hexR.bottom() + 1 + kColorRecentDividerGapTop;
+            painter.setPen(QPen(toolbar_theme::dividerColor(), 1.0));
+            painter.drawLine(kColorPopupPad, divY, width() - kColorPopupPad, divY);
+
+            const QRect labelR(kColorPopupPad,
+                               divY + 1 + kColorRecentDividerGapBottom,
+                               kColorSvWidth,
+                               kColorRecentLabelHeight);
+            painter.setFont(toolbar_theme::uiFont(10, QFont::Medium));
+            painter.setPen(toolbar_theme::textMuted());
+            painter.drawText(
+                labelR,
+                Qt::AlignVCenter | Qt::AlignLeft,
+                localization_.tr(core::TextKey::StyleCustomColorRecentLabel));
+
+            const core::RgbaColor curRgb = qColorToOpaqueRgba(currentColor_);
+            for (std::size_t i = 0; i < recentColors_.size(); ++i) {
+                const QRect swR = recentSwatchRect(static_cast<int>(i));
+                const QRectF full(swR);
+                const QColor swColor = rgbaToQColor(recentColors_[i]);
+                const bool selected = core::sameRgb(recentColors_[i], curRgb);
+                const bool hovered = (static_cast<int>(i) == hoveredRecentIndex_);
+
+                if (hovered && !selected) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(toolbar_theme::hoverBg());
+                    painter.drawEllipse(full.adjusted(0.5, 0.5, -0.5, -0.5));
+                }
+
+                const QColor outline = toolbar_theme::isVeryLightColor(swColor)
+                                           ? toolbar_theme::swatchBorderLight()
+                                           : toolbar_theme::swatchBorderDefault();
+                painter.setBrush(swColor);
+                painter.setPen(QPen(outline, 1.0));
+                painter.drawEllipse(full.adjusted(3.0, 3.0, -3.0, -3.0));
+
+                if (selected) {
+                    painter.setBrush(Qt::NoBrush);
+                    painter.setPen(QPen(toolbar_theme::swatchSelectedRing(), 1.8));
+                    painter.drawEllipse(full.adjusted(1.2, 1.2, -1.2, -1.2));
+                }
+            }
+        }
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        syncAnchorGeometry();
+        QWidget::resizeEvent(event);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mousePressEvent(event);
+            return;
+        }
+
+        if (tooltip_) {
+            tooltip_->dismissImmediately();
+        }
+
+        const QPoint pos = event->position().toPoint();
+        if (svRect().adjusted(-4, -4, 4, 4).contains(pos)) {
+            dragTarget_ = DragTarget::SvSquare;
+            updateSvFromPos(pos, true);
+            event->accept();
+            return;
+        }
+        if (hueRect().adjusted(-4, -5, 4, 5).contains(pos)) {
+            dragTarget_ = DragTarget::HueBar;
+            updateHueFromPos(pos, true);
+            event->accept();
+            return;
+        }
+        if (hexPillRect().contains(pos)) {
+            if (onRequestHexEdit_) {
+                onRequestHexEdit_(hexPillGlobalRect());
+            }
+            event->accept();
+            return;
+        }
+        const int recentIdx = recentSwatchIndexAt(pos);
+        if (recentIdx >= 0) {
+            dragTarget_ = DragTarget::RecentSwatch;
+            pressedRecentIndex_ = recentIdx;
+            event->accept();
+            return;
+        }
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const QPoint pos = event->position().toPoint();
+        if (dragTarget_ == DragTarget::SvSquare) {
+            updateSvFromPos(pos, true);
+            event->accept();
+            return;
+        }
+        if (dragTarget_ == DragTarget::HueBar) {
+            updateHueFromPos(pos, true);
+            event->accept();
+            return;
+        }
+
+        const bool overSv = svRect().contains(pos);
+        const bool overHue = hueRect().adjusted(0, -3, 0, 3).contains(pos);
+        const bool overHex = hexPillRect().contains(pos);
+        const int recentIdx = recentSwatchIndexAt(pos);
+
+        if (overSv || overHue) {
+            setCursor(Qt::CrossCursor);
+        } else if (overHex) {
+            setCursor(Qt::IBeamCursor);
+        } else if (recentIdx >= 0) {
+            setCursor(Qt::PointingHandCursor);
+        } else {
+            setCursor(Qt::ArrowCursor);
+        }
+
+        const bool hoverChanged = (hexPillHovered_ != overHex) || (hoveredRecentIndex_ != recentIdx);
+        hexPillHovered_ = overHex;
+        hoveredRecentIndex_ = recentIdx;
+        if (hoverChanged) {
+            update();
+        }
+
+        if (tooltip_) {
+            if (!hexEditing_ && overHex && hexTooltipAnchor_ != nullptr) {
+                tooltip_->requestForWidget(
+                    hexTooltipAnchor_, localization_.tr(core::TextKey::StyleCustomColorHexTooltip));
+            } else {
+                tooltip_->cancelPendingHover();
+            }
+        }
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mouseReleaseEvent(event);
+            return;
+        }
+
+        const DragTarget finished = dragTarget_;
+        const int pressedRecent = pressedRecentIndex_;
+        dragTarget_ = DragTarget::None;
+        pressedRecentIndex_ = -1;
+
+        if (finished == DragTarget::SvSquare) {
+            updateSvFromPos(event->position().toPoint(), false);
+            if (onCommit_) {
+                onCommit_(currentColor_);
+            }
+            event->accept();
+            return;
+        }
+        if (finished == DragTarget::HueBar) {
+            updateHueFromPos(event->position().toPoint(), false);
+            if (onCommit_) {
+                onCommit_(currentColor_);
+            }
+            event->accept();
+            return;
+        }
+        if (finished == DragTarget::RecentSwatch) {
+            const int releasedIdx = recentSwatchIndexAt(event->position().toPoint());
+            if (releasedIdx >= 0 && releasedIdx == pressedRecent &&
+                static_cast<std::size_t>(releasedIdx) < recentColors_.size()) {
+                const QColor chosen = rgbaToQColor(recentColors_[static_cast<std::size_t>(releasedIdx)]);
+                setColor(chosen);
+                if (onCommit_) {
+                    onCommit_(chosen);
+                }
+            }
+            event->accept();
+            return;
+        }
+        event->accept();
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (hexPillHovered_ || hoveredRecentIndex_ != -1) {
+            hexPillHovered_ = false;
+            hoveredRecentIndex_ = -1;
+            update();
+        }
+        if (tooltip_) {
+            tooltip_->leaveHostBar();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+    void hideEvent(QHideEvent* event) override {
+        const bool wasDraggingColor =
+            (dragTarget_ == DragTarget::SvSquare || dragTarget_ == DragTarget::HueBar);
+        dragTarget_ = DragTarget::None;
+        hexPillHovered_ = false;
+        hoveredRecentIndex_ = -1;
+        pressedRecentIndex_ = -1;
+        hexEditing_ = false;
+        if (tooltip_) {
+            tooltip_->dismissImmediately();
+        }
+        if (wasDraggingColor && onCommit_) {
+            onCommit_(currentColor_);
+        }
+        QWidget::hideEvent(event);
+    }
+
+private:
+    enum class DragTarget {
+        None,
+        SvSquare,
+        HueBar,
+        RecentSwatch,
+    };
+
+    [[nodiscard]] QRect svRect() const noexcept {
+        return QRect(kColorPopupPad, kColorPopupPad, kColorSvWidth, kColorSvHeight);
+    }
+
+    [[nodiscard]] QRect hueRect() const noexcept {
+        const QRect sv = svRect();
+        return QRect(kColorPopupPad, sv.bottom() + 1 + kColorSectionGap, kColorSvWidth, kColorHueHeight);
+    }
+
+    [[nodiscard]] QRect previewSwatchRect() const noexcept {
+        const QRect hue = hueRect();
+        return QRect(
+            kColorPopupPad, hue.bottom() + 1 + kColorSectionGap, kColorHexRowHeight, kColorHexRowHeight);
+    }
+
+    [[nodiscard]] QRect hexPillRect() const noexcept {
+        const QRect prev = previewSwatchRect();
+        return QRect(prev.right() + 1 + 8, prev.top(), kColorHexPillWidth, kColorHexRowHeight);
+    }
+
+    [[nodiscard]] QRect recentSwatchRect(int index) const noexcept {
+        const QRect hexR = hexPillRect();
+        const int y = hexR.bottom() + 1 + kColorRecentDividerGapTop + 1 +
+                      kColorRecentDividerGapBottom + kColorRecentLabelHeight +
+                      kColorRecentSwatchGapTop;
+        const int x =
+            kColorPopupPad + index * (kColorRecentSwatchSize + kColorRecentSwatchSpacing);
+        return QRect(x, y, kColorRecentSwatchSize, kColorRecentSwatchSize);
+    }
+
+    [[nodiscard]] int recentSwatchIndexAt(const QPoint& pos) const noexcept {
+        for (std::size_t i = 0; i < recentColors_.size(); ++i) {
+            if (recentSwatchRect(static_cast<int>(i)).contains(pos)) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    void syncAnchorGeometry() {
+        if (hexTooltipAnchor_ != nullptr) {
+            hexTooltipAnchor_->setGeometry(hexPillRect());
+        }
+    }
+
+    void buildHueBarCache() {
+        hueBarCache_ = QImage(kColorSvWidth, kColorHueHeight, QImage::Format_RGB32);
+        for (int x = 0; x < kColorSvWidth; ++x) {
+            const double h =
+                (static_cast<double>(x) / static_cast<double>(kColorSvWidth - 1)) * 359.999;
+            const core::RgbaColor rgb = core::hsvToRgb({h, 1.0, 1.0});
+            const std::uint32_t px = 0xFF000000U | (static_cast<std::uint32_t>(rgb.r) << 16U) |
+                                     (static_cast<std::uint32_t>(rgb.g) << 8U) |
+                                     static_cast<std::uint32_t>(rgb.b);
+            for (int y = 0; y < kColorHueHeight; ++y) {
+                reinterpret_cast<std::uint32_t*>(hueBarCache_.scanLine(y))[x] = px;
+            }
+        }
+    }
+
+    void rebuildSvCacheIfNeeded() {
+        if (!svCache_.isNull() && std::abs(cachedHue_ - hsv_.hue) <= 1e-4) {
+            return;
+        }
+        if (svCache_.isNull()) {
+            svCache_ = QImage(kColorSvWidth, kColorSvHeight, QImage::Format_RGB32);
+        }
+        cachedHue_ = hsv_.hue;
+
+        const core::RgbaColor hueRgb = core::hsvToRgb({hsv_.hue, 1.0, 1.0});
+        const double baseR = static_cast<double>(hueRgb.r);
+        const double baseG = static_cast<double>(hueRgb.g);
+        const double baseB = static_cast<double>(hueRgb.b);
+
+        for (int y = 0; y < kColorSvHeight; ++y) {
+            const double v = 1.0 - static_cast<double>(y) / static_cast<double>(kColorSvHeight - 1);
+            auto* row = reinterpret_cast<std::uint32_t*>(svCache_.scanLine(y));
+            for (int x = 0; x < kColorSvWidth; ++x) {
+                const double s = static_cast<double>(x) / static_cast<double>(kColorSvWidth - 1);
+                const double oneMinusS = 1.0 - s;
+                const auto r = static_cast<std::uint32_t>(
+                    std::clamp<long>(std::lround(v * (oneMinusS * 255.0 + s * baseR)), 0L, 255L));
+                const auto g = static_cast<std::uint32_t>(
+                    std::clamp<long>(std::lround(v * (oneMinusS * 255.0 + s * baseG)), 0L, 255L));
+                const auto b = static_cast<std::uint32_t>(
+                    std::clamp<long>(std::lround(v * (oneMinusS * 255.0 + s * baseB)), 0L, 255L));
+                row[x] = 0xFF000000U | (r << 16U) | (g << 8U) | b;
+            }
+        }
+    }
+
+    void updateSvFromPos(const QPoint& pos, bool emitPreview) {
+        const QRect sv = svRect();
+        const double s = std::clamp(
+            static_cast<double>(pos.x() - sv.left()) / static_cast<double>(sv.width() - 1),
+            0.0,
+            1.0);
+        const double v = std::clamp(
+            1.0 - static_cast<double>(pos.y() - sv.top()) / static_cast<double>(sv.height() - 1),
+            0.0,
+            1.0);
+        hsv_.saturation = s;
+        hsv_.value = v;
+        currentColor_ = rgbaToQColor(core::hsvToRgb(hsv_));
+        update();
+        if (emitPreview && onPreview_) {
+            onPreview_(currentColor_);
+        }
+    }
+
+    void updateHueFromPos(const QPoint& pos, bool emitPreview) {
+        const QRect hueR = hueRect();
+        const double norm = std::clamp(
+            static_cast<double>(pos.x() - hueR.left()) / static_cast<double>(hueR.width() - 1),
+            0.0,
+            1.0);
+        hsv_.hue = norm * 359.999;
+        currentColor_ = rgbaToQColor(core::hsvToRgb(hsv_));
+        update();
+        if (emitPreview && onPreview_) {
+            onPreview_(currentColor_);
+        }
+    }
+
+    const LocalizationManager& localization_;
+    QPointer<ActionTooltip> tooltip_;
+    ColorCallback onPreview_;
+    ColorCallback onCommit_;
+    HexEditRequestCallback onRequestHexEdit_;
+
+    QWidget* hexTooltipAnchor_ = nullptr;
+    QImage svCache_;
+    QImage hueBarCache_;
+    double cachedHue_ = -1.0;
+    core::HsvColor hsv_{0.0, 1.0, 1.0};
+    QColor currentColor_{0xEF, 0x44, 0x44};
+    std::vector<core::RgbaColor> recentColors_;
+
+    DragTarget dragTarget_ = DragTarget::None;
+    bool hexPillHovered_ = false;
+    bool hexEditing_ = false;
+    int hoveredRecentIndex_ = -1;
+    int pressedRecentIndex_ = -1;
+};
+
 class StyleOptionButton final : public QAbstractButton {
 public:
     StyleOptionButton(const QString& label, QWidget* parent = nullptr)
@@ -1509,13 +2299,13 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         core::TextKey nameKey;
     };
     const std::array<SwatchSpec, 7> kColors = {{
-        {QColor(0xEF, 0x44, 0x44), core::TextKey::ColorRed},
-        {QColor(0xF5, 0x9E, 0x0B), core::TextKey::ColorOrange},
-        {QColor(0xEA, 0xB3, 0x08), core::TextKey::ColorYellow},
-        {QColor(0x22, 0xC5, 0x5E), core::TextKey::ColorGreen},
-        {QColor(0x3B, 0x82, 0xF6), core::TextKey::ColorBlue},
-        {QColor(0xFF, 0xFF, 0xFF), core::TextKey::ColorWhite},
-        {QColor(0x0F, 0x17, 0x2A), core::TextKey::ColorBlack},
+        {rgbaToQColor(core::kAnnotationPresetColors[0]), core::TextKey::ColorRed},
+        {rgbaToQColor(core::kAnnotationPresetColors[1]), core::TextKey::ColorOrange},
+        {rgbaToQColor(core::kAnnotationPresetColors[2]), core::TextKey::ColorYellow},
+        {rgbaToQColor(core::kAnnotationPresetColors[3]), core::TextKey::ColorGreen},
+        {rgbaToQColor(core::kAnnotationPresetColors[4]), core::TextKey::ColorBlue},
+        {rgbaToQColor(core::kAnnotationPresetColors[5]), core::TextKey::ColorWhite},
+        {rgbaToQColor(core::kAnnotationPresetColors[6]), core::TextKey::ColorBlack},
     }};
     for (const auto& spec : kColors) {
         const QString name = localization_.tr(spec.nameKey);
@@ -1530,6 +2320,68 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
         colorLayout->addWidget(swatch);
         colorSwatches_.push_back({spec.color, spec.nameKey, swatch});
     }
+
+    // Custom HSV color palette trigger (rainbow conic ring + active custom fill)
+    {
+        const QString customTip =
+            customColorTriggerTooltip(selectedColor_, false, localization_);
+        auto* customTrigger = new CustomColorTriggerButton(customTip, colorGroup_);
+        customColorTrigger_ = customTrigger;
+        connect(customTrigger,
+                &QAbstractButton::clicked,
+                this,
+                &AnnotationStyleBar::toggleColorPalettePopup);
+        registerTooltipTarget(customTrigger, customTip);
+        colorLayout->addWidget(customTrigger);
+    }
+
+    colorPalettePopup_ = new ColorPalettePopup(
+        localization_,
+        tooltip_.data(),
+        [this](const QColor& previewColor) {
+            selectedColor_ = previewColor;
+            updateSwatchStates();
+            emit colorPreviewChanged(previewColor);
+        },
+        [this](const QColor& committedColor) {
+            selectedColor_ = committedColor;
+            updateSwatchStates();
+            emit colorSelected(committedColor);
+        },
+        [this](const QRect& hexPillGlobalRect) { openCustomHexColorEditor(hexPillGlobalRect); });
+    colorPalettePopup_->hide();
+    registerManagedPopup(colorPalettePopup_.data(), customColorTrigger_);
+
+    customHexColorEditor_ = new CustomHexColorEditor(
+        [this](const QString& rawText, bool restoreFocus) {
+            if (colorPalettePopup_) {
+                static_cast<ColorPalettePopup*>(colorPalettePopup_.data())
+                    ->setHexEditingActive(false);
+            }
+            if (const auto parsed = core::parseHexColor(rawText.toStdString())) {
+                const QColor chosen = rgbaToQColor(*parsed);
+                selectedColor_ = chosen;
+                updateSwatchStates();
+                emit colorSelected(chosen);
+            } else {
+                updateSwatchStates();
+            }
+            if (restoreFocus) {
+                emit hexInputFinished();
+            }
+        },
+        [this](bool restoreFocus) {
+            if (colorPalettePopup_) {
+                static_cast<ColorPalettePopup*>(colorPalettePopup_.data())
+                    ->setHexEditingActive(false);
+            }
+            updateSwatchStates();
+            if (restoreFocus) {
+                emit hexInputFinished();
+            }
+        });
+    customHexColorEditor_->hide();
+
     root->addWidget(colorGroup_);
 
     // 2. Stroke thickness presets + live N px readout (Box / Arrow / Brush)
@@ -1814,6 +2666,16 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
 
 AnnotationStyleBar::~AnnotationStyleBar() {
     closeNumericInputSilently();
+    closeHexInputSilently();
+    if (customHexColorEditor_) {
+        delete customHexColorEditor_;
+        customHexColorEditor_.clear();
+    }
+    if (colorPalettePopup_) {
+        colorPalettePopup_->hide();
+        delete colorPalettePopup_;
+        colorPalettePopup_.clear();
+    }
     if (customFontSizeEditor_) {
         delete customFontSizeEditor_;
         customFontSizeEditor_.clear();
@@ -1884,8 +2746,11 @@ const AnnotationStyleBar::TooltipBinding* AnnotationStyleBar::tooltipBindingFor(
 }
 
 void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
-    closeActivePopup();
-    closeNumericInputSilently();
+    if (activeTool_ != tool) {
+        closeActivePopup();
+        closeNumericInputSilently();
+        closeHexInputSilently();
+    }
     activeTool_ = tool;
 
     const bool isArrow = (tool == core::AnnotationTool::Arrow);
@@ -1917,6 +2782,21 @@ void AnnotationStyleBar::setActiveTool(core::AnnotationTool tool) {
 void AnnotationStyleBar::setSelectedColor(const QColor& color) {
     selectedColor_ = color;
     updateSwatchStates();
+}
+
+void AnnotationStyleBar::setRecentCustomColors(const std::vector<core::RgbaColor>& colors) {
+    recentCustomColors_ = colors;
+    if (!colorPalettePopup_) {
+        return;
+    }
+    auto* popup = static_cast<ColorPalettePopup*>(colorPalettePopup_.data());
+    const QSize prevSize = popup->size();
+    popup->setRecentColors(recentCustomColors_);
+    // Re-clamp inside the active monitor's availableGeometry when the Recent row appears
+    // or changes height so the palette never clips below the taskbar near the bottom edge.
+    if (popup->isVisible() && popup->sizeHint() != prevSize && customColorTrigger_ != nullptr) {
+        positionPopupBelowTrigger(popup, customColorTrigger_);
+    }
 }
 
 void AnnotationStyleBar::setSelectedStrokeWidth(int widthLogicalPx) {
@@ -2002,6 +2882,7 @@ bool AnnotationStyleBar::isActivePopupTrigger(const QObject* obj,
 }
 
 void AnnotationStyleBar::closeActivePopup() {
+    closeHexInputSilently();
     for (const auto& entry : managedPopups_) {
         if (entry.popup && entry.popup->isVisible()) {
             entry.popup->hide();
@@ -2015,6 +2896,17 @@ void AnnotationStyleBar::closeActivePopup() {
     }
     if (auto* trigger = static_cast<FontSizeDropdownButton*>(fontSizeDropdownTrigger_)) {
         trigger->setPopupOpen(false);
+    }
+    if (auto* trigger = static_cast<CustomColorTriggerButton*>(customColorTrigger_)) {
+        trigger->setPopupOpen(false);
+    }
+}
+
+void AnnotationStyleBar::raiseActivePopup() {
+    for (const auto& entry : managedPopups_) {
+        if (entry.popup && entry.popup->isVisible()) {
+            entry.popup->raise();
+        }
     }
 }
 
@@ -2059,6 +2951,47 @@ void AnnotationStyleBar::closeNumericInputSilently() {
     }
 }
 
+bool AnnotationStyleBar::isHexInputOpen() const noexcept {
+    return customHexColorEditor_ && customHexColorEditor_->isVisible();
+}
+
+bool AnnotationStyleBar::isHexInputWidget(const QObject* obj) const noexcept {
+    if (obj == nullptr || !customHexColorEditor_ || !customHexColorEditor_->isVisible()) {
+        return false;
+    }
+    if (customHexColorEditor_->windowHandle() != nullptr &&
+        obj == customHexColorEditor_->windowHandle()) {
+        return true;
+    }
+    for (const QObject* cur = obj; cur != nullptr; cur = cur->parent()) {
+        if (cur == customHexColorEditor_.data()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AnnotationStyleBar::commitHexInput(bool restoreFocus) {
+    if (auto* editor = static_cast<CustomHexColorEditor*>(customHexColorEditor_.data())) {
+        editor->commitAndClose(restoreFocus);
+    }
+}
+
+void AnnotationStyleBar::cancelHexInput(bool restoreFocus) {
+    if (auto* editor = static_cast<CustomHexColorEditor*>(customHexColorEditor_.data())) {
+        editor->cancelAndClose(restoreFocus);
+    }
+}
+
+void AnnotationStyleBar::closeHexInputSilently() {
+    if (auto* editor = static_cast<CustomHexColorEditor*>(customHexColorEditor_.data())) {
+        editor->closeSilently();
+    }
+    if (colorPalettePopup_) {
+        static_cast<ColorPalettePopup*>(colorPalettePopup_.data())->setHexEditingActive(false);
+    }
+}
+
 QScreen* AnnotationStyleBar::resolveTargetScreen(const QPoint& globalAnchorCenter) const {
     QScreen* targetScreen = lastTargetScreen_.data();
     if (targetScreen == nullptr) {
@@ -2092,11 +3025,17 @@ void AnnotationStyleBar::positionPopupBelowTrigger(QWidget* popup, QAbstractButt
     const QSize popupSize = popup->sizeHint();
     popup->resize(popupSize);
 
-    const QRect monitorGeom = (targetScreen != nullptr)
-                                  ? targetScreen->geometry()
-                                  : (!lastMonitorLogicalBounds_.isEmpty()
-                                         ? lastMonitorLogicalBounds_
-                                         : QRect(0, 0, 1920, 1080));
+    QRect monitorGeom = !lastMonitorLogicalBounds_.isEmpty()
+                            ? lastMonitorLogicalBounds_
+                            : QRect(0, 0, 1920, 1080);
+    if (targetScreen != nullptr) {
+        const QRect avail = targetScreen->availableGeometry();
+        // Prefer availableGeometry (respects Windows taskbar) whenever the trigger sits in the
+        // normal desktop work area; fall back to full screen geometry if triggered over taskbar.
+        monitorGeom = (avail.isValid() && avail.contains(anchorGlobal.center()))
+                          ? avail
+                          : targetScreen->geometry();
+    }
     const core::LogicalRect anchorRect{
         anchorGlobal.x(), anchorGlobal.y(), anchorGlobal.width(), anchorGlobal.height()};
     const core::LogicalRect monitorRect{
@@ -2241,6 +3180,68 @@ void AnnotationStyleBar::openCustomFontSizeEditor() {
     editor->setFocus(Qt::MouseFocusReason);
 }
 
+void AnnotationStyleBar::toggleColorPalettePopup() {
+    if (colorPalettePopup_ && colorPalettePopup_->isVisible()) {
+        closeActivePopup();
+    } else {
+        openColorPalettePopup();
+    }
+}
+
+void AnnotationStyleBar::openColorPalettePopup() {
+    if (!colorPalettePopup_ || customColorTrigger_ == nullptr ||
+        !customColorTrigger_->isVisible()) {
+        return;
+    }
+
+    closeActivePopup();
+    closeNumericInputSilently();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* popup = static_cast<ColorPalettePopup*>(colorPalettePopup_.data());
+    popup->setActionTooltip(tooltip_.data());
+    popup->setRecentColors(recentCustomColors_);
+    popup->setColor(selectedColor_);
+    positionPopupBelowTrigger(popup, customColorTrigger_);
+
+    if (auto* trigger = static_cast<CustomColorTriggerButton*>(customColorTrigger_)) {
+        trigger->setPopupOpen(true);
+    }
+}
+
+void AnnotationStyleBar::openCustomHexColorEditor(const QRect& hexPillGlobalRect) {
+    if (!customHexColorEditor_ || !colorPalettePopup_ || !colorPalettePopup_->isVisible()) {
+        return;
+    }
+
+    closeNumericInputSilently();
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+
+    auto* editor = static_cast<CustomHexColorEditor*>(customHexColorEditor_.data());
+    QScreen* targetScreen = resolveTargetScreen(hexPillGlobalRect.center());
+    if (targetScreen != nullptr) {
+        if (editor->windowHandle() == nullptr) {
+            editor->createWinId();
+        }
+        if (QWindow* handle = editor->windowHandle()) {
+            handle->setScreen(targetScreen);
+        }
+    }
+
+    static_cast<ColorPalettePopup*>(colorPalettePopup_.data())->setHexEditingActive(true);
+    editor->setGeometry(hexPillGlobalRect);
+    editor->setText(canonicalHexQString(selectedColor_));
+    editor->selectAll();
+    editor->show();
+    editor->raise();
+    editor->activateWindow();
+    editor->setFocus(Qt::MouseFocusReason);
+}
+
 void AnnotationStyleBar::setSelectedFontSize(int fontSizeLogicalPx) {
     selectedFontSize_ = core::clampAnnotationFontSize(fontSizeLogicalPx);
     updateOptionStates();
@@ -2270,10 +3271,24 @@ void AnnotationStyleBar::setSelectedEraserWidth(int widthLogicalPx) {
 }
 
 void AnnotationStyleBar::updateSwatchStates() {
+    bool matchedPreset = false;
     for (const auto& entry : colorSwatches_) {
+        const bool match = (entry.color.rgb() == selectedColor_.rgb());
+        matchedPreset = matchedPreset || match;
         if (auto* btn = static_cast<StyleSwatchButton*>(entry.button)) {
-            btn->setSelected(entry.color.rgb() == selectedColor_.rgb());
+            btn->setSelected(match);
         }
+    }
+    const bool isCustomActive = !matchedPreset;
+    if (auto* trigger = static_cast<CustomColorTriggerButton*>(customColorTrigger_)) {
+        trigger->setColorState(selectedColor_, isCustomActive);
+        const QString tip =
+            customColorTriggerTooltip(selectedColor_, isCustomActive, localization_);
+        trigger->setAccessibleName(tip);
+        updateTooltipText(trigger, tip);
+    }
+    if (colorPalettePopup_) {
+        static_cast<ColorPalettePopup*>(colorPalettePopup_.data())->setColor(selectedColor_);
     }
 }
 
@@ -2455,7 +3470,12 @@ void AnnotationStyleBar::retranslateUi() {
         }
     }
 
+    updateSwatchStates();
     updateOptionStates();
+    if (colorPalettePopup_) {
+        colorPalettePopup_->resize(colorPalettePopup_->sizeHint());
+        colorPalettePopup_->update();
+    }
     if (presetPopup_) {
         presetPopup_->resize(presetPopup_->sizeHint());
         presetPopup_->update();
@@ -2483,7 +3503,7 @@ bool AnnotationStyleBar::event(QEvent* event) {
     if (event != nullptr && tooltip_) {
         switch (event->type()) {
         case QEvent::HoverMove: {
-            if (hasOpenPopup() || isNumericInputOpen()) {
+            if (hasOpenPopup() || isNumericInputOpen() || isHexInputOpen()) {
                 tooltip_->dismissImmediately();
                 break;
             }
@@ -2514,7 +3534,7 @@ bool AnnotationStyleBar::eventFilter(QObject* watched, QEvent* event) {
             case QEvent::Enter:
             case QEvent::HoverEnter:
             case QEvent::HoverMove:
-                if (hasOpenPopup() || isNumericInputOpen()) {
+                if (hasOpenPopup() || isNumericInputOpen() || isHexInputOpen()) {
                     tooltip_->dismissImmediately();
                 } else {
                     tooltip_->requestForWidget(binding->widget, binding->text);

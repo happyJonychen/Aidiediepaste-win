@@ -116,6 +116,12 @@ private:
         TrayMenu,
     };
 
+    enum class SelectionComposeMode {
+        CleanBase,
+        OcrRedacted,
+        FullExport,
+    };
+
     struct SessionSlotDraft {
         core::PhysicalRect selection;
         std::vector<core::AnnotationItem> annotations;
@@ -152,7 +158,8 @@ private:
     [[nodiscard]] int annotationHandleRadiusPhysical(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] CaptureOverlayWidget* badgeOwnerForRect(
         core::PhysicalRect activeRect) const noexcept;
-    [[nodiscard]] QImage composeCroppedSelection(bool includeAnnotations = true) const;
+    [[nodiscard]] QImage composeCroppedSelection(
+        SelectionComposeMode mode = SelectionComposeMode::FullExport) const;
 
     [[nodiscard]] core::PhysicalPoint clampToSelection(core::PhysicalPoint pt) const noexcept;
     [[nodiscard]] double activeDprAt(core::PhysicalPoint pt) const noexcept;
@@ -192,6 +199,11 @@ private:
     void clearAllWheelIndicators();
     void resetWheelEditState() noexcept;
     [[nodiscard]] std::uint64_t nextOrActiveWheelCoalesceKey(std::size_t targetIndex);
+    void resetColorDragCoalesceState() noexcept;
+    [[nodiscard]] std::uint64_t nextOrActiveColorDragCoalesceKey(std::size_t targetIndex);
+    void applyColorPreview(const QColor& color);
+    void applyColorCommit(const QColor& color);
+    void restoreFocusAfterStyleInput();
     void scheduleWheelSettingsSave();
     void flushPendingWheelSettings();
 
@@ -243,6 +255,7 @@ private:
 
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
     QColor annotationColor_{0xEF, 0x44, 0x44};
+    std::vector<core::RgbaColor> recentCustomColors_;
     int strokeWidthLogical_ = 4;
     core::ArrowLinePreset arrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
     core::TextFormatStyle textFormat_{};
@@ -321,6 +334,8 @@ private:
     std::uint64_t wheelCoalesceSeq_ = 0;
     std::uint64_t activeWheelCoalesceKey_ = 0;
     std::optional<std::size_t> activeWheelCoalesceIndex_;
+    std::uint64_t activeColorCoalesceKey_ = 0;
+    std::optional<std::size_t> activeColorCoalesceIndex_;
     Clock::time_point lastWheelEditTime_{};
     QTimer wheelSettingsSaveTimer_;
     bool wheelSettingsDirty_ = false;

@@ -156,6 +156,13 @@ add_test(NAME app_icon_tests COMMAND test_app_icon)
 
 add_executable(test_rapid_ocr_e2e
     test_rapid_ocr_e2e.cpp
+    "${CMAKE_SOURCE_DIR}/src/ui/AnnotationRenderer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ui/MosaicCache.cpp"
+)
+
+target_include_directories(test_rapid_ocr_e2e
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
 )
 
 target_compile_definitions(test_rapid_ocr_e2e
@@ -228,6 +235,23 @@ target_link_libraries(test_translation
 
 add_test(NAME translation_tests COMMAND test_translation)
 
+add_executable(test_scroll_capture
+    test_scroll_capture.cpp
+)
+
+target_link_libraries(test_scroll_capture
+    PRIVATE
+        aidiediepaste_ui
+        aidiediepaste_platform
+        aidiediepaste_core
+        Qt6::Core
+        Qt6::Widgets
+        user32
+        aidiediepaste_compiler_options
+)
+
+add_test(NAME scroll_capture_tests COMMAND test_scroll_capture)
+
 # Ensure Qt6Core runtime DLL (and QPA plugins for QGuiApplication font rendering) are discoverable.
 set_tests_properties(
     portable_config_tests
@@ -257,6 +281,7 @@ set_tests_properties(
     update_tests
     user_guide_tests
     translation_tests
+    scroll_capture_tests
     PROPERTIES
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_QPA_PLATFORM=set:offscreen"

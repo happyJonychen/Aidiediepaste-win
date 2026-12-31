@@ -22,6 +22,7 @@ add_library(aidiediepaste_core STATIC
     capture/ScrollStitcher.h
     capture/ScrollStitcher.cpp
     annotation/AnnotationTypes.h
+    annotation/ColorUtils.h
     annotation/AnnotationWheelSizing.h
     annotation/AnnotationDocument.h
     annotation/AnnotationDocument.cpp

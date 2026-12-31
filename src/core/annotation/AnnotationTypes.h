@@ -403,6 +403,28 @@ struct MosaicAnnotation {
 using AnnotationItem =
     std::variant<BoxAnnotation, ArrowAnnotation, BrushAnnotation, TextAnnotation, MosaicAnnotation>;
 
+enum class AnnotationRenderFilter {
+    All,
+    RedactionsOnly, // MosaicAnnotation and BrushAnnotation only (occluding redactions)
+};
+
+[[nodiscard]] constexpr bool isOcrRedactingAnnotation(const AnnotationItem& item) noexcept {
+    return std::holds_alternative<MosaicAnnotation>(item) ||
+           std::holds_alternative<BrushAnnotation>(item);
+}
+
+[[nodiscard]] constexpr bool matchesAnnotationRenderFilter(
+    const AnnotationItem& item,
+    AnnotationRenderFilter filter) noexcept {
+    switch (filter) {
+    case AnnotationRenderFilter::All:
+        return true;
+    case AnnotationRenderFilter::RedactionsOnly:
+        return isOcrRedactingAnnotation(item);
+    }
+    return true;
+}
+
 // True Euclidean floor division (avoids C++ truncating-toward-zero seam at coordinate 0
 // when aligning global mosaic blocks across monitors with negative coordinates).
 [[nodiscard]] constexpr int floorDiv(int value, int divisor) noexcept {

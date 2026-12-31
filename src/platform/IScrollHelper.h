@@ -7,15 +7,24 @@
 
 namespace aidiediepaste::platform {
 
-// Abstract boundary for non-admin Windows scrolling capture input, cursor/window physical geometry,
+enum class ScrollPostStatus {
+    Posted,
+    AccessDeniedUipi,
+    NoTargetWindow,
+};
+
+// Abstract boundary for non-admin Windows scrolling capture input, window physical geometry,
 // click-through external border styles, and display-capture exclusion (zero <windows.h> exposed).
 class IScrollHelper {
 public:
     virtual ~IScrollHelper() = default;
 
-    virtual bool moveCursorPhysical(core::PhysicalPoint pt) = 0;
-    [[nodiscard]] virtual std::optional<core::PhysicalPoint> cursorPhysicalPosition() const = 0;
-    virtual bool sendMouseWheel(int wheelDelta) = 0;
+    // Posts WM_MOUSEWHEEL directly to the deepest non-own-process target window at physical
+    // point `pt` without moving the user's mouse cursor or stealing focus.
+    [[nodiscard]] virtual ScrollPostStatus postMouseWheelAtPhysicalPoint(
+        core::PhysicalPoint pt,
+        int wheelDelta,
+        bool preferParent = false) = 0;
 
     virtual void applyClickThroughBorderStyles(std::uintptr_t nativeWinId) = 0;
     // Applies WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (clickable without stealing focus).

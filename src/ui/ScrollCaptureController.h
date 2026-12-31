@@ -26,8 +26,9 @@ class ScrollCaptureHud;
 // Orchestrates live Scrolling Capture:
 // - Displays 4 click-through physical-pixel border strips strictly outside `targetRect`
 // - Displays external fixed-light ScrollCaptureHud excluded from capture (WDA_EXCLUDEFROMCAPTURE)
-// - Runs height-adaptive Auto-Scroll with 280 ms smooth-scroll settle, automatic UIPI fallback
-//   to Manual Scroll Mode, responsive 50 ms Esc & cursor-leave monitoring, and instant cleanup.
+// - Runs height-adaptive Auto-Scroll via non-blocking WM_MOUSEWHEEL posting (zero cursor hijack)
+//   with 280 ms smooth-scroll settle, immediate non-admin UIPI fallback to Manual Scroll Mode,
+//   responsive 50 ms Esc polling, and instant buffer cleanup.
 class ScrollCaptureController final : public QObject {
     Q_OBJECT
 
@@ -70,6 +71,7 @@ private:
     void onTogglePauseResume();
 
     [[nodiscard]] QImage captureTargetFrameSafely();
+    [[nodiscard]] core::PhysicalPoint scrollTargetPhysicalPoint() const noexcept;
     [[nodiscard]] int computeAdaptiveWheelDelta() const noexcept;
     void refreshHudThumbnail();
 
@@ -89,6 +91,7 @@ private:
     Mode mode_ = Mode::Idle;
     int consecutiveIdentical_ = 0;
     int consecutiveNoOverlap_ = 0;
+    bool preferParentWheelTarget_ = false;
 
     QTimer settleTimer_;
     QTimer manualPollTimer_;

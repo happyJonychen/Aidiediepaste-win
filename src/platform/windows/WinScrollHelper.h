@@ -10,9 +10,10 @@ public:
     WinScrollHelper() = default;
     ~WinScrollHelper() override = default;
 
-    bool moveCursorPhysical(core::PhysicalPoint pt) override;
-    [[nodiscard]] std::optional<core::PhysicalPoint> cursorPhysicalPosition() const override;
-    bool sendMouseWheel(int wheelDelta) override;
+    [[nodiscard]] ScrollPostStatus postMouseWheelAtPhysicalPoint(
+        core::PhysicalPoint pt,
+        int wheelDelta,
+        bool preferParent = false) override;
 
     void applyClickThroughBorderStyles(std::uintptr_t nativeWinId) override;
     void applyNonActivatingHudStyles(std::uintptr_t nativeWinId) override;

@@ -59,6 +59,10 @@ TrayController::TrayController(core::AppSettings& settings,
             this,
             &TrayController::retranslateUi);
     connect(&trayIcon_,
+            &QSystemTrayIcon::activated,
+            this,
+            &TrayController::onTrayIconActivated);
+    connect(&trayIcon_,
             &QSystemTrayIcon::messageClicked,
             this,
             &TrayController::onTrayMessageClicked);
@@ -80,10 +84,7 @@ bool TrayController::initialize(const core::HotkeyBindingSet& activeHotkeys) {
                            ? createAppIcon()
                            : QGuiApplication::windowIcon();
     trayIcon_.setIcon(icon);
-    trayIcon_.setToolTip(QStringLiteral("Aidiediepaste %1")
-                             .arg(QString::fromUtf8(
-                                 core::kAppVersion.data(),
-                                 static_cast<qsizetype>(core::kAppVersion.size()))));
+    updateTrayTooltip();
 
     captureAction_ = trayMenu_.addAction(QString());
     connect(captureAction_, &QAction::triggered, this, &TrayController::captureRequested);
@@ -168,6 +169,7 @@ bool TrayController::initialize(const core::HotkeyBindingSet& activeHotkeys) {
 void TrayController::setActiveHotkeys(const core::HotkeyBindingSet& activeHotkeys) {
     activeHotkeys_ = activeHotkeys;
     updateActionLabels();
+    updateTrayTooltip();
 }
 
 void TrayController::setPinState(int livePinCount, bool allHidden) {
@@ -239,6 +241,7 @@ void TrayController::showNotification(const QString& title,
 
 void TrayController::retranslateUi() {
     updateActionLabels();
+    updateTrayTooltip();
     refreshDelayedCaptureMenu();
     if (settingsAction_ != nullptr) {
         settingsAction_->setText(localization_.tr(core::TextKey::TraySettings));
@@ -255,6 +258,14 @@ void TrayController::retranslateUi() {
     if (exitAction_ != nullptr) {
         exitAction_->setText(localization_.tr(core::TextKey::TrayExit));
     }
+}
+
+void TrayController::updateTrayTooltip() {
+    const std::string tip = core::formatTrayTooltip(
+        activeHotkeys_.capture,
+        activeHotkeys_.pinClipboard,
+        localization_.resolvedLanguage());
+    trayIcon_.setToolTip(QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size())));
 }
 
 void TrayController::updateActionLabels() {
@@ -460,6 +471,16 @@ void TrayController::cancelBackgroundUpdateTasks() {
         startupCheckCancelFlag_->store(true, std::memory_order_relaxed);
         updateService_.cancelActiveRequests(startupCheckCancelFlag_.get());
     }
+}
+
+void TrayController::onTrayIconActivated(QSystemTrayIcon::ActivationReason reason) {
+    if (reason != QSystemTrayIcon::Trigger) {
+        return;
+    }
+    if (isCaptureActiveFn_ && isCaptureActiveFn_()) {
+        return;
+    }
+    emit captureRequested();
 }
 
 void TrayController::onTrayMessageClicked() {

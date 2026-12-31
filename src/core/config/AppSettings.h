@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/annotation/AnnotationTypes.h"
+#include "core/annotation/ColorUtils.h"
 #include "core/config/PortableConfig.h"
 #include "core/hotkeys/HotkeyBinding.h"
 #include "core/i18n/AppLanguage.h"
@@ -9,6 +10,9 @@
 #include <QSettings>
 #include <QString>
 #include <QVariant>
+
+#include <span>
+#include <vector>
 
 namespace aidiediepaste::core {
 
@@ -83,6 +87,9 @@ public:
     // Typed annotation style preferences (persisted under [Annotation]).
     [[nodiscard]] QString annotationColor() const;
     void setAnnotationColor(const QString& hexColor);
+
+    [[nodiscard]] std::vector<RgbaColor> recentCustomAnnotationColors() const;
+    void setRecentCustomAnnotationColors(std::span<const RgbaColor> colors);
 
     [[nodiscard]] int annotationStrokeWidth() const;
     void setAnnotationStrokeWidth(int widthLogicalPx);

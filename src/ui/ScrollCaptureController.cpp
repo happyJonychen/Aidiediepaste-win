@@ -26,7 +26,6 @@ constexpr int kInitialSettleMs = 70;
 constexpr int kAutoScrollSettleMs = 280; // Allows Chromium/Edge/VS Code smooth scrolling to finish
 constexpr int kManualPollIntervalMs = 160;
 constexpr int kInputMonitorIntervalMs = 50;
-constexpr int kCursorLeaveGracePhysicalPx = 40;
 constexpr int kLiveThumbMaxW = 152;
 constexpr int kLiveThumbMaxH = 148;
 
@@ -130,6 +129,7 @@ void ScrollCaptureController::startScrollCapture(core::PhysicalRect targetRect,
     targetScreen_ = findScreenForMonitor(activeMonitor_);
     consecutiveIdentical_ = 0;
     consecutiveNoOverlap_ = 0;
+    preferParentWheelTarget_ = false;
     hudExcludedFromCapture_ = false;
     mode_ = Mode::WaitingInitialSettle;
 
@@ -257,6 +257,13 @@ QImage ScrollCaptureController::captureTargetFrameSafely() {
     return captured;
 }
 
+core::PhysicalPoint ScrollCaptureController::scrollTargetPhysicalPoint() const noexcept {
+    return {
+        targetRect_.x + targetRect_.width / 2,
+        targetRect_.y + targetRect_.height / 2,
+    };
+}
+
 int ScrollCaptureController::computeAdaptiveWheelDelta() const noexcept {
     // Refinement 3: height-adaptive wheel delta prevents overshooting short regions.
     if (targetRect_.height < 450) {
@@ -309,13 +316,7 @@ void ScrollCaptureController::captureInitialFrame() {
 
     refreshHudThumbnail();
 
-    // Place cursor once at target region center so SendInput(MOUSEEVENTF_WHEEL) scrolls it.
-    const core::PhysicalPoint center{
-        targetRect_.x + targetRect_.width / 2,
-        targetRect_.y + targetRect_.height / 2,
-    };
-    (void)scrollHelper_.moveCursorPhysical(center);
-
+    preferParentWheelTarget_ = false;
     mode_ = Mode::AutoScrolling;
     if (hud_) {
         hud_->setState(ScrollHudState::AutoScrolling);
@@ -328,7 +329,20 @@ void ScrollCaptureController::triggerAutoScrollStep() {
         return;
     }
 
-    (void)scrollHelper_.sendMouseWheel(computeAdaptiveWheelDelta());
+    const platform::ScrollPostStatus postStatus = scrollHelper_.postMouseWheelAtPhysicalPoint(
+        scrollTargetPhysicalPoint(), computeAdaptiveWheelDelta(), preferParentWheelTarget_);
+    if (postStatus != platform::ScrollPostStatus::Posted) {
+        // Non-admin UIPI elevated window (AccessDeniedUipi) or no external target window:
+        // switch immediately to Manual Scroll Mode with zero UAC and zero cursor movement.
+        settleTimer_.stop();
+        mode_ = Mode::ManualScrolling;
+        if (hud_) {
+            hud_->setState(ScrollHudState::ManualScrolling);
+        }
+        manualPollTimer_.start();
+        return;
+    }
+
     settleTimer_.start(kAutoScrollSettleMs);
 }
 
@@ -364,14 +378,22 @@ void ScrollCaptureController::onAutoSettleCapture() {
 
     case core::StitchOutcome::Identical:
         ++consecutiveIdentical_;
-        if (stitcher_.stitchedFrameCount() <= 1 && consecutiveIdentical_ >= 2) {
-            // Automatic non-admin UIPI / focus fallback: switch smoothly to Manual Scroll Mode.
-            mode_ = Mode::ManualScrolling;
-            if (hud_) {
-                hud_->setState(ScrollHudState::ManualScrolling);
+        if (stitcher_.stitchedFrameCount() <= 1) {
+            if (consecutiveIdentical_ == 1 && !preferParentWheelTarget_) {
+                // Retry once with the immediate parent window inside the same top-level window
+                // for apps whose innermost child ignores posted WM_MOUSEWHEEL.
+                preferParentWheelTarget_ = true;
+                triggerAutoScrollStep();
+            } else {
+                // App ignores posted WM_MOUSEWHEEL: switch gracefully to Manual Scroll Mode
+                // while keeping 100% cursor freedom (zero cursor movement).
+                mode_ = Mode::ManualScrolling;
+                if (hud_) {
+                    hud_->setState(ScrollHudState::ManualScrolling);
+                }
+                manualPollTimer_.start();
             }
-            manualPollTimer_.start();
-        } else if (stitcher_.stitchedFrameCount() > 1 && consecutiveIdentical_ >= 3) {
+        } else if (consecutiveIdentical_ >= 3) {
             mode_ = Mode::ReachedBottom;
             if (hud_) {
                 hud_->setState(ScrollHudState::ReachedBottom);
@@ -472,38 +494,10 @@ void ScrollCaptureController::onInputMonitorTick() {
         return;
     }
 
-    // Refinement 3: 50 ms Esc polling works even when the target scrolled app holds focus.
+    // 50 ms Esc polling works even when the target scrolled app holds focus.
     if (scrollHelper_.consumeEscapeKeyPressed()) {
         cancelCapture();
         return;
-    }
-
-    // While auto-scrolling, pause gracefully if user intentionally moves cursor far outside
-    // targetRect_ (and not over ScrollCaptureHud) so we never fight the user for cursor control.
-    if (mode_ == Mode::AutoScrolling) {
-        if (const auto cursorPhys = scrollHelper_.cursorPhysicalPosition()) {
-            const core::PhysicalRect paddedTarget{
-                targetRect_.x - kCursorLeaveGracePhysicalPx,
-                targetRect_.y - kCursorLeaveGracePhysicalPx,
-                targetRect_.width + kCursorLeaveGracePhysicalPx * 2,
-                targetRect_.height + kCursorLeaveGracePhysicalPx * 2,
-            };
-            bool overHud = false;
-            if (hud_ && hud_->isVisible()) {
-                if (const auto hudPhys =
-                        scrollHelper_.windowPhysicalRect(static_cast<std::uintptr_t>(hud_->winId()))) {
-                    overHud = hudPhys->contains(*cursorPhys);
-                }
-            }
-            if (!paddedTarget.contains(*cursorPhys) && !overHud) {
-                settleTimer_.stop();
-                mode_ = Mode::Paused;
-                if (hud_) {
-                    hud_->setState(ScrollHudState::Paused);
-                }
-                manualPollTimer_.start();
-            }
-        }
     }
 }
 
@@ -519,16 +513,12 @@ void ScrollCaptureController::onTogglePauseResume() {
     }
 
     if (mode_ == Mode::Paused || mode_ == Mode::ManualScrolling || mode_ == Mode::ReachedBottom) {
-        // Refinement 3: re-center cursor inside targetRect_ and reset counters on Resume Auto.
         manualPollTimer_.stop();
         consecutiveIdentical_ = 0;
         consecutiveNoOverlap_ = 0;
-
-        const core::PhysicalPoint center{
-            targetRect_.x + targetRect_.width / 2,
-            targetRect_.y + targetRect_.height / 2,
-        };
-        (void)scrollHelper_.moveCursorPhysical(center);
+        if (stitcher_.stitchedFrameCount() <= 1) {
+            preferParentWheelTarget_ = false;
+        }
 
         mode_ = Mode::AutoScrolling;
         if (hud_) {
@@ -575,6 +565,7 @@ void ScrollCaptureController::cancelCapture() {
     mode_ = Mode::Idle;
     consecutiveIdentical_ = 0;
     consecutiveNoOverlap_ = 0;
+    preferParentWheelTarget_ = false;
 
     stitcher_.reset();
     destroyBordersAndHud();

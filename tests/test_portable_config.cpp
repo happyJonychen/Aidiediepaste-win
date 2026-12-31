@@ -1,3 +1,4 @@
+#include "core/annotation/ColorUtils.h"
 #include "core/config/AppSettings.h"
 #include "core/config/PortableConfig.h"
 
@@ -304,6 +305,98 @@ bool testUpdateSettingsPersistence() {
     return ok;
 }
 
+bool testCustomAnnotationColorAndRecentColorsPersistence() {
+    using namespace aidiediepaste::core;
+
+    TempDir temp("custom_colors");
+    const fs::path exeDir = temp.path / "app";
+    const fs::path fallbackDir = temp.path / "localappdata";
+    fs::create_directories(exeDir);
+
+    const auto loc = resolveConfigLocation(exeDir, fallbackDir);
+    const fs::path settingsPath = loc.settingsFile;
+
+    bool ok = true;
+
+    // 1. Fresh settings default annotationColor to #EF4444 and empty recent custom colors
+    {
+        AppSettings settings(loc);
+        ok &= expect(settings.annotationColor() == QStringLiteral("#EF4444"),
+                     "Fresh AppSettings annotationColor must default to #EF4444");
+        ok &= expect(settings.recentCustomAnnotationColors().empty(),
+                     "Fresh AppSettings recentCustomAnnotationColors must be empty");
+
+        // Persist arbitrary non-preset custom colors & shorthand
+        settings.setAnnotationColor(QStringLiteral("  #10b981  "));
+        const std::vector<RgbaColor> customList = {
+            kAnnotationPresetColors[0], // Preset Red -> must be filtered out
+            {0x10, 0xB9, 0x81, 255},
+            {0x8B, 0x5C, 0xF6, 255},
+            {0xEC, 0x48, 0x99, 255},
+            {0x14, 0xB8, 0xA6, 255},
+            {0xF9, 0x73, 0x16, 255},
+            {0x63, 0x66, 0xF1, 255},
+            {0xAA, 0xBB, 0xCC, 255}, // 7th custom -> capped at 6
+        };
+        settings.setRecentCustomAnnotationColors(customList);
+    }
+
+    // 2. Verify INI file uses semicolon delimiter (no comma-list splitting) & round-trips cleanly
+    {
+        std::ifstream in(settingsPath, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        const std::string iniText = ss.str();
+        ok &= expect(iniText.find("color=#10B981") != std::string::npos,
+                     "Custom annotation color must persist canonically as #10B981 in settings.ini");
+        ok &= expect(
+            iniText.find("recent_custom_colors=\"#10B981;#8B5CF6;#EC4899;#14B8A6;#F97316;#6366F1\"") !=
+                std::string::npos,
+            "recent_custom_colors must persist semicolon-delimited, preset-filtered, capped at 6");
+    }
+
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.annotationColor() == QStringLiteral("#10B981"),
+                     "Reloaded custom annotationColor must match #10B981");
+        const auto recent = reloaded.recentCustomAnnotationColors();
+        ok &= expect(recent.size() == kMaxRecentCustomColors &&
+                         recent[0] == RgbaColor{0x10, 0xB9, 0x81, 255} &&
+                         recent[5] == RgbaColor{0x63, 0x66, 0xF1, 255},
+                     "Reloaded recentCustomAnnotationColors must match exact 6 persisted colors");
+
+        // Shorthand #RGB canonicalizes to #RRGGBB
+        reloaded.setAnnotationColor(QStringLiteral("#0af"));
+    }
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.annotationColor() == QStringLiteral("#00AAFF"),
+                     "Shorthand #0af must canonicalize and reload as #00AAFF");
+    }
+
+    // 3. Hand-edited invalid Annotation/color & noisy recent_custom_colors degrade safely
+    //    (semicolons inside INI values are quoted per standard INI syntax so ';' isn't a comment)
+    {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out << "[General]\nschema_version=1\n"
+            << "[Annotation]\n"
+            << "color=not_a_hex\n"
+            << "recent_custom_colors=\"not_hex;#EF4444;#123456; ;#123456;#abc\"\n";
+    }
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.annotationColor() == QStringLiteral("#EF4444"),
+                     "Malformed hand-edited Annotation/color must fall back to #EF4444");
+        const auto recent = reloaded.recentCustomAnnotationColors();
+        ok &= expect(recent.size() == 2U &&
+                         recent[0] == RgbaColor{0x12, 0x34, 0x56, 255} &&
+                         recent[1] == RgbaColor{0xAA, 0xBB, 0xCC, 255},
+                     "Hand-edited recent_custom_colors must ignore bad/preset/dup tokens cleanly");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -316,6 +409,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testAppSettingsIniRoundTrip();
     allPassed &= testOnboardingCompletedPersistence();
     allPassed &= testUpdateSettingsPersistence();
+    allPassed &= testCustomAnnotationColorAndRecentColorsPersistence();
 
     if (!allPassed) {
         return EXIT_FAILURE;

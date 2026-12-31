@@ -322,6 +322,94 @@ bool testStyleBarNumericInputKeyRouting() {
     return ok;
 }
 
+bool testStyleBarHexInputKeyRouting() {
+    bool ok = true;
+
+    // 1. Hex input open (Pass-1 QWidgetWindow* or Pass-2 QLineEdit targeted at StyleBarHexInput):
+    //    Enter, Esc, Backspace, Delete, Ctrl+V, Ctrl+C, Ctrl+A MUST pass directly to QLineEdit.
+    for (const bool isEsc : {false, true}) {
+        for (const bool isEnter : {false, true}) {
+            for (const bool isCtrl : {false, true}) {
+                const auto d = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                    .hasActiveInlineText = false,
+                    .inlineTextHasFocus = false,
+                    .target = CaptureKeyEventTarget::StyleBarHexInput,
+                    .isEscape = isEsc,
+                    .isReturnOrEnter = isEnter,
+                    .isCtrlOnly = isCtrl,
+                    .hasActiveStyleBarNumericInput = false,
+                    .hasActiveStyleBarHexInput = true,
+                });
+                ok &= expect(d == CaptureKeyRouteDecision::PassToWidget,
+                             "All keys targeted at StyleBarHexInput must pass directly to QLineEdit");
+            }
+        }
+    }
+
+    // 2. Hex input open WHILE both InlineTextEditor and CaptureOcrPanel are ALSO open:
+    //    StyleBarHexInput MUST take priority (never stolen back by InlineTextEditor or OcrPanel).
+    const auto whileInlineAndOcrOpen = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::StyleBarHexInput,
+        .isEscape = true,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveStyleBarNumericInput = false,
+        .hasActiveStyleBarHexInput = true,
+        .hasActiveOcrPanel = true,
+    });
+    ok &= expect(whileInlineAndOcrOpen == CaptureKeyRouteDecision::PassToWidget,
+                 "StyleBarHexInput must take Esc/key priority even while InlineTextEditor & OcrPanel are open");
+
+    // 3. Drifted focus to another window while Hex input is active:
+    //    Esc cancels ONLY Hex editor, Enter commits ONLY Hex editor, other keys are consumed.
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = true,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = true,
+                     .isReturnOrEnter = false,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarHexInput = true,
+                 }) == CaptureKeyRouteDecision::CancelStyleBarHexInput,
+                 "Drifted Esc while Hex input active must cancel Hex editor only (keep InlineText & capture)");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarHexInput = true,
+                 }) == CaptureKeyRouteDecision::CommitStyleBarHexInput,
+                 "Drifted Enter while Hex input active must commit Hex editor only");
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = false,
+                     .isCtrlOnly = true,
+                     .hasActiveStyleBarHexInput = true,
+                 }) == CaptureKeyRouteDecision::ConsumeWithoutAction,
+                 "Drifted Ctrl/Delete/Backspace keys while Hex input active must never trigger capture shortcuts");
+
+    // 4. Once Hex input closes, normal capture shortcuts resume.
+    ok &= expect(routeCaptureKeyPress(InlineTextKeyRoutingInput{
+                     .hasActiveInlineText = false,
+                     .inlineTextHasFocus = false,
+                     .target = CaptureKeyEventTarget::OtherCaptureObject,
+                     .isEscape = false,
+                     .isReturnOrEnter = true,
+                     .isCtrlOnly = false,
+                     .hasActiveStyleBarHexInput = false,
+                 }) == CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Normal capture shortcuts must resume after Hex input closes");
+
+    return ok;
+}
+
 bool testOcrSidePanelPlacement() {
     bool ok = true;
     const LogicalRect monitor{0, 0, 1920, 1080};
@@ -494,6 +582,7 @@ int main() {
     allPassed &= testDropdownPositionPlacementAndFlip();
     allPassed &= testCapturePopupMousePressRouting();
     allPassed &= testStyleBarNumericInputKeyRouting();
+    allPassed &= testStyleBarHexInputKeyRouting();
     allPassed &= testOcrSidePanelPlacement();
     allPassed &= testOcrPanelKeyRouting();
 

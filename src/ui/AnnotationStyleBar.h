@@ -35,6 +35,7 @@ public:
 
     void setActiveTool(core::AnnotationTool tool);
     void setSelectedColor(const QColor& color);
+    void setRecentCustomColors(const std::vector<core::RgbaColor>& colors);
     void setSelectedStrokeWidth(int widthLogicalPx);
     void setSelectedArrowLinePreset(core::ArrowLinePreset preset);
     void setSelectedTextFormat(core::TextFormatStyle format);
@@ -49,11 +50,17 @@ public:
     [[nodiscard]] bool isActivePopupTrigger(const QObject* obj,
                                             const QEvent* event = nullptr) const noexcept;
     void closeActivePopup();
+    void raiseActivePopup();
 
     [[nodiscard]] bool isNumericInputOpen() const noexcept;
     [[nodiscard]] bool isNumericInputWidget(const QObject* obj) const noexcept;
     void commitNumericInput();
     void cancelNumericInput();
+
+    [[nodiscard]] bool isHexInputOpen() const noexcept;
+    [[nodiscard]] bool isHexInputWidget(const QObject* obj) const noexcept;
+    void commitHexInput(bool restoreFocus = false);
+    void cancelHexInput(bool restoreFocus = false);
 
     [[nodiscard]] bool isPresetPopupOpen() const noexcept { return hasOpenPopup(); }
     void closePresetPopup() { closeActivePopup(); }
@@ -63,7 +70,9 @@ public:
                                      QScreen* targetScreen);
 
 signals:
+    void colorPreviewChanged(const QColor& color);
     void colorSelected(const QColor& color);
+    void hexInputFinished();
     void strokeWidthSelected(int widthLogicalPx);
     void arrowLinePresetSelected(core::ArrowLinePreset preset);
     void textFormatChanged(core::TextFormatStyle format);
@@ -115,6 +124,10 @@ private:
     void openFontSizePopup();
     void openCustomFontSizeEditor();
     void closeNumericInputSilently();
+    void toggleColorPalettePopup();
+    void openColorPalettePopup();
+    void openCustomHexColorEditor(const QRect& hexPillGlobalRect);
+    void closeHexInputSilently();
     void updateSwatchStates();
     void updateOptionStates();
     void retranslateUi();
@@ -126,6 +139,7 @@ private:
 
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
     QColor selectedColor_{0xEF, 0x44, 0x44};
+    std::vector<core::RgbaColor> recentCustomColors_;
     int selectedStrokeWidth_ = 4;
     core::ArrowLinePreset selectedArrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
     core::TextFormatStyle selectedTextFormat_{};
@@ -163,6 +177,9 @@ private:
     QAbstractButton* fontSizeDropdownTrigger_ = nullptr;
     QPointer<QWidget> fontSizePopup_;
     QPointer<QWidget> customFontSizeEditor_;
+    QAbstractButton* customColorTrigger_ = nullptr;
+    QPointer<QWidget> colorPalettePopup_;
+    QPointer<QWidget> customHexColorEditor_;
     std::vector<ManagedPopup> managedPopups_;
     std::vector<SwatchEntry> colorSwatches_;
     std::vector<IntButtonEntry> strokeButtons_;

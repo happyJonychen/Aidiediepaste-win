@@ -36,6 +36,7 @@ enum class TextKey : std::size_t {
     ActionUnknown,
 
     // Tray menu & startup notifications
+    TrayTooltipFormat,
     TrayDelayedCapture,
     TrayDelayedSeconds,
     TrayDelayedDefaultSeconds,
@@ -302,6 +303,10 @@ enum class TextKey : std::size_t {
     ColorBlue,
     ColorWhite,
     ColorBlack,
+    StyleCustomColorTooltip,
+    StyleCustomColorActiveTooltip,
+    StyleCustomColorHexTooltip,
+    StyleCustomColorRecentLabel,
 
     // Capture / Save / Clipboard / Pin notifications & menus
     NotifyCaptureFailedTitle,
@@ -482,5 +487,12 @@ struct TranslationEntry {
 // so arguments containing `%20` or `%2` are preserved verbatim).
 [[nodiscard]] std::string formatText(std::string_view tmpl,
                                      std::initializer_list<std::string_view> args);
+
+// Formats the localized system tray hover tooltip showing live Capture and Pin hotkeys
+// (substituting localized HotkeyInputPlaceholder when empty; strictly < 128 UTF-16 code units).
+[[nodiscard]] std::string formatTrayTooltip(
+    std::string_view captureHotkey,
+    std::string_view pinClipboardHotkey,
+    ResolvedLanguage lang = ResolvedLanguage::English);
 
 } // namespace aidiediepaste::core

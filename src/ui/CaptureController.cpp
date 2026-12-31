@@ -1,6 +1,7 @@
 #include "ui/CaptureController.h"
 
 #include "core/annotation/AnnotationEraser.h"
+#include "core/annotation/ColorUtils.h"
 #include "core/capture/CaptureKeyRouting.h"
 #include "core/config/AppSettings.h"
 #include "platform/IClipboardService.h"
@@ -100,6 +101,7 @@ void CaptureController::loadAnnotationPreferences() {
     if (savedColor.isValid()) {
         annotationColor_ = savedColor;
     }
+    recentCustomColors_ = settings_.recentCustomAnnotationColors();
     strokeWidthLogical_ = settings_.annotationStrokeWidth();
     arrowLinePreset_ = settings_.annotationArrowLinePreset();
     textFormat_ = settings_.annotationTextFormat();
@@ -193,6 +195,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     editingAnnotationHandle_ = core::AnnotationHandle::None;
     editingOriginalItem_.reset();
     resetWheelEditState();
+    resetColorDragCoalesceState();
     historyNav_.resetToLive();
     sessionDrafts_.clear();
     liveCapturedImages_.clear();
@@ -341,6 +344,7 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
 
     styleBar_ = new AnnotationStyleBar(localization_, tooltip_.data());
     styleBar_->setSelectedColor(annotationColor_);
+    styleBar_->setRecentCustomColors(recentCustomColors_);
     styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
     styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
     styleBar_->setSelectedTextFormat(textFormat_);
@@ -350,24 +354,18 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
     styleBar_->setSelectedEraserWidth(eraserWidthLogical_);
 
-    connect(styleBar_, &AnnotationStyleBar::colorSelected, this, [this](const QColor& c) {
-        annotationColor_ = c;
-        settings_.setAnnotationColor(c.name());
-        // Safeguard 1: prioritize active InlineTextEditor (including double-click re-edit)
-        // before mutating any selected committed item.
-        if (hasActiveInlineText()) {
-            for (auto& overlay : overlays_) {
-                if (overlay && overlay->hasInlineTextEditor()) {
-                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
-                    overlay->focusInlineTextEditor();
-                }
-            }
-            return;
-        }
-        if (selectedAnnotationIndex_.has_value()) {
-            applyStyleToSelectedAnnotation(c, std::nullopt, std::nullopt);
-        }
-    });
+    connect(styleBar_,
+            &AnnotationStyleBar::colorPreviewChanged,
+            this,
+            &CaptureController::applyColorPreview);
+    connect(styleBar_,
+            &AnnotationStyleBar::colorSelected,
+            this,
+            &CaptureController::applyColorCommit);
+    connect(styleBar_,
+            &AnnotationStyleBar::hexInputFinished,
+            this,
+            &CaptureController::restoreFocusAfterStyleInput);
     connect(styleBar_, &AnnotationStyleBar::strokeWidthSelected, this, [this](int widthPx) {
         strokeWidthLogical_ = widthPx;
         settings_.setAnnotationStrokeWidth(widthPx);
@@ -430,23 +428,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
             applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, fontSizeLogical_);
         }
     });
-    connect(styleBar_, &AnnotationStyleBar::numericInputFinished, this, [this]() {
-        if (!session_.isActive()) {
-            return;
-        }
-        if (CaptureOverlayWidget* host = activeInlineTextOverlay()) {
-            host->focusInlineTextEditor();
-            return;
-        }
-        CaptureOverlayWidget* target = badgeOwnerForRect(session_.selection());
-        if (target == nullptr && !overlays_.empty()) {
-            target = overlays_.front().data();
-        }
-        if (target != nullptr) {
-            target->activateWindow();
-            target->setFocus(Qt::OtherFocusReason);
-        }
-    });
+    connect(styleBar_,
+            &AnnotationStyleBar::numericInputFinished,
+            this,
+            &CaptureController::restoreFocusAfterStyleInput);
     connect(styleBar_,
             &AnnotationStyleBar::mosaicShapeSelected,
             this,
@@ -502,6 +487,7 @@ void CaptureController::endSession() {
     cancelPendingSubElementScan();
     flushPendingWheelSettings();
     resetWheelEditState();
+    resetColorDragCoalesceState();
 
     if (appFilterInstalled_ && qApp != nullptr) {
         qApp->removeEventFilter(this);
@@ -642,6 +628,9 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             if (styleBar_->isNumericInputOpen()) {
                 styleBar_->commitNumericInput();
             }
+            if (styleBar_->isHexInputOpen()) {
+                styleBar_->commitHexInput(false);
+            }
             if (styleBar_->hasOpenPopup()) {
                 styleBar_->closeActivePopup();
             }
@@ -664,6 +653,15 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
             return false;
+        }
+        if (styleBar_ && styleBar_->isHexInputOpen()) {
+            if (styleBar_->isHexInputWidget(watched)) {
+                return false;
+            }
+            // Commit & close Hex editor without mid-click focus steal, then fall through to
+            // hasOpenPopup() so clicks inside ColorPalettePopup work in one click while canvas
+            // clicks dismiss the palette and absorb the press.
+            styleBar_->commitHexInput(false);
         }
         if (styleBar_ && styleBar_->hasOpenPopup()) {
             core::CapturePopupMouseTarget popupTarget =
@@ -708,17 +706,20 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     const int key = keyEvent->key();
     const bool isReturnOrEnter = (key == Qt::Key_Return || key == Qt::Key_Enter);
 
-    // Pure key-routing gate: protect active custom font-size numeric input, InlineTextEditor,
-    // and CaptureOcrPanel across Qt 6 Pass-1 QWidgetWindow* and Pass-2 QWidget* delivery so
-    // capture shortcuts (Enter, Esc, Delete, Backspace, Ctrl+C/S/T/Z/Y, history) never intercept
-    // editing/selection keys.
+    // Pure key-routing gate: protect active custom font-size numeric input, custom Hex color
+    // input, InlineTextEditor, and CaptureOcrPanel across Qt 6 Pass-1 QWidgetWindow* and Pass-2
+    // QWidget* delivery so capture shortcuts (Enter, Esc, Delete, Backspace, Ctrl+C/S/T/Z/Y,
+    // history) never intercept editing/selection keys.
     const bool hasNumericInput = (styleBar_ && styleBar_->isNumericInputOpen());
+    const bool hasHexInput = (styleBar_ && styleBar_->isHexInputOpen());
     CaptureOverlayWidget* hostOverlay = activeInlineTextOverlay();
     const bool hasInlineText = (hostOverlay != nullptr);
     const bool hasOcrPanel = (ocrPanel_ && ocrPanel_->isVisible());
 
     core::CaptureKeyEventTarget target = core::CaptureKeyEventTarget::OtherCaptureObject;
-    if (hasNumericInput && styleBar_->isNumericInputWidget(watched)) {
+    if (hasHexInput && styleBar_->isHexInputWidget(watched)) {
+        target = core::CaptureKeyEventTarget::StyleBarHexInput;
+    } else if (hasNumericInput && styleBar_->isNumericInputWidget(watched)) {
         target = core::CaptureKeyEventTarget::StyleBarNumericInput;
     } else if (hasInlineText) {
         if (hostOverlay->isInlineTextWidget(watched)) {
@@ -741,6 +742,7 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             .isReturnOrEnter = isReturnOrEnter,
             .isCtrlOnly = (cleanMods == Qt::ControlModifier),
             .hasActiveStyleBarNumericInput = hasNumericInput,
+            .hasActiveStyleBarHexInput = hasHexInput,
             .hasActiveOcrPanel = hasOcrPanel,
             .hasActiveOcrPanelPopup = hasOcrPanel && ocrPanel_->hasOpenComboPopup(),
         });
@@ -767,6 +769,16 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
     case core::CaptureKeyRouteDecision::CancelStyleBarNumericInput:
         if (styleBar_) {
             styleBar_->cancelNumericInput();
+        }
+        return true;
+    case core::CaptureKeyRouteDecision::CommitStyleBarHexInput:
+        if (styleBar_) {
+            styleBar_->commitHexInput(true);
+        }
+        return true;
+    case core::CaptureKeyRouteDecision::CancelStyleBarHexInput:
+        if (styleBar_) {
+            styleBar_->cancelHexInput(true);
         }
         return true;
     case core::CaptureKeyRouteDecision::CloseOcrPanel:
@@ -979,6 +991,7 @@ void CaptureController::setActiveTool(core::AnnotationTool tool) {
     }
     selectedAnnotationIndex_.reset();
     resetWheelEditState();
+    resetColorDragCoalesceState();
     clearAllWheelIndicators();
     clearEraserVisualsOnOverlays();
 
@@ -1173,7 +1186,8 @@ bool CaptureController::isCursorOverFloatingUi() const noexcept {
     const bool overStyleBar = styleBar_ && styleBar_->isVisible() &&
                               styleBar_->frameGeometry().contains(globalCursorLogical);
     const bool hasStylePopup =
-        styleBar_ && (styleBar_->hasOpenPopup() || styleBar_->isNumericInputOpen());
+        styleBar_ &&
+        (styleBar_->hasOpenPopup() || styleBar_->isNumericInputOpen() || styleBar_->isHexInputOpen());
     return overOcr || overActionBar || overStyleBar || hasStylePopup;
 }
 
@@ -1286,6 +1300,7 @@ void CaptureController::clearSelectedAnnotation(bool updateUi) {
     }
     selectedAnnotationIndex_.reset();
     resetWheelEditState();
+    resetColorDragCoalesceState();
     if (updateUi) {
         syncSelectionChromeToOverlays();
         updateActionBarPosition();
@@ -1334,6 +1349,7 @@ void CaptureController::applyStyleToSelectedAnnotation(
     }
     if (coalesceKey == 0) {
         resetWheelEditState();
+        resetColorDragCoalesceState();
     }
     const std::size_t idx = *selectedAnnotationIndex_;
     const core::AnnotationItem* current = annotationDoc_.at(idx);
@@ -1417,9 +1433,11 @@ void CaptureController::applyStyleToSelectedAnnotation(
         return;
     }
 
+    const core::PhysicalRect dirtyRect =
+        core::annotationBounds(beforeItem).united(core::annotationBounds(afterItem));
     commandStack_.execute(std::make_unique<core::UpdateAnnotationCommand>(
         annotationDoc_, idx, beforeItem, afterItem, coalesceKey));
-    syncCommittedAnnotationsToOverlays();
+    syncCommittedAnnotationsToOverlays(dirtyRect);
     syncSelectionChromeToOverlays();
     updateUndoRedoUi();
     syncStyleBarToState();
@@ -1447,6 +1465,7 @@ void CaptureController::performUndo() {
         cancelActiveStroke();
     }
     resetWheelEditState();
+    resetColorDragCoalesceState();
     clearAllWheelIndicators();
     if (commandStack_.undo()) {
         validateSelectionAfterHistoryChange();
@@ -1470,6 +1489,7 @@ void CaptureController::performRedo() {
         cancelActiveStroke();
     }
     resetWheelEditState();
+    resetColorDragCoalesceState();
     clearAllWheelIndicators();
     if (commandStack_.redo()) {
         validateSelectionAfterHistoryChange();
@@ -1493,6 +1513,133 @@ void CaptureController::resetWheelEditState() noexcept {
     wheelAccumulator_.reset();
     activeWheelCoalesceKey_ = 0;
     activeWheelCoalesceIndex_.reset();
+}
+
+void CaptureController::resetColorDragCoalesceState() noexcept {
+    activeColorCoalesceKey_ = 0;
+    activeColorCoalesceIndex_.reset();
+}
+
+std::uint64_t CaptureController::nextOrActiveColorDragCoalesceKey(std::size_t targetIndex) {
+    if (activeColorCoalesceKey_ == 0 ||
+        !activeColorCoalesceIndex_.has_value() ||
+        *activeColorCoalesceIndex_ != targetIndex) {
+        activeColorCoalesceKey_ = ++wheelCoalesceSeq_;
+        activeColorCoalesceIndex_ = targetIndex;
+    }
+    return activeColorCoalesceKey_;
+}
+
+void CaptureController::applyColorPreview(const QColor& color) {
+    if (!color.isValid()) {
+        return;
+    }
+    annotationColor_ = QColor(color.red(), color.green(), color.blue());
+    // Live preview during S-V / Hue dragging: ZERO settings.ini disk I/O, CJK IME safe.
+    if (hasActiveInlineText()) {
+        for (auto& overlay : overlays_) {
+            if (overlay && overlay->hasInlineTextEditor()) {
+                overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
+            }
+        }
+        return;
+    }
+    if (selectedAnnotationIndex_.has_value()) {
+        const std::uint64_t coalesceKey =
+            nextOrActiveColorDragCoalesceKey(*selectedAnnotationIndex_);
+        applyStyleToSelectedAnnotation(
+            annotationColor_, std::nullopt, std::nullopt, std::nullopt, std::nullopt, coalesceKey);
+    }
+}
+
+void CaptureController::applyColorCommit(const QColor& color) {
+    if (!color.isValid()) {
+        resetColorDragCoalesceState();
+        return;
+    }
+    const core::RgbaColor rgba{
+        static_cast<std::uint8_t>(std::clamp(color.red(), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(color.green(), 0, 255)),
+        static_cast<std::uint8_t>(std::clamp(color.blue(), 0, 255)),
+        255U,
+    };
+    annotationColor_ = QColor(rgba.r, rgba.g, rgba.b);
+
+    const std::string canonicalHex = core::formatHexColor(rgba);
+    settings_.setAnnotationColor(
+        QString::fromLatin1(canonicalHex.data(), static_cast<qsizetype>(canonicalHex.size())));
+
+    if (core::recordRecentCustomColor(recentCustomColors_, rgba, core::kAnnotationPresetColors)) {
+        settings_.setRecentCustomAnnotationColors(recentCustomColors_);
+        if (styleBar_) {
+            styleBar_->setRecentCustomColors(recentCustomColors_);
+        }
+    }
+
+    // Safeguard 1: prioritize active InlineTextEditor (including double-click re-edit)
+    // before mutating any selected committed item.
+    if (hasActiveInlineText()) {
+        resetColorDragCoalesceState();
+        for (auto& overlay : overlays_) {
+            if (overlay && overlay->hasInlineTextEditor()) {
+                overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
+                if (!styleBar_ || !styleBar_->isHexInputOpen()) {
+                    overlay->focusInlineTextEditor();
+                }
+            }
+        }
+        if (actionBar_ && actionBar_->isVisible()) {
+            actionBar_->raise();
+        }
+        if (styleBar_ && styleBar_->isVisible()) {
+            styleBar_->raise();
+            styleBar_->raiseActivePopup();
+        }
+        return;
+    }
+
+    if (selectedAnnotationIndex_.has_value()) {
+        const std::uint64_t finalCoalesceKey =
+            (activeColorCoalesceKey_ != 0 &&
+             activeColorCoalesceIndex_.has_value() &&
+             *activeColorCoalesceIndex_ == *selectedAnnotationIndex_)
+                ? activeColorCoalesceKey_
+                : 0;
+        applyStyleToSelectedAnnotation(
+            annotationColor_,
+            std::nullopt,
+            std::nullopt,
+            std::nullopt,
+            std::nullopt,
+            finalCoalesceKey);
+    }
+    resetColorDragCoalesceState();
+}
+
+void CaptureController::restoreFocusAfterStyleInput() {
+    if (!session_.isActive()) {
+        return;
+    }
+    if (CaptureOverlayWidget* host = activeInlineTextOverlay()) {
+        host->focusInlineTextEditor();
+    } else {
+        CaptureOverlayWidget* target = badgeOwnerForRect(session_.selection());
+        if (target == nullptr && !overlays_.empty()) {
+            target = overlays_.front().data();
+        }
+        if (target != nullptr) {
+            target->activateWindow();
+            target->setFocus(Qt::OtherFocusReason);
+        }
+    }
+    // Keep floating bars and any open popup (e.g. ColorPalettePopup) above the activated overlay.
+    if (actionBar_ && actionBar_->isVisible()) {
+        actionBar_->raise();
+    }
+    if (styleBar_ && styleBar_->isVisible()) {
+        styleBar_->raise();
+        styleBar_->raiseActivePopup();
+    }
 }
 
 std::uint64_t CaptureController::nextOrActiveWheelCoalesceKey(std::size_t targetIndex) {
@@ -1559,7 +1706,8 @@ void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
         .isErasing = isErasing_,
         .hasActiveInlineText = hasActiveInlineText(),
         .hasOpenStyleBarPopup = styleBar_ && styleBar_->hasOpenPopup(),
-        .hasOpenStyleBarNumericInput = styleBar_ && styleBar_->isNumericInputOpen(),
+        .hasOpenStyleBarNumericInput =
+            styleBar_ && (styleBar_->isNumericInputOpen() || styleBar_->isHexInputOpen()),
         .cursorOverFloatingUi = overOcr || overActionBar || overStyleBar,
         .effectiveTool = targetTool,
     });
@@ -2463,7 +2611,7 @@ void CaptureController::updateActionBarPosition() {
     }
 }
 
-QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const {
+QImage CaptureController::composeCroppedSelection(SelectionComposeMode mode) const {
     const core::PhysicalRect sel = session_.selection();
     if (sel.isEmpty()) {
         return {};
@@ -2501,9 +2649,25 @@ QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const
         }
     }
 
+    if (mode == SelectionComposeMode::CleanBase) {
+        return baseImage;
+    }
+
+    const core::AnnotationRenderFilter renderFilter =
+        (mode == SelectionComposeMode::OcrRedacted)
+            ? core::AnnotationRenderFilter::RedactionsOnly
+            : core::AnnotationRenderFilter::All;
+
     const bool hasOverlayPatches =
-        includeAnnotations && overlayTranslationEnabled_ && !overlayTranslationPatches_.empty();
-    if (!includeAnnotations || (annotationDoc_.empty() && !hasOverlayPatches)) {
+        (mode == SelectionComposeMode::FullExport) && overlayTranslationEnabled_ &&
+        !overlayTranslationPatches_.empty();
+    const bool hasRenderableAnnotations =
+        (renderFilter == core::AnnotationRenderFilter::All)
+            ? !annotationDoc_.empty()
+            : std::any_of(annotationDoc_.items().begin(),
+                          annotationDoc_.items().end(),
+                          core::isOcrRedactingAnnotation);
+    if (!hasRenderableAnnotations && !hasOverlayPatches) {
         return baseImage;
     }
 
@@ -2523,9 +2687,15 @@ QImage CaptureController::composeCroppedSelection(bool includeAnnotations) const
                 composited.width(),
                 composited.height());
         }
-        if (!annotationDoc_.empty()) {
-            AnnotationRenderer::renderDocument(
-                painter, annotationDoc_, sel.topLeft(), exportMosaicCache, baseImage);
+        if (hasRenderableAnnotations) {
+            AnnotationRenderer::renderDocument(painter,
+                                               annotationDoc_,
+                                               sel.topLeft(),
+                                               exportMosaicCache,
+                                               baseImage,
+                                               std::nullopt,
+                                               std::nullopt,
+                                               renderFilter);
         }
     }
     return composited;
@@ -2708,6 +2878,9 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
             if (styleBar_) {
                 if (styleBar_->isNumericInputOpen()) {
                     styleBar_->commitNumericInput();
+                }
+                if (styleBar_->isHexInputOpen()) {
+                    styleBar_->commitHexInput(false);
                 }
                 if (styleBar_->hasOpenPopup()) {
                     styleBar_->closeActivePopup();
@@ -3144,7 +3317,7 @@ void CaptureController::commitCopy() {
         return;
     }
 
-    const QImage cropped = composeCroppedSelection();
+    const QImage cropped = composeCroppedSelection(SelectionComposeMode::FullExport);
     if (!cropped.isNull()) {
         recordOrUpdateHistoryBeforeEndSession();
     }
@@ -3184,7 +3357,7 @@ void CaptureController::commitCopyAsFile() {
         return;
     }
 
-    QImage cropped = composeCroppedSelection();
+    QImage cropped = composeCroppedSelection(SelectionComposeMode::FullExport);
     if (!cropped.isNull()) {
         recordOrUpdateHistoryBeforeEndSession();
     }
@@ -3240,7 +3413,7 @@ void CaptureController::commitSave() {
         return;
     }
 
-    QImage cropped = composeCroppedSelection();
+    QImage cropped = composeCroppedSelection(SelectionComposeMode::FullExport);
     if (!cropped.isNull()) {
         recordOrUpdateHistoryBeforeEndSession();
     }
@@ -3292,7 +3465,7 @@ void CaptureController::commitPin() {
         }
     }
 
-    QImage cropped = composeCroppedSelection();
+    QImage cropped = composeCroppedSelection(SelectionComposeMode::FullExport);
     if (!cropped.isNull()) {
         recordOrUpdateHistoryBeforeEndSession();
     }
@@ -3331,12 +3504,16 @@ void CaptureController::commitOcr() {
         if (styleBar_->isNumericInputOpen()) {
             styleBar_->commitNumericInput();
         }
+        if (styleBar_->isHexInputOpen()) {
+            styleBar_->commitHexInput(false);
+        }
         styleBar_->closeActivePopup();
     }
 
-    // Keep capture session 100% open; crop clean un-annotated base pixels so boxes/arrows
-    // never degrade OCR accuracy.
-    QImage cropped = composeCroppedSelection(false);
+    // Keep capture session 100% open; render ONLY redacting annotations (Mosaic and Brush) over
+    // the base screenshot while excluding Box/Arrow/Text callouts so redacted text is never read
+    // by OCR or sent to translation, and non-redacting callouts still never hurt OCR accuracy.
+    QImage cropped = composeCroppedSelection(SelectionComposeMode::OcrRedacted);
     if (cropped.isNull()) {
         emit statusNotification(QStringLiteral("Aidiediepaste"),
                                 localization_.tr(core::TextKey::NotifyCropFailed),
@@ -3744,7 +3921,7 @@ void CaptureController::handleCaptureBatchTranslationFinished(
         return;
     }
 
-    const QImage baseCrop = composeCroppedSelection(false);
+    const QImage baseCrop = composeCroppedSelection(SelectionComposeMode::CleanBase);
     std::vector<OverlayTranslatedPatch> patches =
         buildOverlayTranslatedPatches(baseCrop, pendingBlocks, result.translatedBlocks);
     if (patches.empty()) {

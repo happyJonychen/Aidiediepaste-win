@@ -1,11 +1,16 @@
+#include "core/annotation/AnnotationDocument.h"
+#include "core/annotation/AnnotationTypes.h"
 #include "platform/windows/HybridOcrService.h"
 #include "platform/windows/RapidOcrService.h"
+#include "ui/AnnotationRenderer.h"
+#include "ui/MosaicCache.h"
 
 #include <QColor>
 #include <QFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
+#include <QRect>
 #include <QString>
 
 #include <chrono>
@@ -104,6 +109,125 @@ bool containsSubstring(std::string_view haystack, std::string_view needle) noexc
     return haystack.find(needle) != std::string_view::npos;
 }
 
+QImage composeWithFilter(const QImage& baseImg,
+                         const aidiediepaste::core::AnnotationDocument& doc,
+                         aidiediepaste::core::AnnotationRenderFilter filter) {
+    QImage composited = baseImg.copy();
+    aidiediepaste::ui::MosaicCache mosaicCache;
+    QPainter painter(&composited);
+    painter.setClipRect(composited.rect());
+    aidiediepaste::ui::AnnotationRenderer::renderDocument(
+        painter,
+        doc,
+        aidiediepaste::core::PhysicalPoint{0, 0},
+        mosaicCache,
+        baseImg,
+        std::nullopt,
+        std::nullopt,
+        filter);
+    return composited;
+}
+
+bool rectPixelsEqual(const QImage& a, const QImage& b, const QRect& r) {
+    for (int y = r.top(); y <= r.bottom(); ++y) {
+        for (int x = r.left(); x <= r.right(); ++x) {
+            if (a.pixel(x, y) != b.pixel(x, y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool testAnnotationRedactionRenderFilterPixels() {
+    using namespace aidiediepaste::core;
+    bool ok = true;
+
+    QImage base(380, 190, QImage::Format_ARGB32);
+    base.fill(QColor(0xFF, 0xFF, 0xFF));
+    {
+        // High-contrast vertical stripes inside the mosaic test bands so pixelation is unmistakable.
+        QPainter p(&base);
+        for (int x = 10; x < 370; x += 4) {
+            p.fillRect(QRect(x, 70, 2, 48), QColor(0x11, 0x18, 0x27));
+        }
+    }
+
+    AnnotationDocument doc;
+    doc.addItem(BoxAnnotation{
+        .bounds = {12, 12, 80, 38},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+    });
+    doc.addItem(ArrowAnnotation{
+        .start = {115, 30},
+        .end = {215, 30},
+        .color = {37, 99, 235, 255},
+        .strokeWidthPx = 4,
+    });
+    doc.addItem(TextAnnotation{
+        .anchor = {235, 16},
+        .utf8Text = "CALLOUT",
+        .color = {22, 163, 74, 255},
+        .fontPixelSize = 24,
+    });
+    doc.addItem(MosaicAnnotation{
+        .shape = MosaicShape::Rect,
+        .rect = {12, 72, 148, 44},
+        .blockSizePx = 12,
+    });
+    doc.addItem(MosaicAnnotation{
+        .shape = MosaicShape::Brush,
+        .points = {{190, 94}, {345, 94}},
+        .brushWidthPx = 32,
+        .blockSizePx = 12,
+    });
+    doc.addItem(BrushAnnotation{
+        .points = {{20, 154}, {350, 154}},
+        .color = {219, 39, 119, 255},
+        .strokeWidthPx = 22,
+    });
+
+    const QImage redacted = composeWithFilter(base, doc, AnnotationRenderFilter::RedactionsOnly);
+    const QImage full = composeWithFilter(base, doc, AnnotationRenderFilter::All);
+
+    // Non-redacting annotations (Box, Arrow, Text) MUST be skipped in RedactionsOnly but drawn in All.
+    const QRect boxRegion(8, 8, 90, 48);
+    const QRect arrowRegion(110, 12, 112, 36);
+    const QRect textRegion(230, 10, 140, 40);
+    ok &= expect(rectPixelsEqual(redacted, base, boxRegion),
+                 "RedactionsOnly must leave BoxAnnotation region untouched");
+    ok &= expect(!rectPixelsEqual(full, base, boxRegion),
+                 "FullExport must draw BoxAnnotation");
+    ok &= expect(rectPixelsEqual(redacted, base, arrowRegion),
+                 "RedactionsOnly must leave ArrowAnnotation region untouched");
+    ok &= expect(!rectPixelsEqual(full, base, arrowRegion),
+                 "FullExport must draw ArrowAnnotation");
+    ok &= expect(rectPixelsEqual(redacted, base, textRegion),
+                 "RedactionsOnly must leave TextAnnotation region untouched");
+    ok &= expect(!rectPixelsEqual(full, base, textRegion),
+                 "FullExport must draw TextAnnotation");
+
+    // Redacting annotations (Mosaic Rect, Mosaic Brush, Brush) MUST render identically to FullExport.
+    const QRect mosaicRectRegion(12, 72, 148, 44);
+    const QRect mosaicBrushRegion(185, 80, 165, 28);
+    const QRect brushRegion(20, 144, 330, 20);
+    ok &= expect(!rectPixelsEqual(redacted, base, mosaicRectRegion),
+                 "RedactionsOnly must render MosaicAnnotation (Rect)");
+    ok &= expect(rectPixelsEqual(redacted, full, mosaicRectRegion),
+                 "MosaicAnnotation (Rect) in RedactionsOnly must match FullExport pixel-for-pixel");
+    ok &= expect(!rectPixelsEqual(redacted, base, mosaicBrushRegion),
+                 "RedactionsOnly must render MosaicAnnotation (Brush)");
+    ok &= expect(rectPixelsEqual(redacted, full, mosaicBrushRegion),
+                 "MosaicAnnotation (Brush) in RedactionsOnly must match FullExport pixel-for-pixel");
+    ok &= expect(!rectPixelsEqual(redacted, base, brushRegion),
+                 "RedactionsOnly must render BrushAnnotation");
+    ok &= expect(rectPixelsEqual(redacted, full, brushRegion),
+                 "BrushAnnotation in RedactionsOnly must match FullExport pixel-for-pixel");
+
+    return ok;
+}
+
 bool verifyTextLinesBounds(const OcrResultData& res,
                            const QImage& img,
                            std::size_t minExpectedLines,
@@ -141,6 +265,9 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
 
     bool ok = true;
+
+    // 0. Pixel-level AnnotationRenderer RedactionsOnly vs All parity (runs even without ONNX models)
+    ok &= testAnnotationRedactionRenderFilterPixels();
 
     // 1. Missing asset directory -> graceful unavailable report (zero crashes)
     {
@@ -376,6 +503,132 @@ int main(int argc, char* argv[]) {
             ok &= expect(r2.finishedGeneration == g2 && r2.data.ok &&
                              containsSubstring(r2.data.recognizedText, "222"),
                          "Superseding second request must recognize cleanly");
+        }
+    }
+
+    // 9. V0.10.0 P1 Bug 1 E2E Regression: OCR MUST NOT recognize text covered by Mosaic (Rect or
+    //    Brush) or opaque Brush, while Box/Arrow/Text callouts are skipped and never hurt OCR.
+    {
+        using namespace aidiediepaste::core;
+
+        const QImage unredactedImg = renderLines(
+            640,
+            180,
+            QColor(0xFF, 0xFF, 0xFF),
+            QColor(0x18, 0x18, 0x1B),
+            28,
+            {
+                QStringLiteral("PUBLIC 2026"),
+                QStringLiteral("SECRET 9876"),
+            },
+            56,
+            74);
+
+        // Non-vacuous baseline check: CleanBase recognizes BOTH words before redaction.
+        const auto baselineRes = runSync(rapid, unredactedImg, ++gen);
+        std::cout << "[E2E Redaction Baseline] ok=" << baselineRes.ok << " text=["
+                  << baselineRes.recognizedText << "]\n";
+        ok &= expect(baselineRes.ok &&
+                         containsSubstring(baselineRes.recognizedText, "PUBLIC") &&
+                         containsSubstring(baselineRes.recognizedText, "2026") &&
+                         containsSubstring(baselineRes.recognizedText, "SECRET") &&
+                         containsSubstring(baselineRes.recognizedText, "9876"),
+                     "Baseline unredacted image must recognize both PUBLIC 2026 and SECRET 9876");
+
+        // Case 9A: Mosaic Rect covering SECRET 9876 + Box/Arrow/Text callouts around PUBLIC 2026.
+        {
+            AnnotationDocument doc;
+            doc.addItem(BoxAnnotation{
+                .bounds = {16, 22, 220, 48},
+                .color = {239, 68, 68, 255},
+                .strokeWidthPx = 4,
+            });
+            doc.addItem(ArrowAnnotation{
+                .start = {360, 46},
+                .end = {244, 46},
+                .color = {239, 68, 68, 255},
+                .strokeWidthPx = 4,
+            });
+            doc.addItem(TextAnnotation{
+                .anchor = {376, 30},
+                .utf8Text = "CALLOUT",
+                .color = {239, 68, 68, 255},
+                .fontPixelSize = 26,
+            });
+            doc.addItem(MosaicAnnotation{
+                .shape = MosaicShape::Rect,
+                .rect = {14, 92, 260, 56},
+                .blockSizePx = 14,
+            });
+
+            const QImage ocrImg =
+                composeWithFilter(unredactedImg, doc, AnnotationRenderFilter::RedactionsOnly);
+            const auto res = runSync(rapid, ocrImg, ++gen);
+            std::cout << "[E2E Redaction Mosaic Rect] ok=" << res.ok << " text=["
+                      << res.recognizedText << "]\n";
+            ok &= expect(res.ok && containsSubstring(res.recognizedText, "PUBLIC") &&
+                             containsSubstring(res.recognizedText, "2026"),
+                         "Mosaic Rect redaction must still accurately recognize PUBLIC 2026");
+            ok &= expect(!containsSubstring(res.recognizedText, "SECRET") &&
+                             !containsSubstring(res.recognizedText, "9876"),
+                         "OCR must NOT recognize SECRET 9876 covered by Mosaic Rect");
+            ok &= expect(!containsSubstring(res.recognizedText, "CALLOUT"),
+                         "OCR must NOT read skipped TextAnnotation CALLOUT");
+        }
+
+        // Case 9B: Mosaic Brush covering SECRET 9876 + Box around PUBLIC 2026.
+        {
+            AnnotationDocument doc;
+            doc.addItem(BoxAnnotation{
+                .bounds = {16, 22, 220, 48},
+                .color = {239, 68, 68, 255},
+                .strokeWidthPx = 4,
+            });
+            doc.addItem(MosaicAnnotation{
+                .shape = MosaicShape::Brush,
+                .points = {{14, 120}, {270, 120}},
+                .brushWidthPx = 52,
+                .blockSizePx = 14,
+            });
+
+            const QImage ocrImg =
+                composeWithFilter(unredactedImg, doc, AnnotationRenderFilter::RedactionsOnly);
+            const auto res = runSync(rapid, ocrImg, ++gen);
+            std::cout << "[E2E Redaction Mosaic Brush] ok=" << res.ok << " text=["
+                      << res.recognizedText << "]\n";
+            ok &= expect(res.ok && containsSubstring(res.recognizedText, "PUBLIC") &&
+                             containsSubstring(res.recognizedText, "2026"),
+                         "Mosaic Brush redaction must still accurately recognize PUBLIC 2026");
+            ok &= expect(!containsSubstring(res.recognizedText, "SECRET") &&
+                             !containsSubstring(res.recognizedText, "9876"),
+                         "OCR must NOT recognize SECRET 9876 covered by Mosaic Brush");
+        }
+
+        // Case 9C: Opaque Brush covering SECRET 9876 + Box around PUBLIC 2026.
+        {
+            AnnotationDocument doc;
+            doc.addItem(BoxAnnotation{
+                .bounds = {16, 22, 220, 48},
+                .color = {239, 68, 68, 255},
+                .strokeWidthPx = 4,
+            });
+            doc.addItem(BrushAnnotation{
+                .points = {{14, 120}, {270, 120}},
+                .color = {24, 24, 27, 255},
+                .strokeWidthPx = 52,
+            });
+
+            const QImage ocrImg =
+                composeWithFilter(unredactedImg, doc, AnnotationRenderFilter::RedactionsOnly);
+            const auto res = runSync(rapid, ocrImg, ++gen);
+            std::cout << "[E2E Redaction Opaque Brush] ok=" << res.ok << " text=["
+                      << res.recognizedText << "]\n";
+            ok &= expect(res.ok && containsSubstring(res.recognizedText, "PUBLIC") &&
+                             containsSubstring(res.recognizedText, "2026"),
+                         "Opaque Brush redaction must still accurately recognize PUBLIC 2026");
+            ok &= expect(!containsSubstring(res.recognizedText, "SECRET") &&
+                             !containsSubstring(res.recognizedText, "9876"),
+                         "OCR must NOT recognize SECRET 9876 covered by opaque Brush");
         }
     }
 

@@ -3,6 +3,7 @@
 #include "core/annotation/AnnotationEraser.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/annotation/AnnotationWheelSizing.h"
+#include "core/annotation/ColorUtils.h"
 #include "core/annotation/CommandStack.h"
 #include "core/capture/CaptureHistory.h"
 #include "core/config/AppSettings.h"
@@ -1631,6 +1632,239 @@ bool testReplaceAnnotationsCommandUndoRedoAndEraserSettings() {
     return ok;
 }
 
+bool testOcrRedactionRenderFilter() {
+    bool ok = true;
+
+    const AnnotationItem boxItem = BoxAnnotation{
+        .bounds = {10, 10, 100, 50},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+    };
+    const AnnotationItem arrowItem = ArrowAnnotation{
+        .start = {10, 10},
+        .end = {120, 60},
+        .color = {239, 68, 68, 255},
+        .strokeWidthPx = 4,
+    };
+    const AnnotationItem textItem = TextAnnotation{
+        .anchor = {20, 20},
+        .utf8Text = "Callout",
+        .color = {239, 68, 68, 255},
+        .fontPixelSize = 24,
+    };
+    const AnnotationItem brushItem = BrushAnnotation{
+        .points = {{10, 10}, {80, 10}},
+        .color = {0, 0, 0, 255},
+        .strokeWidthPx = 24,
+    };
+    const AnnotationItem mosaicRectItem = MosaicAnnotation{
+        .shape = MosaicShape::Rect,
+        .rect = {10, 10, 120, 40},
+        .blockSizePx = 12,
+    };
+    const AnnotationItem mosaicBrushItem = MosaicAnnotation{
+        .shape = MosaicShape::Brush,
+        .points = {{10, 20}, {120, 20}},
+        .brushWidthPx = 32,
+        .blockSizePx = 12,
+    };
+
+    // Only Mosaic (Rect & Brush) and Brush count as OCR-redacting annotations.
+    ok &= expect(!isOcrRedactingAnnotation(boxItem),
+                 "BoxAnnotation must NOT be classified as OCR-redacting");
+    ok &= expect(!isOcrRedactingAnnotation(arrowItem),
+                 "ArrowAnnotation must NOT be classified as OCR-redacting");
+    ok &= expect(!isOcrRedactingAnnotation(textItem),
+                 "TextAnnotation must NOT be classified as OCR-redacting");
+    ok &= expect(isOcrRedactingAnnotation(brushItem),
+                 "BrushAnnotation MUST be classified as OCR-redacting");
+    ok &= expect(isOcrRedactingAnnotation(mosaicRectItem),
+                 "MosaicAnnotation (Rect) MUST be classified as OCR-redacting");
+    ok &= expect(isOcrRedactingAnnotation(mosaicBrushItem),
+                 "MosaicAnnotation (Brush) MUST be classified as OCR-redacting");
+
+    for (const AnnotationItem& item :
+         {boxItem, arrowItem, textItem, brushItem, mosaicRectItem, mosaicBrushItem}) {
+        ok &= expect(matchesAnnotationRenderFilter(item, AnnotationRenderFilter::All),
+                     "AnnotationRenderFilter::All must include every annotation type");
+    }
+
+    ok &= expect(!matchesAnnotationRenderFilter(boxItem, AnnotationRenderFilter::RedactionsOnly),
+                 "RedactionsOnly must exclude BoxAnnotation");
+    ok &= expect(!matchesAnnotationRenderFilter(arrowItem, AnnotationRenderFilter::RedactionsOnly),
+                 "RedactionsOnly must exclude ArrowAnnotation");
+    ok &= expect(!matchesAnnotationRenderFilter(textItem, AnnotationRenderFilter::RedactionsOnly),
+                 "RedactionsOnly must exclude TextAnnotation");
+    ok &= expect(matchesAnnotationRenderFilter(brushItem, AnnotationRenderFilter::RedactionsOnly),
+                 "RedactionsOnly must include BrushAnnotation");
+    ok &= expect(
+        matchesAnnotationRenderFilter(mosaicRectItem, AnnotationRenderFilter::RedactionsOnly),
+        "RedactionsOnly must include MosaicAnnotation (Rect)");
+    ok &= expect(
+        matchesAnnotationRenderFilter(mosaicBrushItem, AnnotationRenderFilter::RedactionsOnly),
+        "RedactionsOnly must include MosaicAnnotation (Brush)");
+
+    return ok;
+}
+
+bool testColorUtilsHsvHexRgbAndRecentCustomColors() {
+    bool ok = true;
+
+    // 1. Primary & boundary RGB <-> HSV conversions
+    const auto nearHsv = [](const HsvColor& a, double h, double s, double v) {
+        return std::abs(a.hue - h) <= 0.5 && std::abs(a.saturation - s) <= 1e-3 &&
+               std::abs(a.value - v) <= 1e-3;
+    };
+    ok &= expect(nearHsv(rgbToHsv({255, 0, 0, 255}), 0.0, 1.0, 1.0), "Red HSV");
+    ok &= expect(nearHsv(rgbToHsv({255, 255, 0, 255}), 60.0, 1.0, 1.0), "Yellow HSV");
+    ok &= expect(nearHsv(rgbToHsv({0, 255, 0, 255}), 120.0, 1.0, 1.0), "Green HSV");
+    ok &= expect(nearHsv(rgbToHsv({0, 255, 255, 255}), 180.0, 1.0, 1.0), "Cyan HSV");
+    ok &= expect(nearHsv(rgbToHsv({0, 0, 255, 255}), 240.0, 1.0, 1.0), "Blue HSV");
+    ok &= expect(nearHsv(rgbToHsv({255, 0, 255, 255}), 300.0, 1.0, 1.0), "Magenta HSV");
+    ok &= expect(nearHsv(rgbToHsv({255, 255, 255, 255}), 0.0, 0.0, 1.0), "White HSV");
+    ok &= expect(nearHsv(rgbToHsv({0, 0, 0, 255}), 0.0, 0.0, 0.0), "Black HSV");
+
+    // Achromatic hue preservation helper keeps existing hue on white/gray/black
+    ok &= expect(std::abs(rgbToHsvPreservingHue({255, 255, 255, 255}, 215.0).hue - 215.0) <= 1e-6,
+                 "rgbToHsvPreservingHue must preserve fallback hue on white");
+    ok &= expect(std::abs(rgbToHsvPreservingHue({0, 0, 0, 255}, 215.0).hue - 215.0) <= 1e-6,
+                 "rgbToHsvPreservingHue must preserve fallback hue on black");
+    ok &= expect(std::abs(rgbToHsvPreservingHue({128, 128, 128, 255}, 215.0).hue - 215.0) <= 1e-6,
+                 "rgbToHsvPreservingHue must preserve fallback hue on gray");
+
+    // Dense RGB grid round-trip fidelity (exact channel match across 7^3 = 343 colors)
+    constexpr std::array<std::uint8_t, 7> kGrid = {0, 17, 64, 128, 192, 238, 255};
+    for (const std::uint8_t r : kGrid) {
+        for (const std::uint8_t g : kGrid) {
+            for (const std::uint8_t b : kGrid) {
+                const RgbaColor orig{r, g, b, 255};
+                const RgbaColor rt = hsvToRgb(rgbToHsv(orig));
+                if (rt != orig) {
+                    ok &= expect(false, "rgbToHsv -> hsvToRgb round-trip must be exact");
+                    break;
+                }
+            }
+        }
+    }
+
+    // Hue wraparound / clamping / NaN safety
+    ok &= expect(hsvToRgb({-60.0, 1.0, 1.0}) == RgbaColor{255, 0, 255, 255},
+                 "Negative hue -60 must wrap cleanly to Magenta");
+    ok &= expect(hsvToRgb({420.0, 1.0, 1.0}) == RgbaColor{255, 255, 0, 255},
+                 "Hue 420 must wrap cleanly to Yellow");
+    ok &= expect(hsvToRgb({std::nan(""), 1.5, -0.5}) == RgbaColor{0, 0, 0, 255},
+                 "NaN/out-of-range HSV must clamp safely to opaque RGB");
+
+    // 2. formatHexColor / parseHexColor / formatRgbColor
+    ok &= expect(formatHexColor({0x10, 0xB9, 0x81, 120}) == "#10B981",
+                 "formatHexColor must produce canonical uppercase #RRGGBB");
+    ok &= expect(formatRgbColor({239, 68, 68, 255}) == "239, 68, 68",
+                 "formatRgbColor must format 'R, G, B'");
+
+    ok &= expect(parseHexColor("#10b981") == RgbaColor{0x10, 0xB9, 0x81, 255},
+                 "parseHexColor must accept lowercase #RRGGBB");
+    ok &= expect(parseHexColor("  10B981\t\n") == RgbaColor{0x10, 0xB9, 0x81, 255},
+                 "parseHexColor must accept trimmed RRGGBB without '#'");
+    ok &= expect(parseHexColor("#0aF") == RgbaColor{0x00, 0xAA, 0xFF, 255},
+                 "parseHexColor must expand #RGB shorthand");
+    ok &= expect(parseHexColor("f08") == RgbaColor{0xFF, 0x00, 0x88, 255},
+                 "parseHexColor must expand bare RGB shorthand");
+    for (const char* invalid :
+         {"", "   ", "#", "#1", "#12", "#1234", "#12345", "#1234567", "##112233", "#GGGGGG", "#12Z"}) {
+        ok &= expect(!parseHexColor(invalid).has_value(),
+                     "Malformed hex string must be rejected cleanly");
+    }
+
+    // 3. Recent custom colors MRU, preset exclusion, deduplication, max-6 cap & serialization
+    std::vector<RgbaColor> recent;
+    ok &= expect(!recordRecentCustomColor(recent, kAnnotationPresetColors[0]),
+                 "Built-in preset Red must NOT be recorded in recent custom colors");
+    ok &= expect(!recordRecentCustomColor(recent, kAnnotationPresetColors[5]),
+                 "Built-in preset White must NOT be recorded in recent custom colors");
+    ok &= expect(recent.empty(), "Recent list must stay empty after preset attempts");
+
+    const std::array<RgbaColor, 7> kCustom = {{
+        {0x11, 0x22, 0x33, 255},
+        {0x22, 0x33, 0x44, 255},
+        {0x33, 0x44, 0x55, 255},
+        {0x44, 0x55, 0x66, 255},
+        {0x55, 0x66, 0x77, 255},
+        {0x66, 0x77, 0x88, 255},
+        {0x77, 0x88, 0x99, 255},
+    }};
+    for (std::size_t i = 0; i < 6U; ++i) {
+        ok &= expect(recordRecentCustomColor(recent, kCustom[i]),
+                     "Distinct custom color must modify recent list");
+    }
+    ok &= expect(recent.size() == kMaxRecentCustomColors && sameRgb(recent.front(), kCustom[5]) &&
+                     sameRgb(recent.back(), kCustom[0]),
+                 "Recent list must hold 6 items in MRU order");
+
+    // Re-recording already-most-recent returns false (no redundant INI write)
+    ok &= expect(!recordRecentCustomColor(recent, kCustom[5]),
+                 "Re-recording current front color must return false");
+
+    // Re-recording an older item promotes it to front without duplicating
+    ok &= expect(recordRecentCustomColor(recent, kCustom[2]),
+                 "Re-recording older custom color must promote it to front");
+    ok &= expect(recent.size() == kMaxRecentCustomColors && sameRgb(recent.front(), kCustom[2]),
+                 "Promoted color must sit at front while preserving cap of 6");
+
+    // Adding a 7th distinct color evicts the oldest (kCustom[0])
+    ok &= expect(recordRecentCustomColor(recent, kCustom[6]),
+                 "Adding 7th custom color must evict oldest");
+    ok &= expect(recent.size() == kMaxRecentCustomColors && sameRgb(recent.front(), kCustom[6]),
+                 "Recent list must remain capped at 6 with newest first");
+    for (const RgbaColor& c : recent) {
+        ok &= expect(!sameRgb(c, kCustom[0]), "Oldest color must be evicted past cap of 6");
+    }
+
+    const std::string encoded = serializeRecentCustomColors(recent);
+    ok &= expect(encoded.find(',') == std::string::npos && encoded.find(';') != std::string::npos,
+                 "Serialized recent colors must use ';' delimiter and never ','");
+    const std::vector<RgbaColor> parsed =
+        parseRecentCustomColors(encoded + ";invalid;#EF4444;#778899", kAnnotationPresetColors);
+    ok &= expect(parsed == recent,
+                 "parseRecentCustomColors must round-trip cleanly while ignoring invalid/preset/dup");
+
+    // 4. Single-Undo coalescing for continuous color dragging via UpdateAnnotationCommand
+    {
+        AnnotationDocument doc;
+        CommandStack stack;
+        const BoxAnnotation initial{
+            .bounds = {10, 20, 120, 80},
+            .color = {0xEF, 0x44, 0x44, 255},
+            .strokeWidthPx = 4,
+        };
+        doc.addItem(initial);
+
+        constexpr std::uint64_t kDragKey = 42U;
+        for (int step = 1; step <= 10; ++step) {
+            const AnnotationItem before = *doc.at(0);
+            BoxAnnotation next = std::get<BoxAnnotation>(before);
+            next.color = hsvToRgb({static_cast<double>(step * 30), 0.85, 0.9});
+            stack.execute(
+                std::make_unique<UpdateAnnotationCommand>(doc, 0U, before, next, kDragKey));
+        }
+
+        const RgbaColor expectedFinal = hsvToRgb({300.0, 0.85, 0.9});
+        ok &= expect(stack.undoCount() == 1U,
+                     "Continuous color drag with shared coalesceKey must produce exactly 1 Undo step");
+        ok &= expect(std::get<BoxAnnotation>(*doc.at(0)).color == expectedFinal,
+                     "Final color after coalesced drag must match last drag sample");
+
+        ok &= expect(stack.undo(), "Single Undo must succeed");
+        ok &= expect(std::get<BoxAnnotation>(*doc.at(0)).color == initial.color,
+                     "Single Undo must restore original pre-drag color");
+
+        ok &= expect(stack.redo(), "Single Redo must succeed");
+        ok &= expect(std::get<BoxAnnotation>(*doc.at(0)).color == expectedFinal,
+                     "Single Redo must restore final dragged color");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -1654,6 +1888,8 @@ int main(int argc, char* argv[]) {
     allPassed &= testEraserWholeObjectRulesAndHoverPreview();
     allPassed &= testEraserFastSweepCapsuleNoTunneling();
     allPassed &= testReplaceAnnotationsCommandUndoRedoAndEraserSettings();
+    allPassed &= testOcrRedactionRenderFilter();
+    allPassed &= testColorUtilsHsvHexRgbAndRecentCustomColors();
 
     if (!allPassed) {
         return EXIT_FAILURE;

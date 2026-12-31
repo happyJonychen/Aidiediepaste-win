@@ -167,7 +167,7 @@ int main(int argc, char* argv[]) {
                      &aidiediepaste::ui::TrayController::captureRequested,
                      &captureController,
                      [&captureController, &scrollController, &delayedCaptureController]() {
-                         if (!scrollController.isActive()) {
+                         if (!captureController.isSessionActive() && !scrollController.isActive()) {
                              delayedCaptureController.cancelCountdown();
                              captureController.startCaptureFromTrayMenu();
                          }

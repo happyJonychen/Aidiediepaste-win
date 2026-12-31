@@ -351,13 +351,17 @@ void AnnotationRenderer::renderDocument(QPainter& painter,
                                         MosaicCache& mosaicCache,
                                         const QImage& untouchedBaseImage,
                                         std::optional<std::size_t> skipIndex,
-                                        std::optional<core::PhysicalRect> cullGlobalRect) {
+                                        std::optional<core::PhysicalRect> cullGlobalRect,
+                                        core::AnnotationRenderFilter filter) {
     const auto& items = document.items();
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (skipIndex.has_value() && i == *skipIndex) {
             continue;
         }
         const auto& item = items[i];
+        if (!core::matchesAnnotationRenderFilter(item, filter)) {
+            continue;
+        }
         if (cullGlobalRect.has_value() &&
             core::annotationBounds(item).intersected(*cullGlobalRect).isEmpty()) {
             continue;
