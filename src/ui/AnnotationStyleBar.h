@@ -73,6 +73,7 @@ signals:
     void colorPreviewChanged(const QColor& color);
     void colorSelected(const QColor& color);
     void hexInputFinished();
+    void eyedropperRequested();
     void strokeWidthSelected(int widthLogicalPx);
     void arrowLinePresetSelected(core::ArrowLinePreset preset);
     void textFormatChanged(core::TextFormatStyle format);

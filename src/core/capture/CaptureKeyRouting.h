@@ -23,6 +23,7 @@ enum class CaptureKeyRouteDecision {
     CancelStyleBarNumericInput,     // Cancel active custom font-size input only (stay in capture)
     CommitStyleBarHexInput,         // Commit active custom hex-color input only (stay in capture)
     CancelStyleBarHexInput,         // Cancel active custom hex-color input only (stay in capture)
+    CancelEyedropper,               // Cancel active screen eyedropper only (return to Adjusting)
     CloseOcrPanel,                  // Close CaptureOcrPanel only (keep capture session open)
     HandleCaptureShortcuts,         // No modal input active -> capture shortcuts
 };
@@ -38,6 +39,7 @@ struct InlineTextKeyRoutingInput {
     bool hasActiveStyleBarHexInput = false;
     bool hasActiveOcrPanel = false;
     bool hasActiveOcrPanelPopup = false;
+    bool hasActiveEyedropper = false;
 };
 
 // Pure key-routing policy for CaptureController::eventFilter(QEvent::KeyPress).
@@ -69,6 +71,13 @@ struct InlineTextKeyRoutingInput {
             return CaptureKeyRouteDecision::CommitStyleBarNumericInput;
         }
         return CaptureKeyRouteDecision::ConsumeWithoutAction;
+    }
+
+    if (in.hasActiveEyedropper) {
+        if (in.isEscape) {
+            return CaptureKeyRouteDecision::CancelEyedropper;
+        }
+        return CaptureKeyRouteDecision::HandleCaptureShortcuts;
     }
 
     if (!in.hasActiveInlineText) {

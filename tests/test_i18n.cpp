@@ -747,6 +747,49 @@ bool testAppSettingsLanguagePersistence() {
     return ok;
 }
 
+bool testColorPickerI18nEntries() {
+    bool ok = true;
+
+    const std::array<TextKey, 8> p3Keys = {{
+        TextKey::TrayColorPicker,
+        TextKey::CaptureReservedColorPicker,
+        TextKey::StyleCustomColorEyedropperTooltip,
+        TextKey::ColorPickerHintCapture,
+        TextKey::ColorPickerHintStandalone,
+        TextKey::ColorPickerHintEyedropper,
+        TextKey::ColorPickerCopiedTitle,
+        TextKey::ColorPickerCopiedMessage,
+    }};
+    for (const TextKey key : p3Keys) {
+        const auto en = lookupText(key, ResolvedLanguage::English);
+        const auto zh = lookupText(key, ResolvedLanguage::SimplifiedChinese);
+        ok &= expect(!en.empty() && !zh.empty() && containsNonAscii(zh),
+                     "Every P3 Color Picker TextKey must have non-empty EN and Simplified Chinese strings");
+    }
+
+    const std::string copiedEn = formatText(
+        lookupText(TextKey::ColorPickerCopiedMessage, ResolvedLanguage::English), {"#2563EB"});
+    ok &= expect(copiedEn == "Copied #2563EB to clipboard.",
+                 "EN ColorPickerCopiedMessage must substitute %1 cleanly");
+
+    const std::string copiedZh = formatText(
+        lookupText(TextKey::ColorPickerCopiedMessage, ResolvedLanguage::SimplifiedChinese),
+        {"37, 99, 235"});
+    ok &= expect(copiedZh.find("37, 99, 235") != std::string::npos &&
+                     copiedZh.find("%1") == std::string::npos,
+                 "ZH ColorPickerCopiedMessage must substitute %1 cleanly");
+
+    // GuidePage1BodyHtml must preserve exact %1..%5 placeholders in both languages
+    const auto g1En = countPlaceholders(lookupText(TextKey::GuidePage1BodyHtml, ResolvedLanguage::English));
+    const auto g1Zh = countPlaceholders(
+        lookupText(TextKey::GuidePage1BodyHtml, ResolvedLanguage::SimplifiedChinese));
+    ok &= expect(g1En == g1Zh && g1En[0] == 1 && g1En[1] == 1 && g1En[2] == 1 && g1En[3] == 1 &&
+                     g1En[4] == 1,
+                 "GuidePage1BodyHtml must keep exact %1..%5 placeholder parity in EN and ZH");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -759,6 +802,7 @@ int main(int argc, char* argv[]) {
     ok &= testTrayTooltipFormatting();
     ok &= testFormatTextSinglePassAndLocalizedValidators();
     ok &= testAppSettingsLanguagePersistence();
+    ok &= testColorPickerI18nEntries();
 
     if (!ok) {
         return EXIT_FAILURE;

@@ -3,6 +3,7 @@
 #include "core/annotation/AnnotationDocument.h"
 #include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
+#include "core/annotation/ColorUtils.h"
 #include "core/capture/CaptureSession.h"
 #include "core/capture/GeometryTypes.h"
 #include "ui/MosaicCache.h"
@@ -115,6 +116,22 @@ public:
     void showWheelThicknessIndicator(const WheelThicknessIndicator& indicator);
     void clearWheelThicknessIndicator();
 
+    // Shared overlay-only 11x11 physical-pixel magnifier (never exported).
+    struct MagnifierState {
+        bool visible = false;
+        core::PhysicalPoint cursorGlobalPhys{};
+        core::ColorCopyFormat copyFormat = core::ColorCopyFormat::Hex;
+        QString hintText;
+
+        [[nodiscard]] bool operator==(const MagnifierState&) const = default;
+    };
+    void setMagnifierState(const MagnifierState& state);
+    void clearMagnifier();
+    [[nodiscard]] bool hasMagnifier() const noexcept { return magnifier_.visible; }
+    void setStandaloneColorPickerMode(bool enabled);
+    [[nodiscard]] std::optional<core::RgbaColor> samplePixelAtGlobalPhysical(
+        core::PhysicalPoint globalPhys) const noexcept;
+
     // Inline plain-text editing
     void beginInlineText(core::PhysicalPoint globalClickPos,
                          const QColor& textColor,
@@ -126,6 +143,7 @@ public:
                                int fontLogicalPixelSize,
                                core::TextFormatStyle textFormat);
     void focusInlineTextEditor();
+    void setInlineTextMouseTransparent(bool transparent);
     [[nodiscard]] std::optional<core::TextAnnotation> takeCommittedInlineText();
     void cancelInlineText();
     [[nodiscard]] bool hasInlineTextEditor() const noexcept;
@@ -186,6 +204,8 @@ private:
         const WheelThicknessIndicator& indicator) const;
     [[nodiscard]] QRect computeWheelIndicatorDirtyRect(
         const WheelThicknessIndicator& indicator) const;
+    [[nodiscard]] QRect computeMagnifierCardRect(const MagnifierState& state) const;
+    [[nodiscard]] QRect computeMagnifierDirtyRect(const MagnifierState& state) const;
     [[nodiscard]] core::PhysicalPoint localEventToGlobalPhysical(const QPointF& localPos) const;
     void drawPhysicalRegion(QPainter& painter,
                             const QPixmap& source,
@@ -194,6 +214,7 @@ private:
     void drawEraserHoverHighlight(QPainter& painter, const core::AnnotationItem& item) const;
     void drawEraserCursor(QPainter& painter) const;
     void drawWheelThicknessIndicator(QPainter& painter) const;
+    void drawMagnifier(QPainter& painter) const;
 
     core::MonitorDescriptor monitor_;
     platform::IPinWindowHelper* windowHelper_ = nullptr;
@@ -227,6 +248,8 @@ private:
     QString historyBadgeText_;
     WheelThicknessIndicator wheelIndicator_;
     QTimer wheelIndicatorTimer_;
+    MagnifierState magnifier_;
+    bool standaloneColorPickerMode_ = false;
     bool firstPaintReported_ = false;
 };
 

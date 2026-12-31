@@ -26,6 +26,7 @@
 #include "ui/TranslationUiHelper.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDateTime>
@@ -89,6 +90,9 @@ CaptureController::CaptureController(core::AppSettings& settings,
         if (session_.isActive() && historyNav_.isViewingHistory()) {
             updateHistoryBadgeToOverlays();
         }
+        if (session_.isActive() && isColorMagnifierActive()) {
+            updateMagnifierAtCursor(capturer_.currentCursorPhysicalPos());
+        }
     });
 }
 
@@ -102,6 +106,7 @@ void CaptureController::loadAnnotationPreferences() {
         annotationColor_ = savedColor;
     }
     recentCustomColors_ = settings_.recentCustomAnnotationColors();
+    colorPickerFormat_ = settings_.colorPickerFormat();
     strokeWidthLogical_ = settings_.annotationStrokeWidth();
     arrowLinePreset_ = settings_.annotationArrowLinePreset();
     textFormat_ = settings_.annotationTextFormat();
@@ -169,6 +174,19 @@ void CaptureController::startCaptureFromTrayMenu() {
     });
 }
 
+void CaptureController::startColorPickerFromTray() {
+    if (session_.isActive() || trayDelayPending_) {
+        return;
+    }
+    trayDelayPending_ = true;
+    QTimer::singleShot(kTrayMenuDismissDelayMs, this, [this]() {
+        trayDelayPending_ = false;
+        if (!session_.isActive()) {
+            beginCaptureNow(Clock::now(), TriggerSource::ColorPickerTray);
+        }
+    });
+}
+
 void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSource source) {
     if (!session_.beginCapture()) {
         return;
@@ -177,6 +195,11 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     cancelPendingSubElementScan();
     loadAnnotationPreferences();
     loadCaptureShortcuts();
+    standaloneColorPickerActive_ = (source == TriggerSource::ColorPickerTray);
+    eyedropperActive_ = false;
+    eyedropperHadInlineText_ = false;
+    eyedropperHadOcrPanel_ = false;
+    suppressNextLeftRelease_ = false;
     forwardingToInlineText_ = false;
     annotationDoc_.clear();
     commandStack_.clear();
@@ -234,20 +257,29 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     }
 
     // Single top-level window snapshot at capture entry BEFORE overlays are created/shown.
-    const auto snapStart = Clock::now();
-    std::vector<core::WindowCandidate> windowCandidates =
-        windowDetector_.snapshotVisibleWindows(descriptors);
-    const auto snapDone = Clock::now();
-    lastWindowSnapshotDurationMs_ =
-        std::chrono::duration<double, std::milli>(snapDone - snapStart).count();
-    lastWindowCandidateCount_ = windowCandidates.size();
+    // Skipped completely in standalone Color Picker mode for instant zero-overhead startup.
+    std::vector<core::WindowCandidate> windowCandidates;
+    if (!standaloneColorPickerActive_) {
+        const auto snapStart = Clock::now();
+        windowCandidates = windowDetector_.snapshotVisibleWindows(descriptors);
+        const auto snapDone = Clock::now();
+        lastWindowSnapshotDurationMs_ =
+            std::chrono::duration<double, std::milli>(snapDone - snapStart).count();
+        lastWindowCandidateCount_ = windowCandidates.size();
+    } else {
+        lastWindowSnapshotDurationMs_ = 0.0;
+        lastWindowCandidateCount_ = 0;
+    }
 
     if (!session_.onMonitorsCaptured(std::move(descriptors))) {
         endSession();
         return;
     }
 
-    session_.setWindowCandidates(std::move(windowCandidates));
+    session_.setWindowHoverEnabled(!standaloneColorPickerActive_);
+    if (!standaloneColorPickerActive_) {
+        session_.setWindowCandidates(std::move(windowCandidates));
+    }
 
     if (qApp != nullptr && !appFilterInstalled_) {
         qApp->installEventFilter(this);
@@ -255,8 +287,10 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
     }
 
     const core::PhysicalPoint cursorPos = capturer_.currentCursorPhysicalPos();
-    // Zero-wiggle initial hover: highlight window under cursor before first overlay paint.
-    session_.updateHoverWindow(cursorPos);
+    if (!standaloneColorPickerActive_) {
+        // Zero-wiggle initial hover: highlight window under cursor before first overlay paint.
+        session_.updateHoverWindow(cursorPos);
+    }
     const core::MonitorDescriptor* cursorMonitor = session_.monitorAt(cursorPos);
 
     CaptureOverlayWidget* focusTarget = nullptr;
@@ -303,6 +337,11 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
                 this,
                 &CaptureController::onFirstOverlayPainted);
 
+        if (standaloneColorPickerActive_) {
+            overlay->setStandaloneColorPickerMode(true);
+            overlay->setCursor(Qt::CrossCursor);
+        }
+
         overlays_.push_back(overlay);
         if (cursorMonitor != nullptr &&
             captured.descriptor.id == cursorMonitor->id &&
@@ -317,150 +356,156 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
         focusTarget = overlays_.front();
     }
 
-    tooltip_ = new ActionTooltip();
-    tooltip_->hide();
+    if (!standaloneColorPickerActive_) {
+        tooltip_ = new ActionTooltip();
+        tooltip_->hide();
 
-    actionBar_ = new CaptureActionBar(localization_, tooltip_.data());
-    connect(actionBar_,
-            &CaptureActionBar::activeToolChanged,
-            this,
-            &CaptureController::setActiveTool);
-    connect(actionBar_, &CaptureActionBar::undoRequested, this, &CaptureController::performUndo);
-    connect(actionBar_, &CaptureActionBar::redoRequested, this, &CaptureController::performRedo);
-    connect(actionBar_, &CaptureActionBar::pinRequested, this, &CaptureController::commitPin);
-    connect(actionBar_, &CaptureActionBar::ocrRequested, this, &CaptureController::commitOcr);
-    connect(actionBar_,
-            &CaptureActionBar::scrollCaptureRequested,
-            this,
-            &CaptureController::commitScrollCapture);
-    connect(actionBar_, &CaptureActionBar::copyRequested, this, &CaptureController::commitCopy);
-    connect(actionBar_,
-            &CaptureActionBar::copyAsFileRequested,
-            this,
-            &CaptureController::commitCopyAsFile);
-    connect(actionBar_, &CaptureActionBar::saveRequested, this, &CaptureController::commitSave);
-    connect(actionBar_, &CaptureActionBar::cancelRequested, this, &CaptureController::endSession);
-    actionBar_->hide();
+        actionBar_ = new CaptureActionBar(localization_, tooltip_.data());
+        connect(actionBar_,
+                &CaptureActionBar::activeToolChanged,
+                this,
+                &CaptureController::setActiveTool);
+        connect(actionBar_, &CaptureActionBar::undoRequested, this, &CaptureController::performUndo);
+        connect(actionBar_, &CaptureActionBar::redoRequested, this, &CaptureController::performRedo);
+        connect(actionBar_, &CaptureActionBar::pinRequested, this, &CaptureController::commitPin);
+        connect(actionBar_, &CaptureActionBar::ocrRequested, this, &CaptureController::commitOcr);
+        connect(actionBar_,
+                &CaptureActionBar::scrollCaptureRequested,
+                this,
+                &CaptureController::commitScrollCapture);
+        connect(actionBar_, &CaptureActionBar::copyRequested, this, &CaptureController::commitCopy);
+        connect(actionBar_,
+                &CaptureActionBar::copyAsFileRequested,
+                this,
+                &CaptureController::commitCopyAsFile);
+        connect(actionBar_, &CaptureActionBar::saveRequested, this, &CaptureController::commitSave);
+        connect(actionBar_, &CaptureActionBar::cancelRequested, this, &CaptureController::endSession);
+        actionBar_->hide();
 
-    styleBar_ = new AnnotationStyleBar(localization_, tooltip_.data());
-    styleBar_->setSelectedColor(annotationColor_);
-    styleBar_->setRecentCustomColors(recentCustomColors_);
-    styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
-    styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
-    styleBar_->setSelectedTextFormat(textFormat_);
-    styleBar_->setSelectedFontSize(fontSizeLogical_);
-    styleBar_->setSelectedMosaicShape(mosaicShape_);
-    styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
-    styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
-    styleBar_->setSelectedEraserWidth(eraserWidthLogical_);
+        styleBar_ = new AnnotationStyleBar(localization_, tooltip_.data());
+        styleBar_->setSelectedColor(annotationColor_);
+        styleBar_->setRecentCustomColors(recentCustomColors_);
+        styleBar_->setSelectedStrokeWidth(strokeWidthLogical_);
+        styleBar_->setSelectedArrowLinePreset(arrowLinePreset_);
+        styleBar_->setSelectedTextFormat(textFormat_);
+        styleBar_->setSelectedFontSize(fontSizeLogical_);
+        styleBar_->setSelectedMosaicShape(mosaicShape_);
+        styleBar_->setSelectedMosaicBlockSize(mosaicBlockSizePx_);
+        styleBar_->setSelectedMosaicBrushWidth(mosaicBrushWidthLogical_);
+        styleBar_->setSelectedEraserWidth(eraserWidthLogical_);
 
-    connect(styleBar_,
-            &AnnotationStyleBar::colorPreviewChanged,
-            this,
-            &CaptureController::applyColorPreview);
-    connect(styleBar_,
-            &AnnotationStyleBar::colorSelected,
-            this,
-            &CaptureController::applyColorCommit);
-    connect(styleBar_,
-            &AnnotationStyleBar::hexInputFinished,
-            this,
-            &CaptureController::restoreFocusAfterStyleInput);
-    connect(styleBar_, &AnnotationStyleBar::strokeWidthSelected, this, [this](int widthPx) {
-        strokeWidthLogical_ = widthPx;
-        settings_.setAnnotationStrokeWidth(widthPx);
-        if (hasActiveInlineText()) {
-            return;
-        }
-        if (selectedAnnotationIndex_.has_value()) {
-            applyStyleToSelectedAnnotation(std::nullopt, widthPx, std::nullopt);
-        }
-    });
-    connect(styleBar_,
-            &AnnotationStyleBar::arrowLinePresetSelected,
-            this,
-            [this](core::ArrowLinePreset preset) {
-                arrowLinePreset_ = preset;
-                settings_.setAnnotationArrowLinePreset(preset);
-                if (hasActiveInlineText()) {
-                    return;
-                }
-                if (selectedAnnotationIndex_.has_value()) {
-                    applyStyleToSelectedAnnotation(
-                        std::nullopt, std::nullopt, std::nullopt, preset);
-                }
-            });
-    connect(styleBar_,
-            &AnnotationStyleBar::textFormatChanged,
-            this,
-            [this](core::TextFormatStyle format) {
-                textFormat_ = format;
-                settings_.setAnnotationTextFormat(format);
-                if (hasActiveInlineText()) {
-                    for (auto& overlay : overlays_) {
-                        if (overlay && overlay->hasInlineTextEditor()) {
-                            overlay->updateInlineTextStyle(
-                                annotationColor_, fontSizeLogical_, textFormat_);
-                            overlay->focusInlineTextEditor();
-                        }
-                    }
-                    return;
-                }
-                if (selectedAnnotationIndex_.has_value()) {
-                    applyStyleToSelectedAnnotation(
-                        std::nullopt, std::nullopt, std::nullopt, std::nullopt, format);
-                }
-            });
-    connect(styleBar_, &AnnotationStyleBar::fontSizeSelected, this, [this](int sizePx) {
-        fontSizeLogical_ = core::clampAnnotationFontSize(sizePx);
-        settings_.setAnnotationFontSize(fontSizeLogical_);
-        // Safeguard 1: prioritize active InlineTextEditor before mutating committed item.
-        if (hasActiveInlineText()) {
-            for (auto& overlay : overlays_) {
-                if (overlay && overlay->hasInlineTextEditor()) {
-                    overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
-                    overlay->focusInlineTextEditor();
-                }
+        connect(styleBar_,
+                &AnnotationStyleBar::colorPreviewChanged,
+                this,
+                &CaptureController::applyColorPreview);
+        connect(styleBar_,
+                &AnnotationStyleBar::colorSelected,
+                this,
+                &CaptureController::applyColorCommit);
+        connect(styleBar_,
+                &AnnotationStyleBar::hexInputFinished,
+                this,
+                &CaptureController::restoreFocusAfterStyleInput);
+        connect(styleBar_,
+                &AnnotationStyleBar::eyedropperRequested,
+                this,
+                &CaptureController::beginEyedropperMode);
+        connect(styleBar_, &AnnotationStyleBar::strokeWidthSelected, this, [this](int widthPx) {
+            strokeWidthLogical_ = widthPx;
+            settings_.setAnnotationStrokeWidth(widthPx);
+            if (hasActiveInlineText()) {
+                return;
             }
-            return;
-        }
-        if (selectedAnnotationIndex_.has_value()) {
-            applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, fontSizeLogical_);
-        }
-    });
-    connect(styleBar_,
-            &AnnotationStyleBar::numericInputFinished,
-            this,
-            &CaptureController::restoreFocusAfterStyleInput);
-    connect(styleBar_,
-            &AnnotationStyleBar::mosaicShapeSelected,
-            this,
-            [this](core::MosaicShape shape) {
-                mosaicShape_ = shape;
-                settings_.setAnnotationMosaicShape(shape == core::MosaicShape::Rect
-                                                       ? QStringLiteral("rect")
-                                                       : QStringLiteral("brush"));
-                updateActionBarPosition();
-            });
-    connect(styleBar_, &AnnotationStyleBar::mosaicBlockSizeSelected, this, [this](int blockPx) {
-        mosaicBlockSizePx_ = blockPx;
-        settings_.setAnnotationMosaicBlockSize(blockPx);
-    });
-    connect(styleBar_, &AnnotationStyleBar::mosaicBrushWidthSelected, this, [this](int brushPx) {
-        mosaicBrushWidthLogical_ = brushPx;
-        settings_.setAnnotationMosaicBrushWidth(brushPx);
-    });
-    connect(styleBar_, &AnnotationStyleBar::eraserWidthSelected, this, [this](int eraserPx) {
-        eraserWidthLogical_ = core::clampEraserDiameter(eraserPx);
-        settings_.setAnnotationEraserWidth(eraserWidthLogical_);
-        if (session_.isActive() && activeTool_ == core::AnnotationTool::Eraser) {
-            updateEraserVisuals(capturer_.currentCursorPhysicalPos());
-        }
-    });
-    styleBar_->hide();
+            if (selectedAnnotationIndex_.has_value()) {
+                applyStyleToSelectedAnnotation(std::nullopt, widthPx, std::nullopt);
+            }
+        });
+        connect(styleBar_,
+                &AnnotationStyleBar::arrowLinePresetSelected,
+                this,
+                [this](core::ArrowLinePreset preset) {
+                    arrowLinePreset_ = preset;
+                    settings_.setAnnotationArrowLinePreset(preset);
+                    if (hasActiveInlineText()) {
+                        return;
+                    }
+                    if (selectedAnnotationIndex_.has_value()) {
+                        applyStyleToSelectedAnnotation(
+                            std::nullopt, std::nullopt, std::nullopt, preset);
+                    }
+                });
+        connect(styleBar_,
+                &AnnotationStyleBar::textFormatChanged,
+                this,
+                [this](core::TextFormatStyle format) {
+                    textFormat_ = format;
+                    settings_.setAnnotationTextFormat(format);
+                    if (hasActiveInlineText()) {
+                        for (auto& overlay : overlays_) {
+                            if (overlay && overlay->hasInlineTextEditor()) {
+                                overlay->updateInlineTextStyle(
+                                    annotationColor_, fontSizeLogical_, textFormat_);
+                                overlay->focusInlineTextEditor();
+                            }
+                        }
+                        return;
+                    }
+                    if (selectedAnnotationIndex_.has_value()) {
+                        applyStyleToSelectedAnnotation(
+                            std::nullopt, std::nullopt, std::nullopt, std::nullopt, format);
+                    }
+                });
+        connect(styleBar_, &AnnotationStyleBar::fontSizeSelected, this, [this](int sizePx) {
+            fontSizeLogical_ = core::clampAnnotationFontSize(sizePx);
+            settings_.setAnnotationFontSize(fontSizeLogical_);
+            // Safeguard 1: prioritize active InlineTextEditor before mutating committed item.
+            if (hasActiveInlineText()) {
+                for (auto& overlay : overlays_) {
+                    if (overlay && overlay->hasInlineTextEditor()) {
+                        overlay->updateInlineTextStyle(annotationColor_, fontSizeLogical_, textFormat_);
+                        overlay->focusInlineTextEditor();
+                    }
+                }
+                return;
+            }
+            if (selectedAnnotationIndex_.has_value()) {
+                applyStyleToSelectedAnnotation(std::nullopt, std::nullopt, fontSizeLogical_);
+            }
+        });
+        connect(styleBar_,
+                &AnnotationStyleBar::numericInputFinished,
+                this,
+                &CaptureController::restoreFocusAfterStyleInput);
+        connect(styleBar_,
+                &AnnotationStyleBar::mosaicShapeSelected,
+                this,
+                [this](core::MosaicShape shape) {
+                    mosaicShape_ = shape;
+                    settings_.setAnnotationMosaicShape(shape == core::MosaicShape::Rect
+                                                           ? QStringLiteral("rect")
+                                                           : QStringLiteral("brush"));
+                    updateActionBarPosition();
+                });
+        connect(styleBar_, &AnnotationStyleBar::mosaicBlockSizeSelected, this, [this](int blockPx) {
+            mosaicBlockSizePx_ = blockPx;
+            settings_.setAnnotationMosaicBlockSize(blockPx);
+        });
+        connect(styleBar_, &AnnotationStyleBar::mosaicBrushWidthSelected, this, [this](int brushPx) {
+            mosaicBrushWidthLogical_ = brushPx;
+            settings_.setAnnotationMosaicBrushWidth(brushPx);
+        });
+        connect(styleBar_, &AnnotationStyleBar::eraserWidthSelected, this, [this](int eraserPx) {
+            eraserWidthLogical_ = core::clampEraserDiameter(eraserPx);
+            settings_.setAnnotationEraserWidth(eraserWidthLogical_);
+            if (session_.isActive() && activeTool_ == core::AnnotationTool::Eraser) {
+                updateEraserVisuals(capturer_.currentCursorPhysicalPos());
+            }
+        });
+        styleBar_->hide();
 
-    // Apply initial hovered-window visual before showing so frame 1 highlights immediately.
-    syncSelectionAndHoverToOverlays();
+        // Apply initial hovered-window visual before showing so frame 1 highlights immediately.
+        syncSelectionAndHoverToOverlays();
+    }
 
     for (auto& overlay : overlays_) {
         if (overlay) {
@@ -475,6 +520,9 @@ void CaptureController::beginCaptureNow(Clock::time_point triggerTime, TriggerSo
             overlay->enforceExactPhysicalBounds();
         }
     }
+
+    // Show the 11x11 pixel magnifier immediately on frame 1 (zero mouse wiggle required).
+    updateMagnifierAtCursor(cursorPos);
 
     if (focusTarget != nullptr) {
         focusTarget->raise();
@@ -493,6 +541,11 @@ void CaptureController::endSession() {
         qApp->removeEventFilter(this);
         appFilterInstalled_ = false;
     }
+    standaloneColorPickerActive_ = false;
+    eyedropperActive_ = false;
+    eyedropperHadInlineText_ = false;
+    eyedropperHadOcrPanel_ = false;
+    suppressNextLeftRelease_ = false;
     forwardingToInlineText_ = false;
 
     isDrawingAnnotation_ = false;
@@ -745,6 +798,7 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             .hasActiveStyleBarHexInput = hasHexInput,
             .hasActiveOcrPanel = hasOcrPanel,
             .hasActiveOcrPanelPopup = hasOcrPanel && ocrPanel_->hasOpenComboPopup(),
+            .hasActiveEyedropper = eyedropperActive_,
         });
 
     switch (decision) {
@@ -781,6 +835,9 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
             styleBar_->cancelHexInput(true);
         }
         return true;
+    case core::CaptureKeyRouteDecision::CancelEyedropper:
+        exitEyedropperMode(false, std::nullopt);
+        return true;
     case core::CaptureKeyRouteDecision::CloseOcrPanel:
         closeOcrPanel(true);
         return true;
@@ -809,6 +866,52 @@ bool CaptureController::eventFilter(QObject* watched, QEvent* event) {
         return true;
     case core::CaptureKeyRouteDecision::HandleCaptureShortcuts:
         break;
+    }
+
+    const bool isBareShift =
+        (key == Qt::Key_Shift && !keyEvent->isAutoRepeat() &&
+         (cleanMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == 0);
+
+    // Workflow B: Standalone System Tray -> Color Picker mode
+    if (standaloneColorPickerActive_) {
+        if (key == Qt::Key_Escape) {
+            endSession();
+            return true;
+        }
+        if (isBareShift) {
+            toggleColorPickerFormat();
+            return true;
+        }
+        if (key == Qt::Key_C && cleanMods == Qt::NoModifier) {
+            commitColorPickToClipboard(capturer_.currentCursorPhysicalPos());
+            return true;
+        }
+        return true;
+    }
+
+    // Workflow C: Screen Eyedropper mode (Shift toggles format; Esc already handled above)
+    if (eyedropperActive_) {
+        if (key == Qt::Key_Escape) {
+            exitEyedropperMode(false, std::nullopt);
+            return true;
+        }
+        if (isBareShift) {
+            toggleColorPickerFormat();
+            return true;
+        }
+        return true;
+    }
+
+    // Workflow A: Built-in F1 Capture pixel magnifier shortcuts during Live Selecting
+    if (isColorMagnifierActive()) {
+        if (isBareShift) {
+            toggleColorPickerFormat();
+            return true;
+        }
+        if (key == Qt::Key_C && cleanMods == Qt::NoModifier) {
+            commitColorPickToClipboard(capturer_.currentCursorPhysicalPos());
+            return true;
+        }
     }
 
     if (key == Qt::Key_Escape) {
@@ -1642,6 +1745,211 @@ void CaptureController::restoreFocusAfterStyleInput() {
     }
 }
 
+bool CaptureController::isColorMagnifierActive() const noexcept {
+    if (!session_.isActive()) {
+        return false;
+    }
+    if (standaloneColorPickerActive_ || eyedropperActive_) {
+        return true;
+    }
+    return session_.state() == core::CaptureState::Selecting && !historyNav_.isViewingHistory();
+}
+
+QString CaptureController::currentMagnifierHintText() const {
+    if (standaloneColorPickerActive_) {
+        return localization_.tr(core::TextKey::ColorPickerHintStandalone);
+    }
+    if (eyedropperActive_) {
+        return localization_.tr(core::TextKey::ColorPickerHintEyedropper);
+    }
+    return localization_.tr(core::TextKey::ColorPickerHintCapture);
+}
+
+void CaptureController::updateMagnifierAtCursor(core::PhysicalPoint globalPos) {
+    if (!isColorMagnifierActive()) {
+        clearMagnifierOnOverlays();
+        return;
+    }
+
+    CaptureOverlayWidget* target = overlayContaining(globalPos);
+    const QString hintText = currentMagnifierHintText();
+    for (auto& overlay : overlays_) {
+        if (!overlay) {
+            continue;
+        }
+        if (overlay.data() == target) {
+            overlay->setMagnifierState(CaptureOverlayWidget::MagnifierState{
+                .visible = true,
+                .cursorGlobalPhys = globalPos,
+                .copyFormat = colorPickerFormat_,
+                .hintText = hintText,
+            });
+        } else if (overlay->hasMagnifier()) {
+            overlay->clearMagnifier();
+        }
+    }
+}
+
+void CaptureController::clearMagnifierOnOverlays() {
+    for (auto& overlay : overlays_) {
+        if (overlay && overlay->hasMagnifier()) {
+            overlay->clearMagnifier();
+        }
+    }
+}
+
+void CaptureController::toggleColorPickerFormat() {
+    colorPickerFormat_ = core::toggleColorCopyFormat(colorPickerFormat_);
+    settings_.setColorPickerFormat(colorPickerFormat_);
+    updateMagnifierAtCursor(capturer_.currentCursorPhysicalPos());
+}
+
+void CaptureController::commitColorPickToClipboard(core::PhysicalPoint globalPos) {
+    std::optional<core::RgbaColor> sampled;
+    if (const CaptureOverlayWidget* target = overlayContaining(globalPos)) {
+        sampled = target->samplePixelAtGlobalPhysical(globalPos);
+    }
+    if (!sampled.has_value()) {
+        return;
+    }
+
+    const std::string formatted = core::formatColorForCopy(*sampled, colorPickerFormat_);
+    const QString colorText =
+        QString::fromLatin1(formatted.data(), static_cast<qsizetype>(formatted.size()));
+
+    // Free all capture overlays & buffers immediately (does not write to capture history).
+    endSession();
+
+    // Advance clipboard generation so any slower in-flight Copy as File job cannot overwrite.
+    (void)ClipboardFileHelper::advanceClipboardGeneration();
+    if (QClipboard* cb = QGuiApplication::clipboard()) {
+        cb->setText(colorText);
+    }
+
+    emit statusNotification(
+        localization_.tr(core::TextKey::ColorPickerCopiedTitle),
+        localization_.tr(core::TextKey::ColorPickerCopiedMessage).arg(colorText),
+        false);
+}
+
+void CaptureController::beginEyedropperMode() {
+    if (!session_.isActive() || standaloneColorPickerActive_ || eyedropperActive_ ||
+        session_.state() != core::CaptureState::Adjusting || !session_.hasSelection()) {
+        return;
+    }
+
+    if (isEditingAnnotation_) {
+        cancelActiveAnnotationEdit();
+    }
+    if (isErasing_) {
+        cancelActiveErase();
+    }
+    if (isDrawingAnnotation_) {
+        cancelActiveStroke();
+    }
+    if (styleBar_) {
+        if (styleBar_->isNumericInputOpen()) {
+            styleBar_->commitNumericInput();
+        }
+        if (styleBar_->isHexInputOpen()) {
+            styleBar_->commitHexInput(false);
+        }
+        if (styleBar_->hasOpenPopup()) {
+            styleBar_->closeActivePopup();
+        }
+    }
+    if (tooltip_) {
+        tooltip_->dismissImmediately();
+    }
+    clearAllWheelIndicators();
+    clearEraserVisualsOnOverlays();
+
+    eyedropperHadInlineText_ = hasActiveInlineText();
+    eyedropperHadOcrPanel_ = (ocrPanel_ && ocrPanel_->isVisible());
+    eyedropperActive_ = true;
+
+    if (actionBar_) {
+        actionBar_->hide();
+    }
+    if (styleBar_) {
+        styleBar_->hide();
+    }
+    if (eyedropperHadOcrPanel_ && ocrPanel_) {
+        ocrPanel_->hide();
+    }
+
+    CaptureOverlayWidget* focusTarget = activeInlineTextOverlay();
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->setInlineTextMouseTransparent(true);
+            overlay->setCursor(Qt::CrossCursor);
+        }
+    }
+    if (focusTarget == nullptr) {
+        focusTarget = overlayContaining(capturer_.currentCursorPhysicalPos());
+    }
+    if (focusTarget == nullptr) {
+        focusTarget = badgeOwnerForRect(session_.selection());
+    }
+    if (focusTarget != nullptr) {
+        focusTarget->activateWindow();
+        focusTarget->setFocus(Qt::OtherFocusReason);
+    }
+
+    updateMagnifierAtCursor(capturer_.currentCursorPhysicalPos());
+}
+
+void CaptureController::exitEyedropperMode(bool applyPickedColor,
+                                           std::optional<QColor> pickedColor) {
+    if (!eyedropperActive_) {
+        return;
+    }
+
+    const bool restoreInlineText = eyedropperHadInlineText_;
+    const bool restoreOcrPanel = eyedropperHadOcrPanel_;
+    eyedropperActive_ = false;
+    eyedropperHadInlineText_ = false;
+    eyedropperHadOcrPanel_ = false;
+
+    clearMagnifierOnOverlays();
+    for (auto& overlay : overlays_) {
+        if (overlay) {
+            overlay->setInlineTextMouseTransparent(false);
+        }
+    }
+
+    if (applyPickedColor && pickedColor.has_value()) {
+        applyColorCommit(*pickedColor);
+    }
+
+    updateActionBarPosition();
+
+    if (restoreOcrPanel && ocrPanel_) {
+        ocrPanel_->show();
+        repositionOcrPanel();
+    }
+
+    if (restoreInlineText && activeInlineTextOverlay() != nullptr) {
+        activeInlineTextOverlay()->focusInlineTextEditor();
+        if (actionBar_ && actionBar_->isVisible()) {
+            actionBar_->raise();
+        }
+        if (styleBar_ && styleBar_->isVisible()) {
+            styleBar_->raise();
+        }
+    } else if (restoreOcrPanel) {
+        restoreFocusToActiveOverlay();
+        if (actionBar_ && actionBar_->isVisible()) {
+            actionBar_->raise();
+        }
+        if (styleBar_ && styleBar_->isVisible()) {
+            styleBar_->raise();
+        }
+    } else {
+        refreshHoverCursors(capturer_.currentCursorPhysicalPos());
+    }
+}
+
 std::uint64_t CaptureController::nextOrActiveWheelCoalesceKey(std::size_t targetIndex) {
     const auto now = Clock::now();
     const auto elapsedMs =
@@ -1684,7 +1992,8 @@ void CaptureController::onOverlayWheel(CaptureOverlayWidget* sourceOverlay,
     if (handled != nullptr) {
         *handled = false;
     }
-    if (!session_.isActive() || sourceOverlay == nullptr) {
+    if (!session_.isActive() || sourceOverlay == nullptr ||
+        standaloneColorPickerActive_ || eyedropperActive_) {
         return;
     }
 
@@ -2001,6 +2310,12 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
         styleBar_->closePresetPopup();
     }
 
+    eyedropperActive_ = false;
+    eyedropperHadInlineText_ = false;
+    eyedropperHadOcrPanel_ = false;
+    suppressNextLeftRelease_ = false;
+    clearMagnifierOnOverlays();
+
     isDrawingAnnotation_ = false;
     activePreviewItem_.reset();
     isErasing_ = false;
@@ -2064,6 +2379,7 @@ bool CaptureController::switchToHistorySlot(std::uint64_t targetEntryId) {
         }
         session_.updateHoverWindow(cursorPos);
         requestSubElementsForHoveredWindowIfNeeded(cursorPos);
+        updateMagnifierAtCursor(cursorPos);
     }
 
     syncOverlays();
@@ -2714,6 +3030,32 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
     }
     clearAllWheelIndicators();
 
+    if (standaloneColorPickerActive_) {
+        if (button == Qt::LeftButton) {
+            commitColorPickToClipboard(capturer_.currentCursorPhysicalPos());
+        } else if (button == Qt::RightButton) {
+            endSession();
+        }
+        return;
+    }
+
+    if (eyedropperActive_) {
+        if (button == Qt::LeftButton) {
+            const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
+            std::optional<QColor> picked;
+            if (const CaptureOverlayWidget* target = overlayContaining(globalPos)) {
+                if (const auto sampled = target->samplePixelAtGlobalPhysical(globalPos)) {
+                    picked = QColor(sampled->r, sampled->g, sampled->b);
+                }
+            }
+            suppressNextLeftRelease_ = true;
+            exitEyedropperMode(picked.has_value(), picked);
+        } else if (button == Qt::RightButton) {
+            exitEyedropperMode(false, std::nullopt);
+        }
+        return;
+    }
+
     if (button == Qt::RightButton) {
         // Progressive back-out:
         // 1. Mid-drag annotation edit -> cancel edit & restore original item
@@ -2761,6 +3103,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
                 session_.updateHoverWindow(cursorPos);
                 syncSelectionAndHoverToOverlays();
                 requestSubElementsForHoveredWindowIfNeeded(cursorPos);
+                updateMagnifierAtCursor(cursorPos);
             } else {
                 syncOverlays();
                 updateActionBarPosition();
@@ -2802,6 +3145,7 @@ void CaptureController::onPointerPressed(core::PhysicalPoint fallbackPos,
                     overlay->setHoverHandle(core::ResizeHandle::None);
                 }
             }
+            updateMagnifierAtCursor(cursorPos);
         } else {
             endSession();
         }
@@ -3007,6 +3351,11 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
 
     const core::PhysicalPoint globalPos = capturer_.currentCursorPhysicalPos();
 
+    if (standaloneColorPickerActive_ || eyedropperActive_) {
+        updateMagnifierAtCursor(globalPos);
+        return;
+    }
+
     if (isEditingAnnotation_ && editingOriginalItem_.has_value()) {
         const int dx = globalPos.x - editingDragStart_.x;
         const int dy = globalPos.y - editingDragStart_.y;
@@ -3106,6 +3455,9 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
         if (!annotationDoc_.empty()) {
             syncCommittedAnnotationsToOverlays();
         }
+        if (isColorMagnifierActive()) {
+            updateMagnifierAtCursor(globalPos);
+        }
         return;
     }
 
@@ -3114,6 +3466,9 @@ void CaptureController::onPointerMoved(core::PhysicalPoint fallbackPos) {
             syncSelectionAndHoverToOverlays();
         }
         requestSubElementsForHoveredWindowIfNeeded(globalPos);
+        if (isColorMagnifierActive()) {
+            updateMagnifierAtCursor(globalPos);
+        }
         return;
     }
 
@@ -3126,6 +3481,15 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
                                           Qt::MouseButton button) {
     (void)fallbackPos;
     if (!session_.isActive() || button != Qt::LeftButton) {
+        return;
+    }
+
+    if (suppressNextLeftRelease_) {
+        suppressNextLeftRelease_ = false;
+        return;
+    }
+
+    if (standaloneColorPickerActive_ || eyedropperActive_) {
         return;
     }
 
@@ -3204,8 +3568,10 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
     if (session_.state() == core::CaptureState::Selecting) {
         session_.updateHoverWindow(globalPos);
         requestSubElementsForHoveredWindowIfNeeded(globalPos);
+        updateMagnifierAtCursor(globalPos);
     } else {
         cancelPendingSubElementScan();
+        clearMagnifierOnOverlays();
     }
     syncOverlays();
     if (historyNav_.isViewingHistory()) {
@@ -3218,7 +3584,8 @@ void CaptureController::onPointerReleased(core::PhysicalPoint fallbackPos,
 void CaptureController::onPointerDoubleClicked(core::PhysicalPoint fallbackPos,
                                                Qt::MouseButton button) {
     (void)fallbackPos;
-    if (!session_.isActive() || button != Qt::LeftButton ||
+    if (!session_.isActive() || standaloneColorPickerActive_ || eyedropperActive_ ||
+        button != Qt::LeftButton ||
         session_.state() != core::CaptureState::Adjusting || !session_.hasSelection() ||
         hasActiveInlineText()) {
         return;
@@ -3269,6 +3636,9 @@ void CaptureController::onFirstOverlayPainted() {
 
     // The signal is emitted inside paintEvent. Even starting the lazy worker
     // should wait until that event has returned.
+    if (standaloneColorPickerActive_) {
+        return;
+    }
     QMetaObject::invokeMethod(this, [this, generation = subElementSessionGen_]() {
         if (generation == subElementSessionGen_) {
             refreshLiveHover();
@@ -3279,7 +3649,12 @@ void CaptureController::onFirstOverlayPainted() {
 void CaptureController::recordPerfSample(double captureMs,
                                          double windowSnapshotMs,
                                          double firstPaintMs) const {
-    const char* sourceTag = (triggerSource_ == TriggerSource::Hotkey) ? "hotkey" : "tray";
+    const char* sourceTag = "tray";
+    if (triggerSource_ == TriggerSource::Hotkey) {
+        sourceTag = "hotkey";
+    } else if (triggerSource_ == TriggerSource::ColorPickerTray) {
+        sourceTag = "color_picker_tray";
+    }
 
     const QString logLine =
         QStringLiteral(

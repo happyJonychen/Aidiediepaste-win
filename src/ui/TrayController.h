@@ -77,6 +77,7 @@ signals:
     void captureRequested();
     void delayedCaptureRequested(int delaySeconds);
     void cancelDelayedCaptureRequested();
+    void colorPickerRequested();
     void tryCaptureFromGuideRequested();
     void pinClipboardRequested();
     void togglePinsRequested();
@@ -123,6 +124,7 @@ private:
     QAction* delayedSubmenuCancelSeparator_ = nullptr;
     QAction* delayedSubmenuCancelAction_ = nullptr;
     QAction* cancelDelayedCaptureAction_ = nullptr;
+    QAction* colorPickerAction_ = nullptr;
     QAction* pinClipboardAction_ = nullptr;
     QAction* togglePinsAction_ = nullptr;
     QAction* closeAllPinsAction_ = nullptr;

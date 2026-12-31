@@ -41,6 +41,7 @@ enum class TextKey : std::size_t {
     TrayDelayedSeconds,
     TrayDelayedDefaultSeconds,
     TrayCancelDelayedCapture,
+    TrayColorPicker,
     TrayShowAllPins,
     TrayHideAllPins,
     TrayCloseAllPins,
@@ -77,6 +78,7 @@ enum class TextKey : std::size_t {
     CaptureReservedRedo,
     CaptureReservedOcr,
     CaptureReservedScrollCapture,
+    CaptureReservedColorPicker,
 
     // History Pill Badge
     HistoryBadgeIndexed,
@@ -307,6 +309,14 @@ enum class TextKey : std::size_t {
     StyleCustomColorActiveTooltip,
     StyleCustomColorHexTooltip,
     StyleCustomColorRecentLabel,
+    StyleCustomColorEyedropperTooltip,
+
+    // Pixel Magnifier & Color Picker
+    ColorPickerHintCapture,
+    ColorPickerHintStandalone,
+    ColorPickerHintEyedropper,
+    ColorPickerCopiedTitle,
+    ColorPickerCopiedMessage,
 
     // Capture / Save / Clipboard / Pin notifications & menus
     NotifyCaptureFailedTitle,

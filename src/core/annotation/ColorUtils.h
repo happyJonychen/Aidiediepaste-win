@@ -237,11 +237,48 @@ struct HsvColor {
     return std::nullopt;
 }
 
-// Formats decimal RGB triplet "R, G, B" (reusable by P3 Color Picker).
+// Formats decimal RGB triplet "R, G, B" (reusable by Color Picker).
 [[nodiscard]] inline std::string formatRgbColor(RgbaColor color) {
     return std::to_string(static_cast<unsigned int>(color.r)) + ", " +
            std::to_string(static_cast<unsigned int>(color.g)) + ", " +
            std::to_string(static_cast<unsigned int>(color.b));
+}
+
+enum class ColorCopyFormat {
+    Hex,
+    Rgb,
+};
+
+[[nodiscard]] constexpr ColorCopyFormat toggleColorCopyFormat(ColorCopyFormat format) noexcept {
+    return (format == ColorCopyFormat::Hex) ? ColorCopyFormat::Rgb : ColorCopyFormat::Hex;
+}
+
+[[nodiscard]] inline std::string formatColorForCopy(RgbaColor color, ColorCopyFormat format) {
+    return (format == ColorCopyFormat::Rgb) ? formatRgbColor(color) : formatHexColor(color);
+}
+
+[[nodiscard]] constexpr std::string_view colorCopyFormatToKey(ColorCopyFormat format) noexcept {
+    return (format == ColorCopyFormat::Rgb) ? "rgb" : "hex";
+}
+
+[[nodiscard]] constexpr ColorCopyFormat colorCopyFormatFromKey(std::string_view key) noexcept {
+    const auto isWs = [](char ch) noexcept {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+    while (!key.empty() && isWs(key.front())) {
+        key.remove_prefix(1);
+    }
+    while (!key.empty() && isWs(key.back())) {
+        key.remove_suffix(1);
+    }
+    const auto toLower = [](char ch) noexcept -> char {
+        return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+    };
+    if (key.size() == 3U && toLower(key[0]) == 'r' && toLower(key[1]) == 'g' &&
+        toLower(key[2]) == 'b') {
+        return ColorCopyFormat::Rgb;
+    }
+    return ColorCopyFormat::Hex;
 }
 
 // Records a custom annotation color in MRU order (skips built-in preset swatches, deduplicates by

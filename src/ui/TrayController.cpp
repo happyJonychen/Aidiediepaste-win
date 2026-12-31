@@ -123,6 +123,9 @@ bool TrayController::initialize(const core::HotkeyBindingSet& activeHotkeys) {
             this,
             &TrayController::cancelDelayedCaptureRequested);
 
+    colorPickerAction_ = trayMenu_.addAction(QString());
+    connect(colorPickerAction_, &QAction::triggered, this, &TrayController::colorPickerRequested);
+
     pinClipboardAction_ = trayMenu_.addAction(QString());
     connect(pinClipboardAction_, &QAction::triggered, this, &TrayController::pinClipboardRequested);
 
@@ -243,6 +246,9 @@ void TrayController::retranslateUi() {
     updateActionLabels();
     updateTrayTooltip();
     refreshDelayedCaptureMenu();
+    if (colorPickerAction_ != nullptr) {
+        colorPickerAction_->setText(localization_.tr(core::TextKey::TrayColorPicker));
+    }
     if (settingsAction_ != nullptr) {
         settingsAction_->setText(localization_.tr(core::TextKey::TraySettings));
     }

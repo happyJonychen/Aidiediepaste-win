@@ -1,6 +1,6 @@
 # Qt 6.12.1 & Runtime Licensing Audit (V1 Complete — Windows x64)
 
-- **Audit Date**: 2026-12-26 (V0.9.0 Release)
+- **Audit Date**: 2026-12-31 (V0.10.0 Release)
 - **Pinned Qt Kit**: Qt 6.12.1 (`msvc2022_64`, shared libraries `BUILD_SHARED_LIBS=yes`)
 - **Primary SBOM Source**: `qtbase-6.12.1.cdx.json` (CycloneDX 1.6, `qtbase@5af1a37e31a869cd6eb8a73d82e2c71a450e6634`) & `config_qtbase.summary`
 - **Distribution Channel**: Portable Windows x64 ZIP (GitHub Releases / direct download)
@@ -97,7 +97,7 @@ Derived directly from `qtbase-6.12.1.cdx.json` dependency edges for `Core`, `Gui
 | Windows CNG `BCrypt` (`bcrypt.lib`) | Windows OS System32 (`bcrypt.dll`) | Windows OS System Component | **0** | Built-in OS SHA-256 (`SHA256SUMS.txt` & Youdao `v3` signing), MD5 (Baidu Translate signing), and `BCryptGenRandom` salts |
 | Windows DPAPI (`crypt32.lib`) | Windows OS System32 (`CRYPT32.dll`) | Windows OS System Component | **0** | Built-in OS current-user `CryptProtectData` / `CryptUnprotectData` secret encryption for portable `config/settings.ini` (`dpapi:v1:<base64>`) |
 
-> **Zero New Bundled DLLs in V0.8.0 & V0.9.0**: Adding Form A Sidebar Translation, Form B In-Image Overlay Translation, Smart Hybrid Vector Eraser, and Windows DPAPI secret storage links strictly against OS-provided System32 DLLs (`CRYPT32.dll`, `WINHTTP.dll`, `bcrypt.dll`) and pure C++20 / `QPainter` code. Shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models.
+> **Zero New Bundled DLLs in V0.8.0 – V0.10.0**: Adding Form A Sidebar Translation, Form B In-Image Overlay Translation, Smart Hybrid Vector Eraser, Custom HSV Color Palette, Pixel Magnifier & Color Picker / Eyedropper, Zero-Cursor-Hijack Scrolling Capture, and Windows DPAPI secret storage links strictly against OS-provided System32 DLLs (`CRYPT32.dll`, `WINHTTP.dll`, `bcrypt.dll`) and pure C++20 / `QPainter` code. Shipped portable binaries remain strictly **13** plus **2** `ocr/*.onnx` models.
 
 ## 6. Compliance Verification Checklist
 - [x] CMake enforces `TYPE == SHARED_LIBRARY` on `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`.

@@ -204,6 +204,9 @@ std::optional<TextKey> reservedCaptureComboReasonKey(const ParsedHotkey& parsed)
     if (!parsed.valid || parsed.empty) {
         return std::nullopt;
     }
+    if (!parsed.ctrl && !parsed.alt && !parsed.shift && parsed.primaryKey == "C") {
+        return TextKey::CaptureReservedColorPicker;
+    }
     if (parsed.ctrl && !parsed.alt && !parsed.shift) {
         if (parsed.primaryKey == "C") {
             return TextKey::CaptureReservedCopyToClipboard;

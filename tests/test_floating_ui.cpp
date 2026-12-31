@@ -566,6 +566,177 @@ bool testOcrPanelKeyRouting() {
     return ok;
 }
 
+bool testMagnifierRectPlacement() {
+    bool ok = true;
+    const LogicalRect monitor{0, 0, 1920, 1080};
+    constexpr int kW = 156;
+    constexpr int kH = 202;
+    constexpr int kOff = 18;
+    constexpr int kMargin = 6;
+
+    // 1. Top-left interior -> preferred bottom-right of cursor
+    {
+        const LogicalRect r = computeMagnifierRect({100, 120}, kW, kH, monitor, kOff, kMargin);
+        ok &= expect(r.x == 118 && r.y == 138 && r.width == kW && r.height == kH,
+                     "Magnifier must place bottom-right of cursor when space is available");
+    }
+
+    // 2. Near right edge -> flips left of cursor, stays below vertically
+    {
+        const LogicalRect r = computeMagnifierRect({1900, 120}, kW, kH, monitor, kOff, kMargin);
+        ok &= expect(r.x == 1900 - kOff - kW && r.y == 138,
+                     "Magnifier must flip left near the right monitor edge");
+        ok &= expect(r.left() >= monitor.left() + kMargin && r.right() <= monitor.right() - kMargin,
+                     "Right-edge flipped magnifier must stay within monitor horizontal margins");
+    }
+
+    // 3. Near bottom edge -> stays right horizontally, flips above cursor
+    {
+        const LogicalRect r = computeMagnifierRect({100, 1060}, kW, kH, monitor, kOff, kMargin);
+        ok &= expect(r.x == 118 && r.y == 1060 - kOff - kH,
+                     "Magnifier must flip above near the bottom monitor edge");
+        ok &= expect(r.top() >= monitor.top() + kMargin && r.bottom() <= monitor.bottom() - kMargin,
+                     "Bottom-edge flipped magnifier must stay within monitor vertical margins");
+    }
+
+    // 4. Bottom-right corner -> flips BOTH left and above
+    {
+        const LogicalRect r = computeMagnifierRect({1915, 1075}, kW, kH, monitor, kOff, kMargin);
+        ok &= expect(r.right() <= 1915 && r.bottom() <= 1075,
+                     "Magnifier near bottom-right corner must flip left and above cursor");
+        ok &= expect(r.left() >= monitor.left() + kMargin && r.right() <= monitor.right() - kMargin &&
+                         r.top() >= monitor.top() + kMargin &&
+                         r.bottom() <= monitor.bottom() - kMargin,
+                     "Bottom-right corner magnifier must stay strictly inside monitor margins");
+    }
+
+    // 5. Negative-coordinate secondary monitor (left + raised above primary)
+    {
+        const LogicalRect negMon{-1920, -200, 1920, 1080};
+        const LogicalRect rTopLeft =
+            computeMagnifierRect({-1910, -190}, kW, kH, negMon, kOff, kMargin);
+        ok &= expect(rTopLeft.x == -1892 && rTopLeft.y == -172,
+                     "Negative-coordinate secondary monitor top-left placement must be exact");
+
+        const LogicalRect rBotRight =
+            computeMagnifierRect({-10, 870}, kW, kH, negMon, kOff, kMargin);
+        ok &= expect(rBotRight.left() >= negMon.left() + kMargin &&
+                         rBotRight.right() <= negMon.right() - kMargin &&
+                         rBotRight.top() >= negMon.top() + kMargin &&
+                         rBotRight.bottom() <= negMon.bottom() - kMargin,
+                     "Negative-coordinate bottom-right corner must flip & clamp inside monitor");
+    }
+
+    // 6. Tight / small viewports clamp without overflow
+    {
+        const LogicalRect tight{0, 0, 160, 206};
+        const LogicalRect rTight = computeMagnifierRect({150, 190}, kW, kH, tight, kOff, kMargin);
+        ok &= expect(rTight.left() >= tight.left() && rTight.right() <= tight.right() &&
+                         rTight.top() >= tight.top() && rTight.bottom() <= tight.bottom(),
+                     "Tight viewport must clamp magnifier strictly inside monitor bounds");
+
+        const LogicalRect tiny{10, 20, 100, 100};
+        const LogicalRect rTiny = computeMagnifierRect({50, 50}, kW, kH, tiny, kOff, kMargin);
+        ok &= expect(rTiny.x == 10 && rTiny.y == 20,
+                     "Viewport smaller than card must pin safely to monitor top-left");
+    }
+
+    return ok;
+}
+
+bool testColorPickerAndEyedropperKeyRouting() {
+    bool ok = true;
+
+    // 1. Bare C / Shift (non-Esc, non-Enter, non-Ctrl) MUST NEVER reach HandleCaptureShortcuts
+    //    while InlineTextEditor, CustomHexColorEditor, CustomFontSizeEditor, or OcrPanelWidget is active.
+    const auto inlineTyping = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = true,
+        .target = CaptureKeyEventTarget::InlineTextWidget,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+    });
+    ok &= expect(inlineTyping == CaptureKeyRouteDecision::PassToWidget,
+                 "Bare C/Shift inside InlineTextEditor must pass directly to editor");
+
+    const auto inlineOtherWin = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::OtherCaptureObject,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+    });
+    ok &= expect(inlineOtherWin != CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Bare C/Shift while InlineTextEditor is active must never trigger capture shortcuts");
+
+    const auto hexTyping = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = false,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::StyleBarHexInput,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveStyleBarHexInput = true,
+    });
+    ok &= expect(hexTyping == CaptureKeyRouteDecision::PassToWidget,
+                 "Bare C/Shift inside CustomHexColorEditor must pass directly to QLineEdit");
+
+    const auto numTyping = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = false,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::StyleBarNumericInput,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveStyleBarNumericInput = true,
+    });
+    ok &= expect(numTyping == CaptureKeyRouteDecision::PassToWidget,
+                 "Bare C/Shift inside CustomFontSizeEditor must pass directly to QLineEdit");
+
+    const auto ocrTyping = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = false,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::OcrPanelWidget,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveOcrPanel = true,
+    });
+    ok &= expect(ocrTyping == CaptureKeyRouteDecision::PassToWidget,
+                 "Keys inside CaptureOcrPanel must pass directly to OCR panel widget");
+
+    // 2. Active Eyedropper mode: Esc cancels ONLY Eyedropper even when InlineTextEditor or
+    //    CaptureOcrPanel remain open in the background; Shift/other keys route to controller.
+    const auto eyeEscWithInline = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::InlineTextHostWindow,
+        .isEscape = true,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveOcrPanel = true,
+        .hasActiveEyedropper = true,
+    });
+    ok &= expect(eyeEscWithInline == CaptureKeyRouteDecision::CancelEyedropper,
+                 "Esc during Eyedropper must return CancelEyedropper even if InlineText & OCR are open");
+
+    const auto eyeShiftWithInline = routeCaptureKeyPress(InlineTextKeyRoutingInput{
+        .hasActiveInlineText = true,
+        .inlineTextHasFocus = false,
+        .target = CaptureKeyEventTarget::InlineTextHostWindow,
+        .isEscape = false,
+        .isReturnOrEnter = false,
+        .isCtrlOnly = false,
+        .hasActiveEyedropper = true,
+    });
+    ok &= expect(eyeShiftWithInline == CaptureKeyRouteDecision::HandleCaptureShortcuts,
+                 "Non-Esc keys (e.g. Shift) during Eyedropper must route to CaptureController");
+
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -585,6 +756,8 @@ int main() {
     allPassed &= testStyleBarHexInputKeyRouting();
     allPassed &= testOcrSidePanelPlacement();
     allPassed &= testOcrPanelKeyRouting();
+    allPassed &= testMagnifierRectPlacement();
+    allPassed &= testColorPickerAndEyedropperKeyRouting();
 
     if (!allPassed) {
         return EXIT_FAILURE;

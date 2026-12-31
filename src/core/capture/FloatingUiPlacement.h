@@ -80,6 +80,43 @@ struct LogicalPoint {
     return {x, y};
 }
 
+// Computes logical DIP bounds for the on-overlay pixel magnifier card relative to cursorPos.
+// Prefers bottom-right (cursorPos + offsetPx), automatically flips left near the right edge and
+// above near the bottom edge, and clamps strictly inside monitorBounds (supporting negative
+// secondary-monitor coordinates and tight/small viewports cleanly).
+[[nodiscard]] constexpr LogicalRect computeMagnifierRect(LogicalPoint cursorPos,
+                                                         int cardWidth,
+                                                         int cardHeight,
+                                                         const LogicalRect& monitorBounds,
+                                                         int offsetPx = 18,
+                                                         int screenMarginPx = 6) noexcept {
+    const int safeW = std::max(0, cardWidth);
+    const int safeH = std::max(0, cardHeight);
+    const int safeOffset = std::max(0, offsetPx);
+    const int safeMargin = std::max(0, screenMarginPx);
+
+    int x = cursorPos.x + safeOffset;
+    if (x + safeW > monitorBounds.right() - safeMargin) {
+        x = cursorPos.x - safeOffset - safeW;
+    }
+
+    int y = cursorPos.y + safeOffset;
+    if (y + safeH > monitorBounds.bottom() - safeMargin) {
+        y = cursorPos.y - safeOffset - safeH;
+    }
+
+    const int effMarginX = (monitorBounds.width >= safeW + 2 * safeMargin) ? safeMargin : 0;
+    const int effMarginY = (monitorBounds.height >= safeH + 2 * safeMargin) ? safeMargin : 0;
+    const int minX = monitorBounds.left() + effMarginX;
+    const int maxX = std::max(minX, monitorBounds.right() - safeW - effMarginX);
+    const int minY = monitorBounds.top() + effMarginY;
+    const int maxY = std::max(minY, monitorBounds.bottom() - safeH - effMarginY);
+
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+    return {x, y, safeW, safeH};
+}
+
 // Computes logical DIP bounds for an external OCR side panel placed strictly OUTSIDE `selection`
 // whenever room exists inside `monitorBounds` (negative-coordinate safe for secondary monitors):
 // 1. Right of selection (shifted vertically if needed to avoid overlapping `actionBarRect`)

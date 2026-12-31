@@ -181,6 +181,15 @@ int main(int argc, char* argv[]) {
                      &delayedCaptureController,
                      &aidiediepaste::ui::DelayedCaptureController::cancelCountdown);
     QObject::connect(&trayController,
+                     &aidiediepaste::ui::TrayController::colorPickerRequested,
+                     &captureController,
+                     [&captureController, &scrollController, &delayedCaptureController]() {
+                         if (!captureController.isSessionActive() && !scrollController.isActive()) {
+                             delayedCaptureController.cancelCountdown();
+                             captureController.startColorPickerFromTray();
+                         }
+                     });
+    QObject::connect(&trayController,
                      &aidiediepaste::ui::TrayController::tryCaptureFromGuideRequested,
                      &captureController,
                      [&captureController, &scrollController, &delayedCaptureController]() {

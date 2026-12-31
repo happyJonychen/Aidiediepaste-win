@@ -397,6 +397,71 @@ bool testCustomAnnotationColorAndRecentColorsPersistence() {
     return ok;
 }
 
+bool testColorPickerFormatPersistence() {
+    using namespace aidiediepaste::core;
+
+    TempDir temp("color_picker_format");
+    const fs::path exeDir = temp.path / "app";
+    const fs::path fallbackDir = temp.path / "localappdata";
+    fs::create_directories(exeDir);
+
+    const auto loc = resolveConfigLocation(exeDir, fallbackDir);
+    const fs::path settingsPath = loc.settingsFile;
+
+    bool ok = true;
+
+    // 1. Fresh settings default to ColorCopyFormat::Hex
+    {
+        AppSettings settings(loc);
+        ok &= expect(settings.colorPickerFormat() == ColorCopyFormat::Hex,
+                     "Fresh AppSettings colorPickerFormat must default to Hex");
+        settings.setColorPickerFormat(ColorCopyFormat::Rgb);
+    }
+
+    // 2. Verify INI persistence under [Capture]/color_picker_format and reload as Rgb -> Hex
+    {
+        std::ifstream in(settingsPath, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        const std::string iniText = ss.str();
+        ok &= expect(iniText.find("[Capture]") != std::string::npos &&
+                         iniText.find("color_picker_format=rgb") != std::string::npos,
+                     "settings.ini must persist color_picker_format=rgb under [Capture]");
+    }
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.colorPickerFormat() == ColorCopyFormat::Rgb,
+                     "Reloaded colorPickerFormat must match Rgb");
+        reloaded.setColorPickerFormat(ColorCopyFormat::Hex);
+    }
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.colorPickerFormat() == ColorCopyFormat::Hex,
+                     "Reloaded colorPickerFormat must match Hex after toggling back");
+    }
+
+    // 3. Hand-edited case-insensitive & invalid INI values degrade safely
+    auto writeRawFormat = [&](const char* rawVal) {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out << "[General]\nschema_version=1\n[Capture]\ncolor_picker_format=" << rawVal << "\n";
+    };
+
+    writeRawFormat("  RGB  ");
+    {
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.colorPickerFormat() == ColorCopyFormat::Rgb,
+                     "Trimmed uppercase 'RGB' in settings.ini must parse as Rgb");
+    }
+    for (const char* invalidVal : {"", "hsv", "cmyk", "123"}) {
+        writeRawFormat(invalidVal);
+        AppSettings reloaded(loc);
+        ok &= expect(reloaded.colorPickerFormat() == ColorCopyFormat::Hex,
+                     "Invalid or empty color_picker_format must fall back cleanly to Hex");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -410,6 +475,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testOnboardingCompletedPersistence();
     allPassed &= testUpdateSettingsPersistence();
     allPassed &= testCustomAnnotationColorAndRecentColorsPersistence();
+    allPassed &= testColorPickerFormatPersistence();
 
     if (!allPassed) {
         return EXIT_FAILURE;

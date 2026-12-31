@@ -84,6 +84,9 @@ public:
     [[nodiscard]] QString lastSaveFormat() const;
     void setLastSaveFormat(const QString& format);
 
+    [[nodiscard]] ColorCopyFormat colorPickerFormat() const;
+    void setColorPickerFormat(ColorCopyFormat format);
+
     // Typed annotation style preferences (persisted under [Annotation]).
     [[nodiscard]] QString annotationColor() const;
     void setAnnotationColor(const QString& hexColor);

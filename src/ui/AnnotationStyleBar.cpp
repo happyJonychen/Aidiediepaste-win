@@ -1550,18 +1550,21 @@ class ColorPalettePopup final : public QWidget {
 public:
     using ColorCallback = std::function<void(const QColor&)>;
     using HexEditRequestCallback = std::function<void(const QRect&)>;
+    using EyedropperRequestCallback = std::function<void()>;
 
     ColorPalettePopup(const LocalizationManager& localization,
                       ActionTooltip* tooltip,
                       ColorCallback onPreview,
                       ColorCallback onCommit,
-                      HexEditRequestCallback onRequestHexEdit)
+                      HexEditRequestCallback onRequestHexEdit,
+                      EyedropperRequestCallback onRequestEyedropper)
         : QWidget(nullptr),
           localization_(localization),
           tooltip_(tooltip),
           onPreview_(std::move(onPreview)),
           onCommit_(std::move(onCommit)),
-          onRequestHexEdit_(std::move(onRequestHexEdit)) {
+          onRequestHexEdit_(std::move(onRequestHexEdit)),
+          onRequestEyedropper_(std::move(onRequestEyedropper)) {
         setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
                        Qt::WindowDoesNotAcceptFocus);
         setAttribute(Qt::WA_ShowWithoutActivating, true);
@@ -1574,6 +1577,10 @@ public:
         hexTooltipAnchor_ = new QWidget(this);
         hexTooltipAnchor_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
         hexTooltipAnchor_->setFocusPolicy(Qt::NoFocus);
+
+        eyedropperTooltipAnchor_ = new QWidget(this);
+        eyedropperTooltipAnchor_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        eyedropperTooltipAnchor_->setFocusPolicy(Qt::NoFocus);
 
         buildHueBarCache();
         syncAnchorGeometry();
@@ -1728,6 +1735,48 @@ protected:
             painter.drawText(hexR, Qt::AlignCenter, canonicalHexQString(currentColor_));
         }
 
+        // Pure-QPainter 16x16 Eyedropper button in the trailing slot on the Preview + Hex row
+        const QRect eyeR = eyedropperButtonRect();
+        {
+            const bool eyePressed = (dragTarget_ == DragTarget::EyedropperButton);
+            const QColor bg = eyePressed
+                                  ? toolbar_theme::checkedBg()
+                                  : (eyedropperHovered_ ? toolbar_theme::hoverBg()
+                                                        : toolbar_theme::subtleBg());
+            const QColor border = eyePressed
+                                      ? toolbar_theme::checkedBorder()
+                                      : (eyedropperHovered_ ? toolbar_theme::surfaceBorder()
+                                                            : toolbar_theme::dividerColor());
+            painter.setBrush(bg);
+            painter.setPen(QPen(border, 1.0));
+            painter.drawRoundedRect(QRectF(eyeR).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+
+            const qreal bx = static_cast<qreal>(eyeR.left()) + 4.0;
+            const qreal by = static_cast<qreal>(eyeR.top()) + 4.0;
+            const QColor iconColor =
+                eyePressed ? toolbar_theme::checkedBorder() : toolbar_theme::textPrimary();
+
+            // Top-right squeeze bulb
+            painter.setPen(QPen(iconColor, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawLine(QPointF(bx + 10.6, by + 5.4), QPointF(bx + 12.9, by + 3.1));
+
+            // Collar guard
+            painter.setPen(QPen(iconColor, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawLine(QPointF(bx + 7.9, by + 3.7), QPointF(bx + 12.3, by + 8.1));
+
+            // Tapered glass pipette barrel & tip
+            QPainterPath barrel;
+            barrel.moveTo(bx + 9.2, by + 5.0);
+            barrel.lineTo(bx + 11.0, by + 6.8);
+            barrel.lineTo(bx + 5.5, by + 12.3);
+            barrel.lineTo(bx + 2.5, by + 13.5);
+            barrel.lineTo(bx + 3.7, by + 10.5);
+            barrel.closeSubpath();
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(iconColor, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawPath(barrel);
+        }
+
         // 4. Recent Custom Colors row (hidden cleanly when empty)
         if (!recentColors_.empty()) {
             const int divY = hexR.bottom() + 1 + kColorRecentDividerGapTop;
@@ -1810,6 +1859,12 @@ protected:
             event->accept();
             return;
         }
+        if (eyedropperButtonRect().contains(pos)) {
+            dragTarget_ = DragTarget::EyedropperButton;
+            update();
+            event->accept();
+            return;
+        }
         const int recentIdx = recentSwatchIndexAt(pos);
         if (recentIdx >= 0) {
             dragTarget_ = DragTarget::RecentSwatch;
@@ -1836,20 +1891,24 @@ protected:
         const bool overSv = svRect().contains(pos);
         const bool overHue = hueRect().adjusted(0, -3, 0, 3).contains(pos);
         const bool overHex = hexPillRect().contains(pos);
+        const bool overEye = eyedropperButtonRect().contains(pos);
         const int recentIdx = recentSwatchIndexAt(pos);
 
         if (overSv || overHue) {
             setCursor(Qt::CrossCursor);
         } else if (overHex) {
             setCursor(Qt::IBeamCursor);
-        } else if (recentIdx >= 0) {
+        } else if (overEye || recentIdx >= 0) {
             setCursor(Qt::PointingHandCursor);
         } else {
             setCursor(Qt::ArrowCursor);
         }
 
-        const bool hoverChanged = (hexPillHovered_ != overHex) || (hoveredRecentIndex_ != recentIdx);
+        const bool hoverChanged = (hexPillHovered_ != overHex) ||
+                                  (eyedropperHovered_ != overEye) ||
+                                  (hoveredRecentIndex_ != recentIdx);
         hexPillHovered_ = overHex;
+        eyedropperHovered_ = overEye;
         hoveredRecentIndex_ = recentIdx;
         if (hoverChanged) {
             update();
@@ -1859,6 +1918,10 @@ protected:
             if (!hexEditing_ && overHex && hexTooltipAnchor_ != nullptr) {
                 tooltip_->requestForWidget(
                     hexTooltipAnchor_, localization_.tr(core::TextKey::StyleCustomColorHexTooltip));
+            } else if (!hexEditing_ && overEye && eyedropperTooltipAnchor_ != nullptr) {
+                tooltip_->requestForWidget(
+                    eyedropperTooltipAnchor_,
+                    localization_.tr(core::TextKey::StyleCustomColorEyedropperTooltip));
             } else {
                 tooltip_->cancelPendingHover();
             }
@@ -1893,6 +1956,15 @@ protected:
             event->accept();
             return;
         }
+        if (finished == DragTarget::EyedropperButton) {
+            update();
+            if (eyedropperButtonRect().contains(event->position().toPoint()) &&
+                onRequestEyedropper_) {
+                onRequestEyedropper_();
+            }
+            event->accept();
+            return;
+        }
         if (finished == DragTarget::RecentSwatch) {
             const int releasedIdx = recentSwatchIndexAt(event->position().toPoint());
             if (releasedIdx >= 0 && releasedIdx == pressedRecent &&
@@ -1910,8 +1982,9 @@ protected:
     }
 
     void leaveEvent(QEvent* event) override {
-        if (hexPillHovered_ || hoveredRecentIndex_ != -1) {
+        if (hexPillHovered_ || eyedropperHovered_ || hoveredRecentIndex_ != -1) {
             hexPillHovered_ = false;
+            eyedropperHovered_ = false;
             hoveredRecentIndex_ = -1;
             update();
         }
@@ -1926,6 +1999,7 @@ protected:
             (dragTarget_ == DragTarget::SvSquare || dragTarget_ == DragTarget::HueBar);
         dragTarget_ = DragTarget::None;
         hexPillHovered_ = false;
+        eyedropperHovered_ = false;
         hoveredRecentIndex_ = -1;
         pressedRecentIndex_ = -1;
         hexEditing_ = false;
@@ -1943,6 +2017,7 @@ private:
         None,
         SvSquare,
         HueBar,
+        EyedropperButton,
         RecentSwatch,
     };
 
@@ -1964,6 +2039,14 @@ private:
     [[nodiscard]] QRect hexPillRect() const noexcept {
         const QRect prev = previewSwatchRect();
         return QRect(prev.right() + 1 + 8, prev.top(), kColorHexPillWidth, kColorHexRowHeight);
+    }
+
+    [[nodiscard]] QRect eyedropperButtonRect() const noexcept {
+        const QRect hexR = hexPillRect();
+        return QRect(kColorPopupPad + kColorSvWidth - kColorHexRowHeight,
+                     hexR.top(),
+                     kColorHexRowHeight,
+                     kColorHexRowHeight);
     }
 
     [[nodiscard]] QRect recentSwatchRect(int index) const noexcept {
@@ -1988,6 +2071,9 @@ private:
     void syncAnchorGeometry() {
         if (hexTooltipAnchor_ != nullptr) {
             hexTooltipAnchor_->setGeometry(hexPillRect());
+        }
+        if (eyedropperTooltipAnchor_ != nullptr) {
+            eyedropperTooltipAnchor_->setGeometry(eyedropperButtonRect());
         }
     }
 
@@ -2075,8 +2161,10 @@ private:
     ColorCallback onPreview_;
     ColorCallback onCommit_;
     HexEditRequestCallback onRequestHexEdit_;
+    EyedropperRequestCallback onRequestEyedropper_;
 
     QWidget* hexTooltipAnchor_ = nullptr;
+    QWidget* eyedropperTooltipAnchor_ = nullptr;
     QImage svCache_;
     QImage hueBarCache_;
     double cachedHue_ = -1.0;
@@ -2086,6 +2174,7 @@ private:
 
     DragTarget dragTarget_ = DragTarget::None;
     bool hexPillHovered_ = false;
+    bool eyedropperHovered_ = false;
     bool hexEditing_ = false;
     int hoveredRecentIndex_ = -1;
     int pressedRecentIndex_ = -1;
@@ -2348,7 +2437,11 @@ AnnotationStyleBar::AnnotationStyleBar(LocalizationManager& localization,
             updateSwatchStates();
             emit colorSelected(committedColor);
         },
-        [this](const QRect& hexPillGlobalRect) { openCustomHexColorEditor(hexPillGlobalRect); });
+        [this](const QRect& hexPillGlobalRect) { openCustomHexColorEditor(hexPillGlobalRect); },
+        [this]() {
+            closeActivePopup();
+            emit eyedropperRequested();
+        });
     colorPalettePopup_->hide();
     registerManagedPopup(colorPalettePopup_.data(), customColorTrigger_);
 

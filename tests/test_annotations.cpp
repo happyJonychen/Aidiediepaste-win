@@ -1865,6 +1865,44 @@ bool testColorUtilsHsvHexRgbAndRecentCustomColors() {
     return ok;
 }
 
+bool testColorPickerCopyFormatHelpers() {
+    bool ok = true;
+
+    ok &= expect(toggleColorCopyFormat(ColorCopyFormat::Hex) == ColorCopyFormat::Rgb,
+                 "toggleColorCopyFormat(Hex) must return Rgb");
+    ok &= expect(toggleColorCopyFormat(ColorCopyFormat::Rgb) == ColorCopyFormat::Hex,
+                 "toggleColorCopyFormat(Rgb) must return Hex");
+
+    const RgbaColor black{0x00, 0x00, 0x00, 255};
+    const RgbaColor white{0xFF, 0xFF, 0xFF, 255};
+    const RgbaColor blue{0x25, 0x63, 0xEB, 255};
+
+    ok &= expect(formatColorForCopy(black, ColorCopyFormat::Hex) == "#000000" &&
+                     formatColorForCopy(black, ColorCopyFormat::Rgb) == "0, 0, 0",
+                 "Black must format identically in Hex and Rgb copy modes");
+    ok &= expect(formatColorForCopy(white, ColorCopyFormat::Hex) == "#FFFFFF" &&
+                     formatColorForCopy(white, ColorCopyFormat::Rgb) == "255, 255, 255",
+                 "White must format identically in Hex and Rgb copy modes");
+    ok &= expect(formatColorForCopy(blue, ColorCopyFormat::Hex) == "#2563EB" &&
+                     formatColorForCopy(blue, ColorCopyFormat::Rgb) == "37, 99, 235",
+                 "Accent blue must format as #2563EB and '37, 99, 235'");
+
+    ok &= expect(colorCopyFormatToKey(ColorCopyFormat::Hex) == "hex" &&
+                     colorCopyFormatToKey(ColorCopyFormat::Rgb) == "rgb",
+                 "colorCopyFormatToKey must return lowercase 'hex' / 'rgb'");
+
+    ok &= expect(colorCopyFormatFromKey("rgb") == ColorCopyFormat::Rgb &&
+                     colorCopyFormatFromKey("RGB") == ColorCopyFormat::Rgb &&
+                     colorCopyFormatFromKey("  Rgb \t") == ColorCopyFormat::Rgb,
+                 "colorCopyFormatFromKey must parse trimmed case-insensitive 'rgb'");
+    for (const char* hexOrInvalid : {"hex", "HEX", " Hex ", "", "   ", "hsv", "rgba"}) {
+        ok &= expect(colorCopyFormatFromKey(hexOrInvalid) == ColorCopyFormat::Hex,
+                     "colorCopyFormatFromKey must default hex/empty/invalid keys safely to Hex");
+    }
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -1890,6 +1928,7 @@ int main(int argc, char* argv[]) {
     allPassed &= testReplaceAnnotationsCommandUndoRedoAndEraserSettings();
     allPassed &= testOcrRedactionRenderFilter();
     allPassed &= testColorUtilsHsvHexRgbAndRecentCustomColors();
+    allPassed &= testColorPickerCopyFormatHelpers();
 
     if (!allPassed) {
         return EXIT_FAILURE;

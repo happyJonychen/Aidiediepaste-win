@@ -1,5 +1,6 @@
 #include "ui/CaptureOverlayWidget.h"
 
+#include "core/capture/FloatingUiPlacement.h"
 #include "platform/IPinWindowHelper.h"
 #include "ui/AnnotationRenderer.h"
 #include "ui/CaptureToolbarTheme.h"
@@ -11,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPolygonF>
 #include <QRegion>
@@ -43,6 +45,22 @@ constexpr int kWheelPillPaddingH = 7;
 constexpr int kWheelPillPaddingV = 3;
 constexpr int kWheelPillOffset = 10;
 constexpr int kIncrementalCommittedDirtyPadPhys = 4;
+constexpr int kMagnifierGridCells = 11;
+constexpr int kMagnifierGridHalf = kMagnifierGridCells / 2;
+constexpr int kMagnifierCellPx = 12;
+constexpr int kMagnifierGridSizePx = kMagnifierGridCells * kMagnifierCellPx;
+constexpr int kMagnifierPad = 8;
+constexpr int kMagnifierMinCardWidth = 156;
+constexpr int kMagnifierGridInfoGap = 6;
+constexpr int kMagnifierValueRowHeight = 18;
+constexpr int kMagnifierCoordRowHeight = 14;
+constexpr int kMagnifierHintRowHeight = 14;
+constexpr int kMagnifierRowGap = 1;
+constexpr int kMagnifierCardHeight =
+    kMagnifierPad + kMagnifierGridSizePx + kMagnifierGridInfoGap + kMagnifierValueRowHeight +
+    kMagnifierRowGap + kMagnifierCoordRowHeight + kMagnifierRowGap + kMagnifierHintRowHeight +
+    kMagnifierPad;
+constexpr int kMagnifierDirtyPad = 5;
 
 core::PhysicalRect activeHighlightRect(const core::PhysicalRect& selection,
                                        const std::optional<core::PhysicalRect>& hoverWindow) {
@@ -985,6 +1003,63 @@ void CaptureOverlayWidget::cancelInlineText() {
     }
 }
 
+void CaptureOverlayWidget::setInlineTextMouseTransparent(bool transparent) {
+    if (inlineTextEditor_) {
+        inlineTextEditor_->setAttribute(Qt::WA_TransparentForMouseEvents, transparent);
+    }
+}
+
+void CaptureOverlayWidget::setMagnifierState(const MagnifierState& state) {
+    if (magnifier_ == state) {
+        return;
+    }
+    const QRect oldDirty = computeMagnifierDirtyRect(magnifier_).intersected(rect());
+    magnifier_ = state;
+    const QRect newDirty = computeMagnifierDirtyRect(magnifier_).intersected(rect());
+    const QRect combined = oldDirty.united(newDirty);
+    if (!combined.isEmpty()) {
+        update(combined);
+    }
+}
+
+void CaptureOverlayWidget::clearMagnifier() {
+    if (!magnifier_.visible) {
+        return;
+    }
+    const QRect oldDirty = computeMagnifierDirtyRect(magnifier_).intersected(rect());
+    magnifier_ = {};
+    if (!oldDirty.isEmpty()) {
+        update(oldDirty);
+    }
+}
+
+void CaptureOverlayWidget::setStandaloneColorPickerMode(bool enabled) {
+    if (standaloneColorPickerMode_ == enabled) {
+        return;
+    }
+    standaloneColorPickerMode_ = enabled;
+    update();
+}
+
+std::optional<core::RgbaColor> CaptureOverlayWidget::samplePixelAtGlobalPhysical(
+    core::PhysicalPoint globalPhys) const noexcept {
+    if (frozenImage_.isNull()) {
+        return std::nullopt;
+    }
+    const int lx = globalPhys.x - monitor_.physicalBounds.x;
+    const int ly = globalPhys.y - monitor_.physicalBounds.y;
+    if (lx < 0 || ly < 0 || lx >= frozenImage_.width() || ly >= frozenImage_.height()) {
+        return std::nullopt;
+    }
+    const QRgb px = frozenImage_.pixel(lx, ly);
+    return core::RgbaColor{
+        static_cast<std::uint8_t>(qRed(px)),
+        static_cast<std::uint8_t>(qGreen(px)),
+        static_cast<std::uint8_t>(qBlue(px)),
+        255U,
+    };
+}
+
 bool CaptureOverlayWidget::hasInlineTextEditor() const noexcept {
     return !inlineTextEditor_.isNull();
 }
@@ -1013,6 +1088,8 @@ void CaptureOverlayWidget::releaseBuffers() {
     cancelInlineText();
     wheelIndicatorTimer_.stop();
     wheelIndicator_ = {};
+    magnifier_ = {};
+    standaloneColorPickerMode_ = false;
     previewItem_.reset();
     previewShowsChrome_ = false;
     selectedChromeItem_.reset();
@@ -1515,13 +1592,14 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
 
     const QRect dirty = event->rect().intersected(rect());
-    drawPhysicalRegion(painter, dimmedPixmap_, dirty);
+    drawPhysicalRegion(
+        painter, standaloneColorPickerMode_ ? frozenPixmap_ : dimmedPixmap_, dirty);
 
     const bool isHoverPreview =
         globalSelection_.isEmpty() && globalHoverWindow_.has_value() && !globalHoverWindow_->isEmpty();
     const core::PhysicalRect activeRect = isHoverPreview ? *globalHoverWindow_ : globalSelection_;
 
-    if (!activeRect.isEmpty() && !frozenPixmap_.isNull()) {
+    if (!standaloneColorPickerMode_ && !activeRect.isEmpty() && !frozenPixmap_.isNull()) {
         const core::PhysicalRect overlap = activeRect.intersected(monitor_.physicalBounds);
         if (!overlap.isEmpty()) {
             const qreal x1 = globalPhysicalToWidgetLogicalX(overlap.left());
@@ -1724,10 +1802,178 @@ void CaptureOverlayWidget::paintEvent(QPaintEvent* event) {
         drawWheelThicknessIndicator(painter);
     }
 
+    // Overlay-only 11x11 pixel magnifier card painted topmost (never exported).
+    if (magnifier_.visible) {
+        drawMagnifier(painter);
+    }
+
     if (!firstPaintReported_) {
         firstPaintReported_ = true;
         emit firstPaintCompleted();
     }
+}
+
+QRect CaptureOverlayWidget::computeMagnifierCardRect(const MagnifierState& state) const {
+    if (!state.visible || width() <= 0 || height() <= 0) {
+        return {};
+    }
+
+    int cardWidth = kMagnifierMinCardWidth;
+    if (!state.hintText.isEmpty()) {
+        const QFontMetrics hintFm(toolbar_theme::uiFont(10, QFont::Medium));
+        cardWidth = std::max(cardWidth, hintFm.horizontalAdvance(state.hintText) + kMagnifierPad * 2 + 4);
+    }
+
+    const core::LogicalPoint cursorLocal{
+        static_cast<int>(std::lround(globalPhysicalToWidgetLogicalX(state.cursorGlobalPhys.x))),
+        static_cast<int>(std::lround(globalPhysicalToWidgetLogicalY(state.cursorGlobalPhys.y))),
+    };
+    const core::LogicalRect placed = core::computeMagnifierRect(
+        cursorLocal, cardWidth, kMagnifierCardHeight, {0, 0, width(), height()});
+    return QRect(placed.x, placed.y, placed.width, placed.height);
+}
+
+QRect CaptureOverlayWidget::computeMagnifierDirtyRect(const MagnifierState& state) const {
+    const QRect card = computeMagnifierCardRect(state);
+    if (card.isEmpty()) {
+        return {};
+    }
+    return card.adjusted(
+        -kMagnifierDirtyPad, -kMagnifierDirtyPad, kMagnifierDirtyPad, kMagnifierDirtyPad);
+}
+
+void CaptureOverlayWidget::drawMagnifier(QPainter& painter) const {
+    if (!magnifier_.visible) {
+        return;
+    }
+    const QRect cardRect = computeMagnifierCardRect(magnifier_);
+    if (cardRect.isEmpty()) {
+        return;
+    }
+
+    painter.save();
+    toolbar_theme::paintRoundedSurface(painter, cardRect, 8.0);
+
+    const int gridX = cardRect.left() + (cardRect.width() - kMagnifierGridSizePx) / 2;
+    const int gridY = cardRect.top() + kMagnifierPad;
+    const QRect gridRect(gridX, gridY, kMagnifierGridSizePx, kMagnifierGridSizePx);
+
+    const int imgW = frozenImage_.width();
+    const int imgH = frozenImage_.height();
+    const bool directRgb32 =
+        !frozenImage_.isNull() &&
+        (frozenImage_.format() == QImage::Format_RGB32 ||
+         frozenImage_.format() == QImage::Format_ARGB32 ||
+         frozenImage_.format() == QImage::Format_ARGB32_Premultiplied);
+    const int centerLocalX = magnifier_.cursorGlobalPhys.x - monitor_.physicalBounds.x;
+    const int centerLocalY = magnifier_.cursorGlobalPhys.y - monitor_.physicalBounds.y;
+    const QColor oobColor(0x1E, 0x29, 0x3B);
+
+    // 1. Clipped nearest-neighbor 11x11 physical-pixel grid
+    {
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(gridRect), 4.0, 4.0);
+        painter.setClipPath(clip);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+
+        for (int gy = 0; gy < kMagnifierGridCells; ++gy) {
+            const int py = centerLocalY + (gy - kMagnifierGridHalf);
+            const QRgb* scanLine =
+                (directRgb32 && py >= 0 && py < imgH)
+                    ? reinterpret_cast<const QRgb*>(frozenImage_.constScanLine(py))
+                    : nullptr;
+            const int cellY = gridY + gy * kMagnifierCellPx;
+
+            for (int gx = 0; gx < kMagnifierGridCells; ++gx) {
+                const int px = centerLocalX + (gx - kMagnifierGridHalf);
+                QColor cellColor = oobColor;
+                if (px >= 0 && px < imgW && py >= 0 && py < imgH) {
+                    const QRgb rgb = (scanLine != nullptr) ? scanLine[px] : frozenImage_.pixel(px, py);
+                    cellColor = QColor(qRed(rgb), qGreen(rgb), qBlue(rgb));
+                }
+                painter.fillRect(
+                    gridX + gx * kMagnifierCellPx, cellY, kMagnifierCellPx, kMagnifierCellPx, cellColor);
+            }
+        }
+
+        // Subtle pixel gridlines
+        painter.setPen(QPen(QColor(15, 23, 42, 34), 1.0));
+        for (int i = 1; i < kMagnifierGridCells; ++i) {
+            const int vx = gridX + i * kMagnifierCellPx;
+            const int hy = gridY + i * kMagnifierCellPx;
+            painter.drawLine(vx, gridY, vx, gridRect.bottom());
+            painter.drawLine(gridX, hy, gridRect.right(), hy);
+        }
+        painter.restore();
+
+        // Crisp grid outer border
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(toolbar_theme::surfaceBorder(), 1.0));
+        painter.drawRoundedRect(QRectF(gridRect).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+
+        // Dual-contrast center pixel (5, 5) reticle (legible over both white and black)
+        const QRectF centerCell(static_cast<qreal>(gridX + kMagnifierGridHalf * kMagnifierCellPx),
+                                static_cast<qreal>(gridY + kMagnifierGridHalf * kMagnifierCellPx),
+                                static_cast<qreal>(kMagnifierCellPx),
+                                static_cast<qreal>(kMagnifierCellPx));
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(0x0F, 0x17, 0x2A, 225), 2.2));
+        painter.drawRect(centerCell.adjusted(-0.5, -0.5, 0.5, 0.5));
+        painter.setPen(QPen(Qt::white, 1.2));
+        painter.drawRect(centerCell.adjusted(0.6, 0.6, -0.6, -0.6));
+    }
+
+    // 2. Sampled color swatch + formatted color value
+    const core::RgbaColor sampled =
+        samplePixelAtGlobalPhysical(magnifier_.cursorGlobalPhys)
+            .value_or(core::RgbaColor{0x1E, 0x29, 0x3B, 255U});
+    const QColor swatchColor(sampled.r, sampled.g, sampled.b);
+    const std::string formatted = core::formatColorForCopy(sampled, magnifier_.copyFormat);
+    const QString valueText =
+        QString::fromLatin1(formatted.data(), static_cast<qsizetype>(formatted.size()));
+
+    const int contentLeft = cardRect.left() + kMagnifierPad;
+    const int contentWidth = cardRect.width() - kMagnifierPad * 2;
+    const int valueRowY = gridRect.bottom() + 1 + kMagnifierGridInfoGap;
+
+    const QRect swatchRect(contentLeft, valueRowY + 1, 16, 16);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(swatchColor);
+    const QColor swatchBorder = toolbar_theme::isVeryLightColor(swatchColor)
+                                    ? toolbar_theme::swatchBorderLight()
+                                    : toolbar_theme::surfaceBorder();
+    painter.setPen(QPen(swatchBorder, 1.0));
+    painter.drawRoundedRect(QRectF(swatchRect).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.setFont(toolbar_theme::uiFont(11, QFont::DemiBold));
+    painter.setPen(toolbar_theme::textPrimary());
+    const QRect valueTextRect(swatchRect.right() + 7,
+                              valueRowY,
+                              std::max(1, cardRect.right() - kMagnifierPad - (swatchRect.right() + 7) + 1),
+                              kMagnifierValueRowHeight);
+    painter.drawText(valueTextRect, Qt::AlignVCenter | Qt::AlignLeft, valueText);
+
+    // 3. Physical pixel coordinates (x, y)
+    const int coordRowY = valueRowY + kMagnifierValueRowHeight + kMagnifierRowGap;
+    const QRect coordRect(contentLeft, coordRowY, contentWidth, kMagnifierCoordRowHeight);
+    painter.setFont(toolbar_theme::uiFont(10, QFont::Medium));
+    painter.setPen(toolbar_theme::textMuted());
+    const QString coordText = QStringLiteral("(%1, %2)")
+                                  .arg(magnifier_.cursorGlobalPhys.x)
+                                  .arg(magnifier_.cursorGlobalPhys.y);
+    painter.drawText(coordRect, Qt::AlignVCenter | Qt::AlignLeft, coordText);
+
+    // 4. Concise localized mode hint
+    const int hintRowY = coordRowY + kMagnifierCoordRowHeight + kMagnifierRowGap;
+    const QRect hintRect(contentLeft, hintRowY, contentWidth, kMagnifierHintRowHeight);
+    painter.drawText(hintRect, Qt::AlignVCenter | Qt::AlignLeft, magnifier_.hintText);
+
+    painter.restore();
 }
 
 void CaptureOverlayWidget::drawWheelThicknessIndicator(QPainter& painter) const {
@@ -1812,6 +2058,7 @@ void CaptureOverlayWidget::mouseDoubleClickEvent(QMouseEvent* event) {
 void CaptureOverlayWidget::leaveEvent(QEvent* event) {
     if ((QApplication::mouseButtons() & Qt::LeftButton) == 0) {
         clearEraserCursorVisual();
+        clearMagnifier();
     }
     emit pointerLeft(this);
     QWidget::leaveEvent(event);

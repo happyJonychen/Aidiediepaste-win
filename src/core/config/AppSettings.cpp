@@ -24,6 +24,7 @@ constexpr auto kHistoryNextShortcutKey = "Hotkeys/history_next";
 constexpr auto kCaptureDelaySecondsKey = "Capture/delay_seconds";
 constexpr auto kLastSaveDirKey = "Capture/last_save_dir";
 constexpr auto kLastSaveFormatKey = "Capture/last_save_format";
+constexpr auto kColorPickerFormatKey = "Capture/color_picker_format";
 
 constexpr auto kAnnotationColorKey = "Annotation/color";
 constexpr auto kAnnotationRecentCustomColorsKey = "Annotation/recent_custom_colors";
@@ -338,6 +339,21 @@ void AppSettings::setLastSaveFormat(const QString& format) {
                         normalized == QStringLiteral("jpeg"))
                            ? QStringLiteral("jpg")
                            : QStringLiteral("png"));
+    settings_.sync();
+}
+
+ColorCopyFormat AppSettings::colorPickerFormat() const {
+    const QString key = QString::fromLatin1(kColorPickerFormatKey);
+    if (!settings_.contains(key)) {
+        return ColorCopyFormat::Hex;
+    }
+    return colorCopyFormatFromKey(settings_.value(key).toString().toStdString());
+}
+
+void AppSettings::setColorPickerFormat(ColorCopyFormat format) {
+    const std::string_view keyVal = colorCopyFormatToKey(format);
+    settings_.setValue(QString::fromLatin1(kColorPickerFormatKey),
+                       QString::fromLatin1(keyVal.data(), static_cast<qsizetype>(keyVal.size())));
     settings_.sync();
 }
 

@@ -929,6 +929,46 @@ bool testTrayTooltipWithHotkeyBindingSet() {
     return ok;
 }
 
+bool testColorPickerReservedBareCShortcut() {
+    bool ok = true;
+
+    // Bare 'C' and lowercase 'c' must be rejected as reserved for Color Picker (both EN and ZH)
+    const auto bareCEn = validateCaptureShortcutSet(
+        CaptureShortcutSet{.historyPrev = "C", .historyNext = "."}, ResolvedLanguage::English);
+    ok &= expect(!bareCEn.ok && bareCEn.errorMessage.find("Color Picker") != std::string::npos,
+                 "Bare 'C' must be rejected as reserved for Color Picker (EN)");
+
+    const auto lowerCZh = validateCaptureShortcutSet(
+        CaptureShortcutSet{.historyPrev = ",", .historyNext = "c"},
+        ResolvedLanguage::SimplifiedChinese);
+    ok &= expect(!lowerCZh.ok &&
+                     lowerCZh.errorMessage.find(
+                         lookupText(TextKey::CaptureReservedColorPicker,
+                                    ResolvedLanguage::SimplifiedChinese)) != std::string::npos,
+                 "Lowercase 'c' must be rejected as reserved for Color Picker (ZH)");
+
+    // Modified Shift+C and Alt+C remain bindable; Ctrl+C and Ctrl+Shift+C keep their reasons
+    const auto modifiedValid = validateCaptureShortcutSet(
+        CaptureShortcutSet{.historyPrev = "Shift+C", .historyNext = "Alt+C"},
+        ResolvedLanguage::English);
+    ok &= expect(modifiedValid.ok && modifiedValid.normalized.historyPrev == "Shift+C" &&
+                     modifiedValid.normalized.historyNext == "Alt+C",
+                 "Shift+C and Alt+C must remain valid capture history shortcuts");
+
+    const auto ctrlC = validateCaptureShortcutSet(
+        CaptureShortcutSet{.historyPrev = "Ctrl+C", .historyNext = "."}, ResolvedLanguage::English);
+    ok &= expect(!ctrlC.ok && ctrlC.errorMessage.find("Copy to Clipboard") != std::string::npos,
+                 "Ctrl+C must keep its Copy to Clipboard reserved reason");
+
+    const auto ctrlShiftC = validateCaptureShortcutSet(
+        CaptureShortcutSet{.historyPrev = "Ctrl+Shift+C", .historyNext = "."},
+        ResolvedLanguage::English);
+    ok &= expect(!ctrlShiftC.ok && ctrlShiftC.errorMessage.find("Copy as File") != std::string::npos,
+                 "Ctrl+Shift+C must keep its Copy as File reserved reason");
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -946,6 +986,7 @@ int main(int argc, char* argv[]) {
     ok &= testAppSettingsCaptureShortcutPersistence();
     ok &= testCaptureDelayConfigAndDelayedHotkeyPersistence();
     ok &= testTrayTooltipWithHotkeyBindingSet();
+    ok &= testColorPickerReservedBareCShortcut();
 
     if (!ok) {
         return EXIT_FAILURE;

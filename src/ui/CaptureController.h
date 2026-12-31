@@ -4,6 +4,7 @@
 #include "core/annotation/AnnotationEditing.h"
 #include "core/annotation/AnnotationTypes.h"
 #include "core/annotation/AnnotationWheelSizing.h"
+#include "core/annotation/ColorUtils.h"
 #include "core/annotation/CommandStack.h"
 #include "core/capture/CaptureHistory.h"
 #include "core/capture/CaptureSession.h"
@@ -80,6 +81,9 @@ public:
     // Triggered from tray context menu (waits ~180 ms so the popup menu dismisses before BitBlt).
     void startCaptureFromTrayMenu();
 
+    // Triggered from Tray -> Color Picker (waits ~180 ms, un-dimmed overlays, zero window/UIA overhead).
+    void startColorPickerFromTray();
+
     // Immediately ends any active capture session and frees all screen/annotation buffers.
     void endSession();
 
@@ -114,6 +118,7 @@ private:
     enum class TriggerSource {
         Hotkey,
         TrayMenu,
+        ColorPickerTray,
     };
 
     enum class SelectionComposeMode {
@@ -204,6 +209,14 @@ private:
     void applyColorPreview(const QColor& color);
     void applyColorCommit(const QColor& color);
     void restoreFocusAfterStyleInput();
+    [[nodiscard]] bool isColorMagnifierActive() const noexcept;
+    [[nodiscard]] QString currentMagnifierHintText() const;
+    void updateMagnifierAtCursor(core::PhysicalPoint globalPos);
+    void clearMagnifierOnOverlays();
+    void toggleColorPickerFormat();
+    void commitColorPickToClipboard(core::PhysicalPoint globalPos);
+    void beginEyedropperMode();
+    void exitEyedropperMode(bool applyPickedColor, std::optional<QColor> pickedColor);
     void scheduleWheelSettingsSave();
     void flushPendingWheelSettings();
 
@@ -256,6 +269,12 @@ private:
     core::AnnotationTool activeTool_ = core::AnnotationTool::None;
     QColor annotationColor_{0xEF, 0x44, 0x44};
     std::vector<core::RgbaColor> recentCustomColors_;
+    core::ColorCopyFormat colorPickerFormat_ = core::ColorCopyFormat::Hex;
+    bool standaloneColorPickerActive_ = false;
+    bool eyedropperActive_ = false;
+    bool eyedropperHadInlineText_ = false;
+    bool eyedropperHadOcrPanel_ = false;
+    bool suppressNextLeftRelease_ = false;
     int strokeWidthLogical_ = 4;
     core::ArrowLinePreset arrowLinePreset_ = core::ArrowLinePreset::SolidArrow;
     core::TextFormatStyle textFormat_{};

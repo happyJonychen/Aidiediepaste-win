@@ -41,6 +41,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::TrayCancelDelayedCapture,
      "Cancel Delayed Capture (%1 s)",
      "取消延迟截图 (%1 秒)"},
+    {TextKey::TrayColorPicker, "Color Picker", "取色器"},
     {TextKey::TrayShowAllPins, "Show All Pins", "显示所有贴图"},
     {TextKey::TrayHideAllPins, "Hide All Pins", "隐藏所有贴图"},
     {TextKey::TrayCloseAllPins, "Close All Pins", "关闭所有贴图"},
@@ -111,6 +112,7 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::CaptureReservedRedo, "Redo", "重做"},
     {TextKey::CaptureReservedOcr, "Recognize Text (OCR)", "文字识别 (OCR)"},
     {TextKey::CaptureReservedScrollCapture, "Scrolling Capture", "滚动截屏"},
+    {TextKey::CaptureReservedColorPicker, "Color Picker", "取色器"},
 
     // History Pill Badge
     {TextKey::HistoryBadgeIndexed, "History %1 / %2", "历史 %1 / %2"},
@@ -504,6 +506,22 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
      "Click to edit Hex color (e.g. #FF6B4A)",
      "点击编辑十六进制色值（如 #FF6B4A）"},
     {TextKey::StyleCustomColorRecentLabel, "Recent", "最近使用"},
+    {TextKey::StyleCustomColorEyedropperTooltip, "Pick Color from Screen", "屏幕吸管取色"},
+
+    // Pixel Magnifier & Color Picker
+    {TextKey::ColorPickerHintCapture,
+     "Shift: HEX/RGB · C: Copy",
+     "Shift 切换 · C 复制"},
+    {TextKey::ColorPickerHintStandalone,
+     "Shift: HEX/RGB · Click/C: Copy",
+     "Shift 切换 · 单击/C 复制"},
+    {TextKey::ColorPickerHintEyedropper,
+     "Shift: HEX/RGB · Click: Pick",
+     "Shift 切换 · 单击取色"},
+    {TextKey::ColorPickerCopiedTitle, "Color Copied", "已复制颜色"},
+    {TextKey::ColorPickerCopiedMessage,
+     "Copied %1 to clipboard.",
+     "已复制 %1 到剪贴板。"},
 
     // Capture / Save / Clipboard / Pin notifications & menus
     {TextKey::NotifyCaptureFailedTitle,
@@ -704,24 +722,26 @@ constexpr std::array<TranslationEntry, textKeyCount()> kCatalog = {{
     {TextKey::GuidePage1BodyHtml,
      "<ul>"
      "<li><b>Capture Screen:</b> Press <code>%1</code> to freeze displays immediately. Click a highlighted window or UI element to lock it, press <code>Tab</code> to expand to its parent, or drag freely.</li>"
+     "<li><b>Pixel Magnifier &amp; Color Picker:</b> While selecting, press <code>Shift</code> to switch HEX/RGB and <code>C</code> to copy the pixel color — or launch standalone <b>Color Picker</b> from the System Tray.</li>"
      "<li><b>Delayed Capture:</b> Open menus or tooltips cleanly via Tray (3s / 5s / 10s, default <code>%2 s</code>) or your optional hotkey <code>%3</code>.</li>"
      "<li><b>Capture History:</b> While capturing, step through recent editable captures with <code>%4</code> and <code>%5</code>.</li>"
      "</ul>",
      "<ul>"
      "<li><b>区域截图：</b>按 <code>%1</code> 立即冻结屏幕。单击自动高亮的窗口或子控件即可锁定，按 <code>Tab</code> 向上扩展父级区域，也可直接自由拖选。</li>"
+     "<li><b>像素放大镜与取色器：</b>选区过程中自动跟随放大镜，按 <code>Shift</code> 切换 HEX/RGB，按 <code>C</code> 复制色值并退出；也可通过托盘菜单打开独立<b>取色器</b>。</li>"
      "<li><b>延迟截图：</b>通过托盘菜单（3 秒 / 5 秒 / 10 秒，默认 <code>%2 秒</code>）或可选快捷键 <code>%3</code> 倒计时截屏，轻松截取右键菜单与悬停提示。</li>"
      "<li><b>截图历史：</b>截图过程中按 <code>%4</code> / <code>%5</code> 回溯近期记录，并继续编辑或重新导出。</li>"
      "</ul>"},
     {TextKey::GuidePage2Title, "Annotate & Edit Anytime", "标注与随时编辑"},
     {TextKey::GuidePage2BodyHtml,
      "<ul>"
-     "<li><b>Vector Tools:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, smooth freehand Brush strokes, resizable formatted Text, brush or rectangle Mosaic, and the smart vector Eraser — scroll the mouse wheel to adjust size live.</li>"
+     "<li><b>Vector Tools &amp; Custom Colors:</b> Draw Boxes, solid or dashed Arrows &amp; Lines, smooth freehand Brush strokes, resizable formatted Text, brush or rectangle Mosaic, and the smart vector Eraser — scroll the mouse wheel to adjust size live, or open the HSV color palette &amp; screen Eyedropper for any color.</li>"
      "<li><b>Smart Eraser:</b> Partially split Brush and Mosaic Brush strokes along your drag path, or click/swipe Box borders, Arrows, Text, and Mosaic Rectangles to remove them cleanly in one undoable gesture.</li>"
      "<li><b>Multi-Line Text:</b> Inside a text box, press <code>Enter</code> for a newline, <code>Ctrl+Enter</code> to commit, and double-click later to re-edit.</li>"
      "<li><b>Non-Destructive Editing:</b> Click any committed Box, Arrow/Line, Brush, or Text to move, resize, restyle, or press <code>Delete</code> to remove; press <code>Ctrl+Z</code> / <code>Ctrl+Y</code> to Undo or Redo anytime.</li>"
      "</ul>",
      "<ul>"
-     "<li><b>矢量标注：</b>支持矩形框、实线/虚线箭头与直线、顺滑自由画笔、可调宽度与格式的文字框、涂抹/矩形马赛克及智能矢量橡皮擦；滚动鼠标滚轮可实时调节粗细或大小。</li>"
+     "<li><b>矢量标注与自定义色盘：</b>支持矩形框、实线/虚线箭头与直线、顺滑自由画笔、可调宽度与格式的文字框、涂抹/矩形马赛克及智能矢量橡皮擦；滚轮实时调节粗细，并支持 HSV 色盘与屏幕吸管取色。</li>"
      "<li><b>智能橡皮擦：</b>可沿涂抹路径局部截断画笔与涂抹马赛克，也可直接擦除矩形框边框、箭头、文字与矩形马赛克，单次拖拽一键撤销。</li>"
      "<li><b>多行文字：</b>在文字框内按 <code>Enter</code> 换行，按 <code>Ctrl+Enter</code> 确认提交，双击已提交文字可再次编辑。</li>"
      "<li><b>随时二次编辑：</b>点击已提交的矩形框、箭头/直线、画笔或文字即可拖动、缩放、修改样式，或按 <code>Delete</code> 删除；随时按 <code>Ctrl+Z</code> / <code>Ctrl+Y</code> 撤销或重做。</li>"
